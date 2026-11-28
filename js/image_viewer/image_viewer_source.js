@@ -20,11 +20,14 @@
  *
  *   id            : string — identifiant unique ('local', plus tard 'remote').
  *   label         : string — libellé affichable (étape 1 : UI du switch).
- *   capabilities  : { edit, trash, export, extractInject, favorite,
+ *   capabilities  : { edit, trash, restore, tags, export, extractInject, favorite,
  *                     serverDownload, pollDelta, mediaPlayback, preloadFull }
- *                   — booléens descriptifs. Les actions absentes
- *                   (favorite/serverDownload en local) sont exposées à `null`
- *                   et l'étape 1 masquera les boutons.
+ *                   — booléens descriptifs (contrat holaf-gallery : une capacité
+ *                   absente vaut `false`, fail-closed). `trash` = corbeille,
+ *                   `restore` = restauration, `tags` = écriture de tags : trois
+ *                   capacités DISTINCTES qui pilotent seules les boutons
+ *                   correspondants. Les actions absentes
+ *                   (favorite/serverDownload en local) sont exposées à `null`.
  *                   `mediaPlayback` : lecture plein média (vidéo/audio) via
  *                   resolveMediaUrl. `preloadFull` : le plein média est une URL
  *                   directement utilisable par <img src> (préchargement possible).
@@ -64,7 +67,11 @@
  *   resolveInfo(item, {signal})     → Promise<métadonnées brutes>.
  *
  *   deleteImages(paths, {permanent})    → Promise<résultat> (nullable si !trash).
- *   restoreImages(paths)                → Promise<résultat> (nullable si !trash).
+ *     Résultat attendu par l'hôte : `{ deleted_count, message?, details? }`.
+ *   restoreImages(paths)                → Promise<résultat> (nullable si !restore).
+ *     Résultat attendu par l'hôte : `{ restored_count?, message? }`.
+ *   setTags(paths, {add, remove})       → Promise<résultat> (nullable si !tags).
+ *     Alias accepté : `updateTags`. Résultat : `{ updated, skipped, add, remove }`.
  *   runMetadataOperation(op, paths, {force})
  *   extractMetadata(paths, {force})     → Promise<résultat> (nullable si !extractInject).
  *   injectMetadata(paths, {force})      → Promise<résultat>.
@@ -191,6 +198,11 @@ const localSource = {
     capabilities: Object.freeze({
         edit: true,
         trash: true,
+        // `restore` est une capacité DISTINCTE dans le contrat (holaf-gallery :
+        // edit, trash, restore, tags, …) ; le local restaure aussi, donc il la
+        // déclare explicitement. Sans cette ligne, le bouton « Restaurer »
+        // resterait désactivé en local une fois le gating passé sur `restore`.
+        restore: true,
         export: true,
         extractInject: true,
         favorite: false,        // pas de favori côté serveur local
@@ -438,7 +450,8 @@ GallerySource.register('local', localSource);
  */
 export const BUTTON_SPECS = Object.freeze([
     Object.freeze({ id: 'trash', capability: 'trash' }),
-    Object.freeze({ id: 'restore', capability: 'trash' }),
+    Object.freeze({ id: 'restore', capability: 'restore' }),
+    Object.freeze({ id: 'tags', capability: 'tags' }),
     Object.freeze({ id: 'extract', capability: 'extractInject' }),
     Object.freeze({ id: 'inject', capability: 'extractInject' }),
     Object.freeze({ id: 'export', capability: 'export' }),

@@ -407,6 +407,20 @@ const holafImageViewer = {
     handleInjectMetadata: function () { return Actions.handleInjectMetadata(this); },
 
     async _handleEmptyTrash() {
+        // Garde-fou de CONTRAT : `emptyTrashcan` est `null` sur une source qui
+        // ne l'expose pas (la source serveur, faute de point d'entrée UI
+        // naturel — cf. image_viewer_source_remote.js). Le bouton n'est construit
+        // que dans le panneau des dossiers LOCAUX, mais la capacité `trash`
+        // étant désormais vraie aussi côté serveur, on ne laisse aucun chemin
+        // mener à un TypeError.
+        const activeSource = GallerySource.active();
+        const emptyAction = (activeSource && typeof activeSource.emptyTrashcan === "function")
+            ? activeSource.emptyTrashcan.bind(activeSource)
+            : null;
+        if (!emptyAction) {
+            console.warn("[Holaf ImageViewer] emptyTrashcan non exposé par la source active");
+            return;
+        }
         if (await AIH.ask({
             title: t("iv.confirmEmptyTrashTitle"),
             message: t("iv.confirmEmptyTrashMsg"),
@@ -417,7 +431,7 @@ const holafImageViewer = {
         })) {
             try {
                 // La brique lève sur non-2xx → catch (même écran que l'ancien else).
-                const result = await GallerySource.active().emptyTrashcan();
+                const result = await emptyAction();
 
                 AIH.ask({
                     title: t("iv.trashEmptiedTitle"),

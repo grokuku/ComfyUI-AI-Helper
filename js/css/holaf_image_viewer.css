@@ -243,15 +243,19 @@ body.holaf-standalone-mode .holaf-utility-panel:not(.holaf-floating-window) {
 /* BASCULE FAVORI (groupe Actions) : icône (brique holaf-icons) + libellé sur
    une seule ligne. Couleur de l'icône = currentColor du bouton ; l'état
    « pressé » se lit sur aria-pressed (source de vérité sémantique) ET sur
-   l'accent, jamais sur une couleur codée en dur. */
-.holaf-viewer-favorite-button {
+   l'accent, jamais sur une couleur codée en dur.
+   Même gabarit pour le bouton d'ÉCRITURE DES TAGS (icône + libellé) : la règle
+   de mise en page est PARTAGÉE, l'état pressé reste propre au favori. */
+.holaf-viewer-favorite-button,
+.holaf-viewer-tag-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
 }
 
-.holaf-viewer-favorite-button .holaf-viewer-action-button-icon {
+.holaf-viewer-favorite-button .holaf-viewer-action-button-icon,
+.holaf-viewer-tag-button .holaf-viewer-action-button-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;

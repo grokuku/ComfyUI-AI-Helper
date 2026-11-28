@@ -345,13 +345,19 @@ assert.strictEqual(await src.fetchThumbnailStats(), null, "pas de stats serveur"
 assert.strictEqual(await src.reportViewerActivity(true), null, "pas de heartbeat");
 assert.strictEqual(src.loadEdits, null, "pas d'édition serveur");
 assert.strictEqual(await src.prioritizeThumbnails(["srv:1"]), null, "priorisation = no-op");
-for (const m of ["deleteImages", "restoreImages", "runMetadataOperation", "extractMetadata", "injectMetadata", "prepareExport", "exportChunkUrl", "fetchExportChunk", "emptyTrashcan"]) {
+for (const m of ["runMetadataOperation", "extractMetadata", "injectMetadata", "prepareExport", "exportChunkUrl", "fetchExportChunk", "emptyTrashcan"]) {
     assert.strictEqual(src[m], null, `action ${m} = null (non supportée)`);
+}
+// ÉCRITURES (P2) : corbeille, restauration et tags sont implémentés.
+for (const m of ["deleteImages", "restoreImages", "updateTags", "setTags"]) {
+    assert.strictEqual(typeof src[m], "function", `action ${m} implémentée (P2)`);
 }
 assert.strictEqual(typeof src.resolveMediaUrl, "function", "resolveMediaUrl implémenté (étape 4)");
 assert.strictEqual(typeof src.resolveInfo, "function", "resolveInfo implémenté (étape 4)");
 assert.strictEqual(src.capabilities.edit, false);
-assert.strictEqual(src.capabilities.trash, false);
+assert.strictEqual(src.capabilities.trash, true, "corbeille serveur (P2)");
+assert.strictEqual(src.capabilities.restore, true, "restauration serveur (P2)");
+assert.strictEqual(src.capabilities.tags, true, "écriture de tags serveur (P2)");
 assert.strictEqual(src.capabilities.export, false);
 assert.strictEqual(src.capabilities.extractInject, false);
 assert.strictEqual(src.capabilities.favorite, true);

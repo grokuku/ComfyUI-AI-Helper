@@ -298,6 +298,16 @@ class ImageViewerUI {
                         <div class="holaf-viewer-action-button-row">
                             <button id="holaf-viewer-btn-favorite" class="holaf-viewer-action-button holaf-viewer-favorite-button" disabled aria-pressed="false" title="${t('iv.favoriteToggle')}"><span class="holaf-viewer-action-button-icon">${aihIconSvg('star', { size: 14 })}</span><span>${t('iv.favoriteToggle')}</span></button>
                         </div>
+                         <!-- ÉCRITURE DES TAGS (P2) : bouton d'ACTION distinct des
+                              cases de FILTRE de tags du panneau (celles-ci ne font
+                              que filtrer). Disponibilité DÉRIVÉE DES CAPACITÉS
+                              (GallerySource.buttonEnabled('tags'), contrat
+                              holaf-gallery) : désactivé en local, actif en mode
+                              serveur. Icône décorative (aria-hidden), le sens
+                              est porté par le libellé + l'infobulle. -->
+                        <div class="holaf-viewer-action-button-row">
+                            <button id="holaf-viewer-btn-tags" class="holaf-viewer-action-button holaf-viewer-tag-button" disabled title="${t('iv.tagsActionTitle')}"><span class="holaf-viewer-action-button-icon">${aihIconSvg('tag', { size: 14 })}</span><span>${t('iv.tagsActionShort')}</span></button>
+                        </div>
                          <div class="holaf-viewer-action-button-row">
                             <button id="holaf-viewer-btn-delete" class="holaf-viewer-action-button" disabled title="${t('iv.deleteTitle')}">${t('iv.delete')}</button>
                             <button id="holaf-viewer-btn-restore" class="holaf-viewer-action-button" disabled title="${t('iv.restoreTitle')}">${t('iv.restore')}</button>

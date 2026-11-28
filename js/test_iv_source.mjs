@@ -229,7 +229,9 @@ const remote = createRemoteSource({ serverUrl: "https://aih.example.com", apiKey
 assert.strictEqual(remote.id, "remote");
 assert.ok(!GallerySource.has("remote"), "'remote' n'est PAS enregistré sans serveur configuré");
 assert.strictEqual(remote.itemKey({ id: 7 }), "srv:7", "clé métier serveur = srv:<id>");
-assert.strictEqual(remote.capabilities.trash, false, "pas de corbeille serveur (étape 2)");
+assert.strictEqual(remote.capabilities.trash, true, "corbeille serveur exposée depuis P2");
+assert.strictEqual(remote.capabilities.restore, true, "restauration serveur exposée depuis P2");
+assert.strictEqual(remote.capabilities.tags, true, "écriture de tags serveur exposée depuis P2");
 assert.strictEqual(typeof remote.fetchPage, "function", "fetchPage implémenté (plus de fail-fast)");
 assert.strictEqual(GallerySource.active().id, "local", "l'import du provider ne bascule pas la source");
 ok("setActive/register/unregister validés, remote enregistré seulement si configuré, active() par défaut préservé");

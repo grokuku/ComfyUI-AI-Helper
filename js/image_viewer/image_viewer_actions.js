@@ -26,6 +26,27 @@ const t = (key, params) => {
     return I && typeof I.t === "function" ? I.t(key, params) : key;
 };
 
+/**
+ * Message d'erreur LISIBLE d'un échec d'action, quelle que soit la source.
+ *
+ * La brique HolafFetch place la raison SERVEUR dans `error.message` (champ
+ * `error` du corps JSON : convention maison d'AI-Helper) et le corps complet
+ * dans `error.data`. On lit donc, dans l'ordre : `data.message`, `data.error`,
+ * puis `message` — et seulement en dernier recours un texte générique. Aucune
+ * trace technique (statut, pile) n'atteint l'UI : un refus propriétaire
+ * (`_media_owner_guard` → 403 « Accès refusé ») est donc AFFICHÉ tel quel.
+ * @param {*} error
+ * @returns {string}
+ */
+function _errorMessage(error) {
+    const data = (error && error.data) || null;
+    if (data && typeof data === "object") {
+        const fromData = data.message || (typeof data.error === "string" ? data.error : "");
+        if (fromData) return String(fromData);
+    }
+    return (error && error.message) || t("iv.unknownServerError");
+}
+
 // --- CORRECTIF : Nouvelle fonction d'aide pour déterminer la cible des actions ---
 /**
  * Determines the target images for an action based on the current view mode.
@@ -57,6 +78,7 @@ export function attachActionListeners(viewer) {
     const btnExport = document.getElementById('holaf-viewer-btn-export');
     const btnImport = document.getElementById('holaf-viewer-btn-import');
     const btnFavorite = document.getElementById('holaf-viewer-btn-favorite');
+    const btnTags = document.getElementById('holaf-viewer-btn-tags');
 
     if (btnDelete) btnDelete.onclick = () => handleDelete(viewer);
     if (btnRestore) btnRestore.onclick = () => handleRestore(viewer);
@@ -64,6 +86,7 @@ export function attachActionListeners(viewer) {
     if (btnInject) btnInject.onclick = () => handleInjectMetadata(viewer);
     if (btnExport) btnExport.onclick = () => handleExport(viewer);
     if (btnFavorite) btnFavorite.onclick = () => handleToggleFavorite(viewer);
+    if (btnTags) btnTags.onclick = () => handleEditTags(viewer);
 }
 
 /**
@@ -81,30 +104,42 @@ export function updateActionButtonsState(viewer) {
     const btnExport = document.getElementById('holaf-viewer-btn-export');
     const btnImport = document.getElementById('holaf-viewer-btn-import');
     const btnFavorite = document.getElementById('holaf-viewer-btn-favorite');
+    const btnTags = document.getElementById('holaf-viewer-btn-tags');
 
     const hasSelection = targetImages.length > 0;
     const hasPngSelection = hasSelection && targetImages.some(img => (img.format || '').toLowerCase() === 'png');
 
-    let canRestore = false;
-    if (hasSelection) {
-        canRestore = targetImages.every(img => img.is_trashed);
-    }
     const canPerformNonTrashActions = hasSelection && targetImages.every(img => !img.is_trashed);
 
-    // Capacités de la source ACTIVE (local : tout supporté ; serveur étape 2 :
-    // trash/extractInject/export = false → boutons désactivés, pas d'appel à
-    // une action `null` qui lèverait un TypeError).
+    // Capacités de la source ACTIVE, DÉRIVÉES DU CONTRAT (aucune décision sur
+    // l'identité de la source) : `buttonEnabled` lit la matrice du provider
+    // actif (fail-closed : une capacité absente vaut `false`). Le gating lié à
+    // l'ITEM vient du contrat (`itemAllowsButton` : `trash` sur un média vivant,
+    // `restore` sur un média en corbeille). Conséquence voulue : passer
+    // `trash`/`restore`/`tags` à `true` dans un provider SUFFIT à réactiver les
+    // boutons (P2), sans une ligne d'UI supplémentaire.
     const caps = GallerySource.active().capabilities || {};
-    const canTrash = caps.trash !== false;
+    const canTrash = buttonEnabled('trash', caps);
+    const canRestore = buttonEnabled('restore', caps);
+    const canTags = buttonEnabled('tags', caps);
     const canExtractInject = caps.extractInject !== false;
     const canExport = caps.export !== false;
+    const trashTargetsAllowed = hasSelection
+        && targetImages.every((img) => itemAllowsButton('trash', img));
+    const restoreTargetsAllowed = hasSelection
+        && targetImages.every((img) => itemAllowsButton('restore', img));
 
-    if (btnDelete) btnDelete.disabled = !canTrash || !canPerformNonTrashActions;
-    if (btnRestore) btnRestore.disabled = !canTrash || !canRestore;
+    if (btnDelete) btnDelete.disabled = !canTrash || !trashTargetsAllowed;
+    if (btnRestore) btnRestore.disabled = !canRestore || !restoreTargetsAllowed;
     if (btnExtract) btnExtract.disabled = !canExtractInject || !canPerformNonTrashActions || !hasPngSelection;
     if (btnInject) btnInject.disabled = !canExtractInject || !canPerformNonTrashActions || !hasPngSelection;
     if (btnExport) btnExport.disabled = !canExport || !canPerformNonTrashActions;
     if (btnImport) btnImport.disabled = true;
+
+    // ── TAGS (écriture) ─────────────────────────────────────────────────────
+    // `tags` n'a aucune restriction d'item (le serveur accepte un média en
+    // corbeille) : une sélection quelconque suffit.
+    if (btnTags) btnTags.disabled = !canTags || !hasSelection;
 
     // ── BASCULE FAVORI ──────────────────────────────────────────────────────
     // Disponibilité DÉRIVÉE DES CAPACITÉS (contrat holaf-gallery) : aucune
@@ -212,7 +247,7 @@ export async function handleDeletion(viewer, permanent = false, imagesToProcess 
             // Non-2xx : même écran que l'ancienne branche else (erreurs serveur).
             AIH.ask({
                 title: t("iv.serverError"),
-                message: t('iv.deleteFailed', { message: error.data?.message || t('iv.unknownServerError') }),
+                message: t('iv.deleteFailed', { message: _errorMessage(error) }),
                 buttons: [{ text: t("iv.ok") }],
                 parentElement: document.body
             });
@@ -289,7 +324,7 @@ export async function handleRestore(viewer) {
                 // Non-2xx : même écran que l'ancienne branche else.
                 AIH.ask({
                     title: t("iv.restoreError"),
-                    message: t('iv.restoreFailed', { message: error.data?.message || t('iv.unknownServerError') }),
+                    message: t('iv.restoreFailed', { message: _errorMessage(error) }),
                     buttons: [{ text: t("iv.ok"), value: true }],
                     parentElement: document.body
                 });
@@ -454,6 +489,237 @@ export async function handleToggleFavorite(viewer) {
 function _refreshFavoriteVisuals(viewer) {
     if (typeof refreshFavoriteStates === 'function') refreshFavoriteStates();
     updateActionButtonsState(viewer);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * TAGS — ÉCRITURE (P2)
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Aucune décision sur l'IDENTITÉ de la source : la disponibilité vient de
+ * `buttonEnabled('tags')` et l'appel de l'action du provider (`updateTags`, ou
+ * son alias `setTags`). Le FILTRE de tags existant (cases du panneau) n'est pas
+ * touché : il filtre, il ne modifie pas.
+ */
+
+/** Longueur maximale d'un tag (même borne que `_normalize_tag` côté serveur). */
+const MAX_TAG_LENGTH = 50;
+
+/**
+ * Replique LOCALE de la règle serveur (`_remove_tags` puis `_add_tags`) :
+ * retrait AVANT ajout, unicité INSENSIBLE À LA CASSE avec conservation de la
+ * casse de la 1re occurrence. Sert à patcher l'item SANS re-fetch : la valeur
+ * calculée est celle que le serveur aurait produite.
+ * @param {string[]} tags tags actuels de l'item
+ * @param {{add?: string[], remove?: string[]}} delta
+ * @returns {string[]} nouveaux tags
+ */
+export function mergeTags(tags, delta) {
+    const key = (value) => String(value == null ? '' : value).trim().toLowerCase();
+    const add = Array.isArray(delta && delta.add) ? delta.add : [];
+    const remove = Array.isArray(delta && delta.remove) ? delta.remove : [];
+    const removed = new Set(remove.map(key));
+    const out = [];
+    const seen = new Set();
+    for (const raw of (Array.isArray(tags) ? tags : [])) {
+        const tag = String(raw == null ? '' : raw).trim();
+        const k = key(tag);
+        if (!tag || removed.has(k) || seen.has(k)) continue;
+        seen.add(k);
+        out.push(tag);
+    }
+    for (const raw of add) {
+        const tag = String(raw == null ? '' : raw).trim();
+        const k = key(tag);
+        if (!tag || seen.has(k)) continue;
+        seen.add(k);
+        out.push(tag);
+    }
+    return out;
+}
+
+/** Clé métier d'un item pour la source active (jamais `null` si possible). */
+function _tagTargetKey(provider, item) {
+    if (!item) return null;
+    if (provider && typeof provider.itemKey === 'function') {
+        const key = provider.itemKey(item);
+        if (key != null) return key;
+    }
+    return item.path_canon != null ? item.path_canon : null;
+}
+
+/** Action d'écriture de tags du provider (nom du contrat ou alias), ou null. */
+function _tagAction(provider) {
+    if (provider && typeof provider.updateTags === 'function') return provider.updateTags.bind(provider);
+    if (provider && typeof provider.setTags === 'function') return provider.setTags.bind(provider);
+    return null;
+}
+
+/**
+ * Applique un delta de tags à la SÉLECTION (ou à l'image active en zoom/plein
+ * écran) : bascule OPTIMISTE sur la collection, appel du provider, puis toast
+ * ; en cas d'échec, REVERT complet (aucun état faux ne survit).
+ *
+ * Les items refusés par le serveur (récap `skipped`) sont REVERTÉS aussi : le
+ * message du provider signale le refus (compte non propriétaire), et l'état
+ * affiché reste celui du serveur.
+ *
+ * @param {object} viewer
+ * @param {{add?: string[], remove?: string[]}} delta
+ * @returns {Promise<boolean>} true si au moins un item a été mis à jour.
+ */
+async function _applyTagDelta(viewer, delta) {
+    const targets = _getTargets().filter(Boolean);
+    if (targets.length === 0) return false;
+
+    const source = GallerySource.active();
+    const apply = _tagAction(source);
+    // Capacité requise ET action présente : sinon no-op silencieux (jamais
+    // d'appel à `null`, qui lèverait un TypeError).
+    if (!buttonEnabled('tags') || typeof apply !== 'function') return false;
+
+    const keys = targets.map((img) => _tagTargetKey(source, img)).filter((key) => key != null);
+    if (keys.length === 0) return false;
+    const previous = targets.map((img) => (Array.isArray(img.tags) ? img.tags.slice() : []));
+
+    const _patch = (tagsFor) => {
+        keys.forEach((key, index) => {
+            if (index < targets.length) {
+                // `tagsFor` reçoit les tags d'ORIGINE de l'item (indice aligné sur
+                // `targets`) : c'est ce qui rend le REVERT exact et idempotent.
+                patchImagesByKeys(imageViewerState.getState(), [key], { tags: tagsFor(previous[index]) });
+            }
+        });
+    };
+
+    // 1. Optimiste : l'utilisateur voit le résultat sans attendre l'aller-retour.
+    _patch((originalTags) => mergeTags(originalTags, delta));
+
+    let result;
+    try {
+        result = await apply(keys, delta);
+    } catch (error) {
+        console.error("[Holaf ImageViewer] Error calling tags API:", error);
+        _patch((originalTags) => originalTags); // REVERT exact (valeurs d'origine)
+        const message = _errorMessage(error);
+        showToast({ message: t('iv.tagFailed', { message }), type: 'error' });
+        updateActionButtonsState(viewer);
+        return false;
+    }
+
+    // 2. Liste EFFECTIVEMENT envoyée (le provider normalise) : on réaligne
+    //    l'état local dessus — toujours sans re-fetch de liste.
+    const applied = {
+        add: Array.isArray(result && result.add) ? result.add : (delta.add || []),
+        remove: Array.isArray(result && result.remove) ? result.remove : (delta.remove || []),
+    };
+    _patch((originalTags) => mergeTags(originalTags, applied));
+
+    // 3. Items REFUSÉS par le serveur (récap `skipped`) → retour à l'état serveur.
+    const skipped = Array.isArray(result && result.skipped) ? result.skipped.map(Number) : [];
+    if (skipped.length > 0) {
+        targets.forEach((img, index) => {
+            if (index >= keys.length) return;
+            const serverId = (img && img.server_id != null) ? Number(img.server_id) : null;
+            if (serverId == null || !skipped.includes(serverId)) return;
+            patchImagesByKeys(imageViewerState.getState(), [keys[index]], { tags: previous[index] });
+        });
+    }
+
+    const updated = Number(result && result.updated) || 0;
+    if (result && result.message && updated === 0) {
+        // Refus TOTAL : message du provider (compréhensible, sans trace technique).
+        showToast({ message: result.message, type: 'error' });
+    } else {
+        showToast({ message: t('iv.tagSaved', { count: updated }), type: 'success' });
+        if (result && result.message) showToast({ message: result.message, type: 'info' });
+    }
+    updateActionButtonsState(viewer);
+    return updated > 0;
+}
+
+/**
+ * Gère les tags de la sélection : saisie d'un tag à AJOUTER (`AIH.prompt`, la
+ * convention du pack pour une saisie de texte) ou choix d'un tag à RETIRER
+ * parmi ceux des items ciblés (`AIH.ask`, un bouton par tag).
+ *
+ * Le tag saisi est VALIDÉ côté client (non vide, ≤ 50 caractères) avant tout
+ * appel réseau ; le serveur revalide et normalise de toute façon.
+ * @param {object} viewer
+ * @returns {Promise<boolean>}
+ */
+export async function handleEditTags(viewer) {
+    const targets = _getTargets().filter(Boolean);
+    if (targets.length === 0) return false;
+    if (!buttonEnabled('tags') || typeof _tagAction(GallerySource.active()) !== 'function') return false;
+
+    const choice = await AIH.ask({
+        title: t('iv.tagsActionTitle'),
+        message: t('iv.tagsActionMsg', { count: targets.length }),
+        buttons: [
+            { text: t('iv.cancel'), value: null, type: 'cancel' },
+            { text: t('iv.tagAdd'), value: 'add' },
+            { text: t('iv.tagRemove'), value: 'remove' },
+        ],
+        parentElement: document.body,
+    });
+    if (choice !== 'add' && choice !== 'remove') return false;
+
+    if (choice === 'add') {
+        const raw = await AIH.prompt(
+            t('iv.tagAdd'),
+            t('iv.tagAddMsg', { count: targets.length }),
+            t('iv.addTagPlaceholder'),
+        );
+        const tag = String(raw == null ? '' : raw).trim();
+        if (!tag) return false;
+        if (tag.length > MAX_TAG_LENGTH) {
+            AIH.ask({
+                title: t('iv.tagAdd'),
+                message: t('iv.tagInvalid', { max: MAX_TAG_LENGTH }),
+                buttons: [{ text: t('iv.ok') }],
+                parentElement: document.body,
+            });
+            return false;
+        }
+        return _applyTagDelta(viewer, { add: [tag], remove: [] });
+    }
+
+    // RETRAIT : un bouton par tag présent sur AU MOINS un item ciblé (union,
+    // unicité insensible à la casse, ordre de première apparition).
+    const seen = new Set();
+    const candidates = [];
+    for (const img of targets) {
+        for (const raw of (Array.isArray(img.tags) ? img.tags : [])) {
+            const tag = String(raw == null ? '' : raw).trim();
+            const key = tag.toLowerCase();
+            if (!tag || seen.has(key)) continue;
+            seen.add(key);
+            candidates.push(tag);
+        }
+    }
+    if (candidates.length === 0) {
+        AIH.ask({
+            title: t('iv.tagRemove'),
+            message: t('iv.tagRemoveNone'),
+            buttons: [{ text: t('iv.ok') }],
+            parentElement: document.body,
+        });
+        return false;
+    }
+
+    const picked = await AIH.ask({
+        title: t('iv.tagRemove'),
+        message: t('iv.tagRemoveMsg', { count: targets.length }),
+        buttons: [
+            { text: t('iv.cancel'), value: null, type: 'cancel' },
+            // Le libellé du bouton est posé en `textContent` par la boîte de
+            // dialogue : un nom de tag venu du serveur ne peut pas y injecter
+            // de HTML.
+            ...candidates.map((tag) => ({ text: tag, value: tag })),
+        ],
+        parentElement: document.body,
+    });
+    if (picked == null) return false;
+    return _applyTagDelta(viewer, { add: [], remove: [String(picked)] });
 }
 
 /**

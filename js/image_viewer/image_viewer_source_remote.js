@@ -143,13 +143,27 @@
  *   - reportViewerActivity → no-op (pas de heartbeat serveur) ;
  *   - loadEdits            → null  (pas d'édition serveur) ;
  *   - prioritizeThumbnails → no-op (pas de priorisation serveur) ;
- *   - delete/restore/extract/inject/export → null (non supportés).
+ *   - extract/inject/export → null (non supportés) ;
+ *   - emptyTrashcan        → null  (route existante mais SANS point d'entrée UI
+ *                                   naturel en mode serveur : cf. le bloc
+ *                                   « Vidage de la corbeille » plus bas).
  *   - filtres serveur (kind, dossiers OU, tags OU, favoris, dates, q nom de
  *     fichier, tri) = étape 5, IMPLÉMENTÉS ; formats/prompt/workflow search
  *     n'existent pas côté serveur et ne sont jamais émis.
+ *
+ * ÉCRITURES (P2) — la source n'est plus en lecture seule :
+ * ─────────────────────────────────────────────────────────────────────────────
+ *   - deleteImages(paths,{permanent}) → corbeille (POST /api/media/delete) ou
+ *                                       purge (POST /api/media/purge) ;
+ *   - restoreImages(paths)            → POST /api/media/restore ;
+ *   - updateTags(paths,{add,remove})  → POST /api/media/tags (alias setTags) ;
+ *   - favorite(paths,{favorite})      → POST /api/media/favorite (existant).
+ * Toutes passent par les CAPACITÉS (trash/restore/tags) : l'UI ne connaît pas
+ * l'identité de la source. Après une écriture qui change l'APPARTENANCE de la
+ * collection, le provider note `resync_reason:'removed'` pour la prochaine
+ * lecture Delta (cf. _noteCollectionChanged) — motif EXISTANT de l'étape 6.
  * `favorite` et `download` SONT supportés par le serveur et implémentés
- * (capabilities favorite/serverDownload = true), même si l'UI du pack ne les
- * consomme pas encore.
+ * (capabilities favorite/serverDownload = true).
  */
 
 import { HolafThumbCache } from '../vendor/holaf/holaf-thumbcache.js';
@@ -170,6 +184,16 @@ export const REMOTE_ENDPOINTS = Object.freeze({
     download: (id) => `media/${id}/download`,
     thumbnail: (id) => `media/${id}/thumbnail`,
     metadata: (id) => `media/${id}/metadata`,
+    // ── ÉCRITURES (P2) ──────────────────────────────────────────────────
+    // Mêmes routes que celles déjà servies par AI-Helper (backend/routes/
+    // media.py) : `media/tags` est ici le POST GROUPÉ `{ids, add, remove}`
+    // (le GET de la même URL liste les tags — les deux méthodes coexistent),
+    // `media/delete` la corbeille groupée `{ids}`, `media/restore` la
+    // restauration groupée `{ids}`, `media/purge` la purge DÉFINITIVE `{ids}`.
+    tagsBulk: 'media/tags',
+    deleteBulk: 'media/delete',
+    restoreBulk: 'media/restore',
+    purgeBulk: 'media/purge',
 });
 
 // Le serveur borne la pagination à 200 (route GET /api/media) → mode 'window'.
@@ -252,6 +276,73 @@ export function serverIdFromPath(pathCanon) {
     return m ? Number(m[1]) : null;
 }
 
+/**
+ * Clés métier (`path_canon` = "srv:<id>") → **ids NUMÉRIQUES** du serveur, sans
+ * doublon et dans l'ordre reçu. Les routes groupées du serveur n'acceptent QUE
+ * des entiers (`_parse_bulk_ids` ignore silencieusement le reste) : envoyer un
+ * `path_canon` produirait un `{skipped: [...]}` incompréhensible, donc une clé
+ * non convertible est ÉCARTÉE ici, jamais transmise.
+ * @param {string|string[]} paths une clé ou une liste de clés métier.
+ * @returns {number[]}
+ */
+export function serverIdsOf(paths) {
+    const list = Array.isArray(paths) ? paths : [paths];
+    const out = [];
+    const seen = new Set();
+    for (const path of list) {
+        const id = serverIdFromPath(path);
+        if (id == null || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+    }
+    return out;
+}
+
+/**
+ * Message d'erreur COMPRÉHENSIBLE pour un refus d'écriture serveur : le
+ * garde-fou propriétaire (`_media_owner_guard`) répond 403 sur les routes
+ * unitaires et IGNORE silencieusement (liste `skipped`) sur les routes
+ * groupées — sans ce message, l'utilisateur verrait « 0 média traité » sans
+ * explication. Aucune trace technique n'est exposée.
+ * @param {number} done nombre d'items réellement traités
+ * @param {number} skipped nombre d'items ignorés/refusés par le serveur
+ * @param {string} refusedKey clé i18n du cas « tout refusé »
+ * @param {string} partialKey clé i18n du cas « partiel »
+ * @returns {string} "" quand il n'y a rien à signaler
+ */
+function _writeMessage(done, skipped, refusedKey, partialKey) {
+    if (skipped > 0 && done > 0) return t(partialKey, { count: done, skipped });
+    if (skipped > 0 && done === 0) return t(refusedKey, { count: skipped });
+    return '';
+}
+
+/** Borne de longueur d'un tag : même que `_normalize_tag` côté serveur. */
+const MAX_TAG_LENGTH = 50;
+
+/**
+ * Normalise une liste de tags AVANT l'envoi : chaînes rognées, vides écartées,
+ * dédoublonnage INSENSIBLE À LA CASSE (la casse de la 1re occurrence est
+ * conservée) — même règle que `_parse_tag_list` côté serveur, qui refuse sinon
+ * l'appel en 400. Un tag de plus de 50 caractères est également écarté (l'UI
+ * valide déjà la saisie, ceci est le garde-fou du provider).
+ * @param {string|string[]|null} value
+ * @returns {string[]}
+ */
+function _tagList(value) {
+    const list = Array.isArray(value) ? value : (value == null ? [] : [value]);
+    const out = [];
+    const seen = new Set();
+    for (const raw of list) {
+        const tag = String(raw == null ? '' : raw).trim();
+        if (!tag || tag.length > MAX_TAG_LENGTH) continue;
+        const key = tag.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(tag);
+    }
+    return out;
+}
+
 // Formats vidéo/audio reconnus (mêmes listes que image_viewer_navigation.js).
 // Sert à décider si resolveMediaUrl peut télécharger le binaire (IMAGE) ou
 // refuser (VIDÉO/AUDIO : lecture désactivée en phase 1).
@@ -270,6 +361,49 @@ export function isPlayableImage(image) {
     const fmt = String(image.format || '').toUpperCase();
     return !REMOTE_VIDEO_FORMATS.includes(fmt) && !REMOTE_AUDIO_FORMATS.includes(fmt);
 }
+
+/**
+ * Helper i18n local (même convention que image_viewer_actions.js) : la clé
+ * brute est rendue telle quelle si le dictionnaire n'est pas chargé (Node,
+ * tests unitaires) — jamais une exception.
+ * @param {string} key
+ * @param {object} [params]
+ * @returns {string}
+ */
+const t = (key, params) => {
+    const I = (typeof window !== 'undefined') && window.AIH && window.AIH.I18n;
+    return I && typeof I.t === 'function' ? I.t(key, params) : key;
+};
+
+/**
+ * Résynchronisation DIFFÉRÉE demandée par une ÉCRITURE (P2).
+ *
+ * Après une suppression/restauration, le provider ne peut PAS déduire quels
+ * ids ont disparu d'une collection paginée : le motif `resync_reason`
+ * ('removed', cf. fetchDelta) est le SEUL canal prévu par l'hôte pour exiger
+ * une resynchronisation complète. On le réutilise donc tel quel :
+ *   - une écriture qui change l'APPARTENANCE (`deleteImages`, `restoreImages`,
+ *     purge) note 'removed' ;
+ *   - `fetchDelta` le CONSOMME (une seule fois) et le remonte à l'hôte, qui
+ *     décide quand resynchroniser sans perturber (sélection, scroll, vue) ;
+ *   - toute lecture de PAGE (`fetchPage`) le remet à zéro : une fenêtre relue
+ *     EST la resynchronisation (elle repopule la collection).
+ * `null` = aucune écriture en attente (état d'avant P2).
+ */
+let _pendingResyncReason = null;
+
+/** Note qu'une écriture a changé l'appartenance de la collection. */
+function _noteCollectionChanged(reason = 'removed') { _pendingResyncReason = reason; }
+
+/** Consomme la raison en attente (au plus une fois). */
+function _takePendingResyncReason() {
+    const reason = _pendingResyncReason;
+    _pendingResyncReason = null;
+    return reason;
+}
+
+/** Efface la raison en attente (une lecture de page resynchronise). */
+function _clearPendingResyncReason() { _pendingResyncReason = null; }
 
 /** Erreur d'annulation (AbortError), sans dépendre de DOMException. */
 function _abortError() {
@@ -595,7 +729,14 @@ export function createRemoteSource(overrides = {}) {
         label: 'Server',
         capabilities: Object.freeze({
             edit: false,          // pas d'édition serveur (l'éditeur reste fermé)
-            trash: false,         // corbeille UI = étape 5
+            // ── ÉCRITURES (P2) : trois capacités pilotent TOUTE l'UI ───────
+            // Corbeille/restauration/tags sont servis par l'API online
+            // (POST /api/media/delete|restore|tags) : l'UI se réactive donc par
+            // le seul changement de cette matrice (aucun `if source === 'remote'`
+            // nulle part, cf. contrat holaf-gallery).
+            trash: true,          // POST /api/media/delete (bulk) + /purge
+            restore: true,        // POST /api/media/restore (bulk)
+            tags: true,           // POST /api/media/tags (bulk, {ids, add, remove})
             export: false,        // export non supporté
             extractInject: false, // pas d'extract/inject serveur
             favorite: true,       // POST /api/media/favorite (bulk)
@@ -638,6 +779,9 @@ export function createRemoteSource(overrides = {}) {
          * filtered_count, generated_thumbnails_count, page, limit }.
          */
         async fetchPage({ offset = 0, limit = null, filters = null, signal = undefined } = {}) {
+            // Une lecture de PAGE repopule la collection : la resynchronisation
+            // demandée par une écriture précédente est donc satisfaite.
+            _clearPendingResyncReason();
             const lim = Math.min(Math.max(Number.isFinite(limit) ? Math.floor(limit) : provider.pageSize, 1), REMOTE_PAGE_SIZE);
             const off = Math.max(0, Math.floor(Number(offset) || 0));
             const page = Math.floor(off / lim) + 1;
@@ -689,6 +833,11 @@ export function createRemoteSource(overrides = {}) {
          * }>}
          */
         async fetchDelta({ filters = null, cursor = null, signal = undefined } = {}) {
+            // ÉCRITURE EN ATTENTE (P2) : consommée AVANT toute lecture (fetchPage
+            // efface le drapeau). Une écriture a changé l'appartenance de la
+            // collection → la tête de page ne suffit plus, on l'annonce à
+            // l'hôte par le canal EXISTANT `resync_reason` (motif 'removed').
+            const pendingResync = _takePendingResyncReason();
             const cur = cursor || {};
             const prevIds = new Set((Array.isArray(cur.ids) ? cur.ids : []).filter(Boolean));
             const prevTotal = (Number.isFinite(Number(cur.total)) && Number(cur.total) > 0)
@@ -710,6 +859,11 @@ export function createRemoteSource(overrides = {}) {
                 head_count: headCount,
                 resync_reason: null,
             };
+
+            // Une écriture (suppression/restauration/purge) a eu lieu et aucune
+            // lecture de page ne l'a encore résorbée : rien d'autre n'est
+            // déductible de la page lue, on exige la resynchronisation complète.
+            if (pendingResync) return { ...result, resync_reason: pendingResync };
 
             // La comparaison de tête n'a de sens que triée du PLUS RÉCENT au plus
             // ancien (id DESC). Un autre tri (nom, taille…) peut intercaler les
@@ -961,14 +1115,137 @@ export function createRemoteSource(overrides = {}) {
         },
 
         // Non supportés à l'étape 2 : null (l'hôte gère les capacités).
-        deleteImages: null,
-        restoreImages: null,
         runMetadataOperation: null,
         extractMetadata: null,
         injectMetadata: null,
         prepareExport: null,
         exportChunkUrl: null,
         fetchExportChunk: null,
+
+        // ── ÉCRITURES (P2) ────────────────────────────────────────────────────
+        /**
+         * Corbeille / suppression DÉFINITIVE des items ciblés.
+         *
+         * ROUTES : `permanent=false` → POST /api/media/delete `{ids}`
+         * (soft delete, restaurable) ; `permanent=true` → POST /api/media/purge
+         * `{ids}` (fichier + vignettes + ligne). Les deux répondent un RÉCAP
+         * `{trashed|purged, skipped}` : les ids non autorisés (`_media_owner_guard`,
+         * média d'autrui) sont IGNORÉS sans faire échouer l'appel.
+         *
+         * Le corps ne porte QUE des ids NUMÉRIQUES (`serverIdsOf(path_canon)`) :
+         * les routes groupées du serveur rejettent tout le reste en silence.
+         *
+         * RETOUR (contrat de l'hôte, image_viewer_actions.handleDeletion) :
+         *   `deleted_count` > 0 → toast de succès PUIS resynchronisation ;
+         *   `message` → refus TOTAL affiché par l'hôte (dialogue), refus PARTIEL
+         *   seulement remonté (l'hôte n'affiche que son toast de succès :
+         *   comportement existant, non modifié pour ne pas ajouter un dialogue
+         *   à chaque suppression locale).
+         * Un refus TOTAL (`deleted_count` = 0) ne lève pas : il produit un
+         * message compréhensible (aucune trace technique dans l'UI).
+         *
+         * @param {string[]} paths clés métier `srv:<id>`
+         * @param {{permanent?: boolean}} [opts]
+         * @returns {Promise<{deleted_count:number, skipped:number[], message:string}>}
+         */
+        async deleteImages(paths, { permanent = false } = {}) {
+            const ids = serverIdsOf(paths);
+            if (ids.length === 0) return { deleted_count: 0, skipped: [], message: t('iv.writeNoTarget') };
+            const data = permanent
+                ? await remotePost(REMOTE_ENDPOINTS.purgeBulk, { ids })
+                : await remotePost(REMOTE_ENDPOINTS.deleteBulk, { ids });
+            const done = Number((permanent ? (data && data.purged) : (data && data.trashed))) || 0;
+            const skipped = Array.isArray(data && data.skipped) ? data.skipped.slice() : [];
+            // L'appartenance de la collection a changé : la prochaine lecture
+            // Delta doit exiger une resynchronisation (motif 'removed').
+            if (done > 0) _noteCollectionChanged('removed');
+            return {
+                deleted_count: done,
+                skipped,
+                message: _writeMessage(done, skipped.length, 'iv.writeRefused', 'iv.writePartial'),
+            };
+        },
+
+        /**
+         * Restauration d'items de la corbeille : POST /api/media/restore `{ids}`
+         * → récap `{restored, skipped}` (mêmes règles que la corbeille groupée).
+         * `restored_count` sert à l'hôte pour décider du rechargement ;
+         * `message` couvre le refus total/partiel (compte non propriétaire).
+         * @param {string[]} paths clés métier `srv:<id>`
+         * @returns {Promise<{restored_count:number, skipped:number[], message:string}>}
+         */
+        async restoreImages(paths) {
+            const ids = serverIdsOf(paths);
+            if (ids.length === 0) return { restored_count: 0, skipped: [], message: t('iv.writeNoTarget') };
+            const data = await remotePost(REMOTE_ENDPOINTS.restoreBulk, { ids });
+            const done = Number(data && data.restored) || 0;
+            const skipped = Array.isArray(data && data.skipped) ? data.skipped.slice() : [];
+            // Les items restaurés SORTENT de la vue « corbeille » (et de tout
+            // filtre qui les excluait) : resynchronisation exigée.
+            if (done > 0) _noteCollectionChanged('removed');
+            return {
+                restored_count: done,
+                skipped,
+                message: _writeMessage(done, skipped.length, 'iv.writeRefused', 'iv.writePartial'),
+            };
+        },
+
+        /**
+         * Tags GROUPÉS : POST /api/media/tags `{ids, add, remove}` (le serveur
+         * applique `remove` AVANT `add`, unicité INSENSIBLE À LA CASSE, et
+         * IGNORE les ids non autorisés → `{updated, skipped}`).
+         *
+         * `updateTags` est le nom du contrat de ce run ; `setTags` est l'alias
+         * du vocabulaire de la brique holaf-gallery (`ACTION_CAPABILITIES`) :
+         * même fonction, pour que P4 n'ait aucun call-site à réécrire.
+         *
+         * Aucun re-fetch : le serveur ne renvoie pas les items du lot, c'est
+         * l'hôte qui patche les items en place (image_viewer_actions).
+         * @param {string[]} paths clés métier `srv:<id>`
+         * @param {{add?: string[], remove?: string[]}} [delta]
+         * @returns {Promise<{updated:number, skipped:number[], add:string[], remove:string[], message:string}>}
+         */
+        async updateTags(paths, { add = [], remove = [] } = {}) {
+            const ids = serverIdsOf(paths);
+            const addList = _tagList(add);
+            const removeList = _tagList(remove);
+            if (ids.length === 0 || (addList.length === 0 && removeList.length === 0)) {
+                return { updated: 0, skipped: [], add: addList, remove: removeList, message: t('iv.writeNoTarget') };
+            }
+            const data = await remotePost(REMOTE_ENDPOINTS.tagsBulk, {
+                ids, add: addList, remove: removeList,
+            });
+            const done = Number(data && data.updated) || 0;
+            const skipped = Array.isArray(data && data.skipped) ? data.skipped.slice() : [];
+            return {
+                updated: done,
+                skipped,
+                // Listes EFFECTIVEMENT envoyées (normalisées) : l'hôte patche
+                // les items avec la MÊME valeur que celle reçue par le serveur.
+                add: addList,
+                remove: removeList,
+                message: _writeMessage(done, skipped.length, 'iv.writeRefused', 'iv.writePartial'),
+            };
+        },
+
+        /** Alias du vocabulaire de la brique (`ACTION_CAPABILITIES.setTags`). */
+        setTags(paths, delta) {
+            return provider.updateTags(paths, delta);
+        },
+
+        /**
+         * Vidage de la corbeille : VOLONTAIREMENT NON EXPOSÉ côté serveur.
+         *
+         * La route existe (POST /api/media/purge) mais elle exige une LISTE
+         * d'ids alors que le contrat `emptyTrashcan()` n'en prend aucun : il
+         * faudrait d'abord PAGINER toute la corbeille (GET ?status=trashed) puis
+         * purger par lots. Côté UI, aucun point d'entrée naturel n'existe en
+         * mode serveur : le bouton « vider la corbeille » du panneau local
+         * (holaf_image_viewer.js) n'est construit que dans la branche des
+         * dossiers LOCAUX, et le panneau serveur n'a qu'une case de FILTRE
+         * `#holaf-viewer-remote-trash`. On laisse donc `null` (l'hôte teste la
+         * capacité ET la présence de l'action) au lieu d'ajouter du code mort.
+         */
         emptyTrashcan: null,
     };
 
