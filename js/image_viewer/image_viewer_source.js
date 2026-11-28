@@ -420,6 +420,73 @@ export const GallerySource = {
 // Enregistrement de la source locale (défaut).
 GallerySource.register('local', localSource);
 
+// ─────────────────────────────────────────────────────────────────────────────
+// CAPACITÉS → BOUTONS (miroir du contrat `holaf-gallery` de holaf-lib)
+// ─────────────────────────────────────────────────────────────────────────────
+/**
+ * RÈGLE DU CONTRAT (holaf-lib/js/holaf-gallery.js) : l'UI ne décide JAMAIS de
+ * la disponibilité d'un bouton d'après l'IDENTITÉ de la source (aucun
+ * `if (source === 'remote')`) — elle la DÉRIVE de la matrice de capacités du
+ * provider actif (`deriveButtons`), puis applique le gating lié à l'item
+ * (`itemAllowsButton`). Une capacité absente ou non booléenne vaut `false`
+ * (fail-closed) : une source qui ne déclare rien n'obtient aucun bouton.
+ *
+ * La brique n'est pas encore vendue dans le pack (la propagation des briques
+ * est P4) : les trois fonctions ci-dessous en sont le MIROIR LOCAL, minimal et
+ * de même sémantique. À P4 elles sont remplacées par un import de
+ * js/vendor/holaf/holaf-gallery.js — AUCUN call-site ne change.
+ */
+export const BUTTON_SPECS = Object.freeze([
+    Object.freeze({ id: 'trash', capability: 'trash' }),
+    Object.freeze({ id: 'restore', capability: 'trash' }),
+    Object.freeze({ id: 'extract', capability: 'extractInject' }),
+    Object.freeze({ id: 'inject', capability: 'extractInject' }),
+    Object.freeze({ id: 'export', capability: 'export' }),
+    Object.freeze({ id: 'favorite', capability: 'favorite' }),
+]);
+
+/**
+ * Boutons dérivés d'une matrice de capacités (liste complète, avec `enabled`).
+ * @param {object|null} capabilities
+ * @returns {Array<{id: string, capability: string, enabled: boolean}>}
+ */
+export function deriveButtons(capabilities) {
+    const caps = capabilities || {};
+    return BUTTON_SPECS.map((spec) => ({
+        id: spec.id,
+        capability: spec.capability,
+        enabled: caps[spec.capability] === true,
+    }));
+}
+
+/**
+ * Gating lié à l'ITEM (seule politique d'item du contrat) : `trash` n'a de sens
+ * que sur un média vivant, `restore` que sur un média corbeillé. Tous les
+ * autres boutons ne dépendent que des capacités.
+ * @param {string} buttonId
+ * @param {object|null} item
+ * @returns {boolean}
+ */
+export function itemAllowsButton(buttonId, item) {
+    if (buttonId === 'trash') return !(item && item.is_trashed);
+    if (buttonId === 'restore') return !!(item && item.is_trashed);
+    return true;
+}
+
+/**
+ * Bouton disponible pour la source ACTIVE ? (`capabilities[spec.capability]`
+ * strictement `true`). Sans `capabilities` explicite, la matrice du provider
+ * actif du registre est utilisée.
+ * @param {string} buttonId
+ * @param {object|null} [capabilities]
+ * @returns {boolean}
+ */
+export function buttonEnabled(buttonId, capabilities = null) {
+    const caps = capabilities || (GallerySource.active().capabilities || {});
+    const spec = deriveButtons(caps).find((btn) => btn.id === buttonId);
+    return !!(spec && spec.enabled);
+}
+
 export { localSource };
 export default GallerySource;
 

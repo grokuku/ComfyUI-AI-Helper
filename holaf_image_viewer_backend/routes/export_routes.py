@@ -18,6 +18,65 @@ from .. import path_validation
 from ... import holaf_utils
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# FORMATS D'EXPORT — PARITÉ STRICTE avec le dialogue d'export de l'UI
+# ─────────────────────────────────────────────────────────────────────────────
+# Source de vérité UI : js/image_viewer/image_viewer_actions.js
+# (_showExportOptionsDialog) n'offre un format QUE pour les types présents dans
+# la sélection — png/jpg/tiff si une image, mp4/gif si une vidéo, wav/mp3 si un
+# audio. La whitelist ci-dessous doit donc être l'UNION EXACTE de ces trois
+# familles, chacune adossée à un producteur RÉEL :
+#   * images → Pillow (éditions appliquées puis save) ;
+#   * vidéo  → logic.transcode_video_with_edits (ffmpeg) ;
+#   * audio  → copie si le format est déjà le bon, sinon ffmpeg
+#              (libmp3lame pour mp3, PCM par défaut pour wav).
+#
+# BUG corrigé : 'wav' et 'mp3' manquaient dans cette whitelist alors que l'UI
+# les proposait ET que le transcodage savait les produire → export_format=mp3
+# (ou wav) rendait « 400 Invalid export format », rendant l'export audio
+# impossible depuis l'interface. Verrouillé par
+# tests/test_export_audio_formats.py (qui compare aussi cette liste aux radios
+# réelles du dialogue, dans les deux sens).
+EXPORT_IMAGE_FORMATS = ('png', 'jpg', 'tiff')
+EXPORT_VIDEO_FORMATS = ('mp4', 'gif')
+EXPORT_AUDIO_FORMATS = ('wav', 'mp3')
+EXPORT_FORMATS = EXPORT_IMAGE_FORMATS + EXPORT_VIDEO_FORMATS + EXPORT_AUDIO_FORMATS
+
+
+def effective_export_format(export_format, file_ext_lower):
+    """Extension RÉELLEMENT produite pour ce média (règle historique, unique).
+
+    Vidéo → mp4/gif, sinon REPLI mp4 ; audio → wav/mp3, sinon REPLI wav ;
+    image → le format demandé (Pillow). Les replis sont le comportement
+    historique conservé tel quel : une vidéo exportée « en png » produit un mp4,
+    un audio exporté « en png » produit un wav.
+    """
+    if file_ext_lower in logic.VIDEO_FORMATS:
+        return export_format if export_format in EXPORT_VIDEO_FORMATS else 'mp4'
+    if file_ext_lower in logic.AUDIO_FORMATS:
+        return export_format if export_format in EXPORT_AUDIO_FORMATS else 'wav'
+    return export_format
+
+
+def export_format_mismatch(export_format, paths_canon):
+    """Premier chemin dont le TYPE ne peut pas honorer ``export_format``.
+
+    Vidéo et audio ne créent jamais de conflit (leurs replis existent, cf.
+    ``effective_export_format``). Une IMAGE n'a AUCUN repli : demander mp4/gif/
+    wav/mp3 sur une image ne produirait rien (Pillow lèverait par item) → refus
+    explicite en amont, avec le chemin fautif.
+
+    Retourne le chemin fautif, ou ``None`` si tout est cohérent.
+    """
+    for path_canon in paths_canon or ():
+        ext = os.path.splitext(str(path_canon))[1].lower()
+        if ext in logic.VIDEO_FORMATS or ext in logic.AUDIO_FORMATS:
+            continue
+        if export_format not in EXPORT_IMAGE_FORMATS:
+            return str(path_canon)
+    return None
+
+
 # --- API Route Handlers ---
 async def prepare_export_route(request: web.Request):
     try:
@@ -31,9 +90,22 @@ async def prepare_export_route(request: web.Request):
         if not paths_canon:
             return web.json_response({"status": "error", "message": "No images selected for export."}, status=400)
         
-        # Supported formats update: Added 'gif'
-        if export_format not in ['png', 'jpg', 'tiff', 'mp4', 'gif']:
+        # Whitelist = union EXACTE des formats de l'UI (cf. tête de fichier).
+        if export_format not in EXPORT_FORMATS:
             return web.json_response({"status": "error", "message": f"Invalid export format: {export_format}"}, status=400)
+
+        # Cohérence format ↔ TYPE de média : une IMAGE n'a aucun repli possible,
+        # donc un format audio/vidéo sur une image ne produirait aucun fichier.
+        # (Vidéo/audio restent tolérants : leurs replis mp4/wav existent.)
+        mismatched_path = export_format_mismatch(export_format, paths_canon)
+        if mismatched_path is not None:
+            return web.json_response({
+                "status": "error",
+                "message": (
+                    f"Export format '{export_format}' is not compatible with the image file "
+                    f"'{mismatched_path}' (image formats: {', '.join(EXPORT_IMAGE_FORMATS)})."
+                ),
+            }, status=400)
 
         export_id = str(uuid.uuid4())
         export_dir = os.path.join(holaf_utils.TEMP_EXPORT_DIR, export_id)
@@ -71,21 +143,9 @@ async def prepare_export_route(request: web.Request):
             is_video = file_ext_lower in logic.VIDEO_FORMATS
             is_audio = file_ext_lower in logic.AUDIO_FORMATS
             
-            # --- Format Override Logic ---
-            target_ext = export_format
-            
-            if is_video:
-                # Video source: Only allow mp4 or gif. Fallback to mp4 if user asked for image format.
-                if export_format not in ['mp4', 'gif']:
-                    target_ext = 'mp4'
-            elif is_audio:
-                # Audio source: Only allow wav or mp3. Fallback to wav if user asked for image/video format.
-                if export_format not in ['wav', 'mp3']:
-                    target_ext = 'wav'
-            else:
-                # Image source: Keep user format.
-                pass
-                
+            # --- Format Override Logic (règle UNIQUE : effective_export_format) ---
+            target_ext = effective_export_format(export_format, file_ext_lower)
+
             dest_filename = f"{base_name}.{target_ext}"
             dest_abs_path = os.path.join(dest_subfolder_abs_path, dest_filename)
 

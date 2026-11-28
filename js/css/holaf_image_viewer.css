@@ -240,6 +240,28 @@ body.holaf-standalone-mode .holaf-utility-panel:not(.holaf-floating-window) {
     opacity: 0.5;
 }
 
+/* BASCULE FAVORI (groupe Actions) : icône (brique holaf-icons) + libellé sur
+   une seule ligne. Couleur de l'icône = currentColor du bouton ; l'état
+   « pressé » se lit sur aria-pressed (source de vérité sémantique) ET sur
+   l'accent, jamais sur une couleur codée en dur. */
+.holaf-viewer-favorite-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.holaf-viewer-favorite-button .holaf-viewer-action-button-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.holaf-viewer-favorite-button[aria-pressed="true"]:not(:disabled) {
+    border-color: var(--holaf-accent-color);
+    color: var(--holaf-accent-color);
+}
+
 #holaf-viewer-btn-delete:not(:disabled) {
     background-color: #c04040;
     border-color: #a03030;
@@ -394,6 +416,31 @@ body.holaf-standalone-mode .holaf-utility-panel:not(.holaf-floating-window) {
 .holaf-viewer-thumbnail-placeholder.active {
     border-color: var(--holaf-accent-color);
     box-shadow: 0 0 8px var(--holaf-accent-color);
+}
+
+/* Badge FAVORI d'une cellule (image_viewer_gallery.js#createCell). Le badge
+   existe dans TOUTES les cellules (pool recyclé) et n'est révélé que par la
+   classe `.holaf-favorite`, posée par applyFavoriteClass() à partir de
+   `item.favorite` : aucune mutation de DOM au moment de la bascule.
+   Décoratif (l'état est annoncé par aria-pressed du bouton de bascule). */
+.holaf-viewer-favorite-badge {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    z-index: 4;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background-color: rgba(0, 0, 0, 0.6);
+    color: var(--holaf-accent-color);
+    pointer-events: none;
+}
+
+.holaf-viewer-thumbnail-placeholder.holaf-favorite .holaf-viewer-favorite-badge {
+    display: flex;
 }
 
 .holaf-viewer-thumbnail-placeholder.error {

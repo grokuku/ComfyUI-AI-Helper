@@ -111,3 +111,64 @@ export function insertImagesAtTop(state, newImages) {
 export function removeImagesByPaths(state, paths) {
     return _bind(state).removeByIds(paths);
 }
+
+/**
+ * Clé métier de l'item pour la source ACTIVE (`provider.itemKey`, contrat du
+ * registre : `path_canon` en local, `srv:<id>` côté serveur). Repli local sur
+ * `path_canon` si le provider n'expose pas `itemKey`.
+ * @param {object} item
+ * @returns {string|null}
+ */
+function _keyOf(item) {
+    if (!item) return null;
+    const provider = GallerySource.active();
+    const key = (provider && typeof provider.itemKey === 'function') ? provider.itemKey(item) : null;
+    return key != null ? key : (item.path_canon != null ? item.path_canon : null);
+}
+
+/**
+ * Item résolu de la collection par clé métier (ou `null`).
+ * S'appuie sur la brique (tableau creux + `at()`), jamais sur un `find()` du
+ * tableau de l'hôte : les trous (fenêtres non chargées) restent des trous.
+ * @param {object} state - état de la galerie `{ images, totalCount }`.
+ * @param {string} key
+ * @returns {object|null}
+ */
+export function findImageByKey(state, key) {
+    if (key == null) return null;
+    const coll = _bind(state);
+    for (let i = 0; i < coll.length; i++) {
+        const item = coll.at(i);
+        if (item === undefined) continue;
+        if (_keyOf(item) === key) return item;
+    }
+    return null;
+}
+
+/**
+ * Patche EN PLACE les items de la collection dont la clé métier est dans
+ * `keys` (mutation d'objet : aucune reconstruction de collection, aucun
+ * re-fetch, et les Sets de l'hôte (`selectedImages`, `activeImage`) qui portent
+ * la MÊME référence voient la mise à jour).
+ * Un seul parcours pour tout le lot.
+ * @param {object} state - état de la galerie `{ images, totalCount }`.
+ * @param {string[]} keys - clés métier des items à patcher.
+ * @param {object} patch - champs à fusionner (ex. `{ favorite: true }`).
+ * @returns {number} nombre d'items effectivement patchés.
+ */
+export function patchImagesByKeys(state, keys, patch) {
+    const wanted = new Set(keys || []);
+    if (wanted.size === 0 || !patch) return 0;
+    const coll = _bind(state);
+    let updated = 0;
+    for (let i = 0; i < coll.length && wanted.size > 0; i++) {
+        const item = coll.at(i);
+        if (item === undefined) continue;
+        const key = _keyOf(item);
+        if (key == null || !wanted.has(key)) continue;
+        Object.assign(item, patch);
+        wanted.delete(key);
+        updated++;
+    }
+    return updated;
+}

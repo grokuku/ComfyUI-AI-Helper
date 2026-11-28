@@ -249,6 +249,17 @@ function createCell() {
     placeholder._checkbox = checkbox;
     placeholder.appendChild(checkbox);
 
+    // Badge FAVORI : présent dans CHAQUE cellule (le pool recycle les cellules),
+    // rendu VISIBLE uniquement par `.holaf-favorite` (cf. applyFavoriteClass) —
+    // donc aucun re-rendu de cellule ni rechargement de vignette au moment de la
+    // bascule. Icône décorative (aria-hidden posée par la façade) : l'état est
+    // porté sémantiquement par `aria-pressed` du bouton de bascule.
+    const favoriteBadge = document.createElement('span');
+    favoriteBadge.className = 'holaf-viewer-favorite-badge';
+    favoriteBadge.innerHTML = aihIconSvg('star', { size: 12 });
+    placeholder._favoriteBadge = favoriteBadge;
+    placeholder.appendChild(favoriteBadge);
+
     return placeholder;
 }
 
@@ -443,7 +454,7 @@ function handleSelectionChange(ids, items) {
         selectedPaths: new Set(ids),
         selectedImages: new Set(items),
     });
-    applyActiveClass();
+    applyCellStates();
     if (viewerInstance && typeof viewerInstance._updateActionButtonsState === 'function') {
         viewerInstance._updateActionButtonsState();
     }
@@ -452,7 +463,7 @@ function handleSelectionChange(ids, items) {
 function handleActivate(image, index, kind) {
     if (!image) return;
     imageViewerState.setState({ activeImage: image, currentNavIndex: index });
-    applyActiveClass();
+    applyCellStates();
     if (kind === 'dblclick') {
         viewerInstance._showZoomedView(image);
     }
@@ -480,6 +491,38 @@ function applyActiveClass() {
         if (el.dataset.pathCanon === undefined) continue;
         el.classList.toggle('active', el.dataset.pathCanon === activePath);
     }
+}
+
+/**
+ * Reflète l'état FAVORI (métier, `item.favorite`) sur les cellules visibles.
+ * Même principe que applyActiveClass : on ne fait que basculer une classe CSS
+ * (le badge étoile est déjà dans la cellule et le CSS le révèle), donc AUCUN
+ * rechargement de vignette et AUCUN re-rendu complet de la grille.
+ */
+function applyFavoriteClass() {
+    if (!grid) return;
+    const images = imageViewerState.getState().images || [];
+    const favorites = new Set();
+    for (let i = 0; i < images.length; i++) {
+        const img = images[i];
+        if (img && img.favorite === true && img.path_canon != null) favorites.add(img.path_canon);
+    }
+    const cells = grid.surface.children;
+    for (let i = 0; i < cells.length; i++) {
+        const el = cells[i];
+        if (el.dataset.pathCanon === undefined) continue;
+        el.classList.toggle('holaf-favorite', favorites.has(el.dataset.pathCanon));
+    }
+}
+
+/**
+ * POINT D'ENTRÉE UNIQUE du rafraîchissement des états de cellule dérivés du
+ * métier (image active + favori). Les deux passes sont indépendantes : chacune
+ * ne touche que des classes CSS, jamais la vignette.
+ */
+function applyCellStates() {
+    applyActiveClass();
+    applyFavoriteClass();
 }
 
 // --- Priorisation visible + fenêtres + prefetch (rebranchés sur la grille) ---
@@ -832,7 +875,7 @@ function renderVisibleItems() {
         grid.selection.setAnchor(st.currentNavIndex);
     }
     grid.render();
-    applyActiveClass();
+    applyCellStates();
 }
 
 /**
@@ -900,7 +943,7 @@ function syncGallery(viewer, images) {
         if (emptyMsg) emptyMsg.remove();
         grid.relayout();
         applyPendingViewRestore();
-        applyActiveClass();
+        applyCellStates();
         return;
     }
 
@@ -918,7 +961,7 @@ function syncGallery(viewer, images) {
         galleryEl.scrollTop = 0;
         grid.render(true);
         applyPendingViewRestore();
-        applyActiveClass();
+        applyCellStates();
     } else {
         grid.render(true);
         grid.sizer.style.height = '300px';
@@ -951,7 +994,7 @@ function refreshAfterIncremental(viewer) {
     if (emptyMsg) emptyMsg.remove();
 
     grid.relayout();
-    applyActiveClass();
+    applyCellStates();
 }
 
 function refreshThumbnailInGallery(path_canon) {
@@ -1014,9 +1057,21 @@ export {
     alignImageOnExit,
     refreshThumbnailInGallery,
     refreshAfterIncremental,
+    refreshFavoriteStates,
     forceRelayout,
     getThumbnailUrl
 };
+
+/**
+ * Rafraîchit l'état visuel FAVORI des cellules visibles (badge étoile) sans
+ * re-fetch, sans re-rendu de cellule ni rechargement de vignette. Appelé par
+ * l'hôte après une bascule optimiste (image_viewer_actions.js#handleToggleFavorite)
+ * et par les bascules de source.
+ * @returns {void}
+ */
+function refreshFavoriteStates() {
+    applyFavoriteClass();
+}
 
 function getThumbnailUrl(pathCanon) {
     return thumbnailCache.get(pathCanon);

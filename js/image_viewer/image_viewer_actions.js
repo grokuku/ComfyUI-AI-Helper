@@ -16,7 +16,9 @@ import { dialogState } from "../holaf_panel_manager.js";
 import { imageViewerState } from "./image_viewer_state.js";
 import { HolafFetchError } from "../vendor/holaf/holaf-fetch.js";
 import { showToast, updateToast, hideToast } from "../aih_toast_bridge.js";
-import { GallerySource } from "./image_viewer_source.js";
+import { GallerySource, buttonEnabled, itemAllowsButton } from "./image_viewer_source.js";
+import { patchImagesByKeys } from "./image_viewer_data.js";
+import { refreshFavoriteStates } from "./image_viewer_gallery.js";
 
 // Helper i18n central : traduit via AIH.I18n (clé brute si absente).
 const t = (key, params) => {
@@ -54,12 +56,14 @@ export function attachActionListeners(viewer) {
     const btnInject = document.getElementById('holaf-viewer-btn-inject');
     const btnExport = document.getElementById('holaf-viewer-btn-export');
     const btnImport = document.getElementById('holaf-viewer-btn-import');
+    const btnFavorite = document.getElementById('holaf-viewer-btn-favorite');
 
     if (btnDelete) btnDelete.onclick = () => handleDelete(viewer);
     if (btnRestore) btnRestore.onclick = () => handleRestore(viewer);
     if (btnExtract) btnExtract.onclick = () => handleExtractMetadata(viewer);
     if (btnInject) btnInject.onclick = () => handleInjectMetadata(viewer);
     if (btnExport) btnExport.onclick = () => handleExport(viewer);
+    if (btnFavorite) btnFavorite.onclick = () => handleToggleFavorite(viewer);
 }
 
 /**
@@ -76,6 +80,7 @@ export function updateActionButtonsState(viewer) {
     const btnInject = document.getElementById('holaf-viewer-btn-inject');
     const btnExport = document.getElementById('holaf-viewer-btn-export');
     const btnImport = document.getElementById('holaf-viewer-btn-import');
+    const btnFavorite = document.getElementById('holaf-viewer-btn-favorite');
 
     const hasSelection = targetImages.length > 0;
     const hasPngSelection = hasSelection && targetImages.some(img => (img.format || '').toLowerCase() === 'png');
@@ -100,6 +105,22 @@ export function updateActionButtonsState(viewer) {
     if (btnInject) btnInject.disabled = !canExtractInject || !canPerformNonTrashActions || !hasPngSelection;
     if (btnExport) btnExport.disabled = !canExport || !canPerformNonTrashActions;
     if (btnImport) btnImport.disabled = true;
+
+    // ── BASCULE FAVORI ──────────────────────────────────────────────────────
+    // Disponibilité DÉRIVÉE DES CAPACITÉS (contrat holaf-gallery) : aucune
+    // décision sur l'identité de la source. Le gating d'item du contrat
+    // (`itemAllowsButton`) est appliqué item par item — `favorite` n'a aucune
+    // restriction d'item, donc une sélection quelconque suffit.
+    const canFavorite = buttonEnabled('favorite');
+    const favoriteTargetsAllowed = hasSelection
+        && targetImages.every((img) => itemAllowsButton('favorite', img));
+    if (btnFavorite) {
+        btnFavorite.disabled = !canFavorite || !favoriteTargetsAllowed;
+        // État visuel ET sémantique : pressé si TOUS les items ciblés sont favoris.
+        const allFavorite = favoriteTargetsAllowed && targetImages.every((img) => img.favorite === true);
+        btnFavorite.setAttribute('aria-pressed', allFavorite ? 'true' : 'false');
+        btnFavorite.classList.toggle('active', allFavorite);
+    }
 }
 
 /**
@@ -342,6 +363,100 @@ async function processNextConflict(viewer, operation) {
 
 
 /**
+ * Clé métier d'un item pour le provider ACTIF (contrat du registre :
+ * `provider.itemKey`). C'est cette clé — et non un identifiant bricolé — que
+ * l'action transmet au provider : côté serveur elle vaut `srv:<server_id>`, que
+ * `image_viewer_source_remote.js#favorite()` retraduit en ids numériques.
+ * @param {object} provider
+ * @param {object} item
+ * @returns {string|null}
+ */
+function _favoriteKey(provider, item) {
+    if (!item) return null;
+    if (provider && typeof provider.itemKey === 'function') {
+        const key = provider.itemKey(item);
+        if (key != null) return key;
+    }
+    return item.path_canon != null ? item.path_canon : null;
+}
+
+/**
+ * Bascule FAVORI des items ciblés (sélection multiple, ou image active en vue
+ * zoom/plein écran).
+ *
+ * PRINCIPE (contrat holaf-gallery) : la disponibilité du bouton est dérivée des
+ * CAPACITÉS de la source active (`buttonEnabled('favorite')`) et non de son
+ * identité — une source qui ne déclare pas `favorite: true` (le local) n'obtient
+ * rien. Le provider porte l'appel (POST groupé côté serveur, idempotent :
+ * `test_media_favorite.py`).
+ *
+ * DÉROULÉ :
+ *   1. bascule OPTIMISTE — l'item de la COLLECTION est patché en place
+ *      (`patchImagesByKeys`, clé = itemKey) et l'état visuel suit tout de suite
+ *      (badge de cellule + aria-pressed). AUCUN re-fetch de la galerie :
+ *      l'utilisateur n'attend pas un aller-retour réseau pour voir le résultat ;
+ *   2. appel du provider ;
+ *   3. SUCCÈS → toast de confirmation ; ÉCHEC → REVERT des valeurs d'origine
+ *      (état visuel ET collection) + toast d'erreur. Aucun état faux ne survit
+ *      à un échec.
+ *
+ * @param {object} viewer - instance principale de la visionneuse.
+ * @returns {Promise<boolean>} true si le serveur a accepté la bascule.
+ */
+export async function handleToggleFavorite(viewer) {
+    const targets = _getTargets().filter(Boolean);
+    if (targets.length === 0) return false;
+
+    const source = GallerySource.active();
+    // Capacité requise ET provider capable : sinon no-op silencieux (aucun
+    // appel à une action `null`, qui lèverait un TypeError).
+    if (!buttonEnabled('favorite') || typeof source.favorite !== 'function') return false;
+
+    const keys = targets.map((img) => _favoriteKey(source, img)).filter((key) => key != null);
+    if (keys.length === 0) return false;
+
+    // Cible de la bascule : on « met en favori » si au moins un item ne l'est pas.
+    const nextFavorite = !targets.every((img) => img.favorite === true);
+    const previous = targets.map((img) => img.favorite === true);
+
+    // 1. Bascule OPTIMISTE sur la collection (état visuel immédiat).
+    patchImagesByKeys(imageViewerState.getState(), keys, { favorite: nextFavorite });
+    _refreshFavoriteVisuals(viewer);
+
+    try {
+        await source.favorite(keys, { favorite: nextFavorite });
+    } catch (error) {
+        console.error("[Holaf ImageViewer] Error calling favorite API:", error);
+        // 2. REVERT : on ré-applique les valeurs d'origine, item par item (la
+        // cible a pu changer d'état entre-temps, ex. delta serveur).
+        keys.forEach((key, index) => {
+            const original = index < previous.length ? previous[index] : !nextFavorite;
+            patchImagesByKeys(imageViewerState.getState(), [key], { favorite: original });
+        });
+        _refreshFavoriteVisuals(viewer);
+        const message = (error instanceof HolafFetchError && error.data?.message)
+            ? error.data.message
+            : ((error && error.message) || t('iv.unknownServerError'));
+        showToast({ message: t('iv.favoriteFailed', { message }), type: 'error' });
+        return false;
+    }
+
+    showToast({ message: t('iv.favoriteSaved', { count: keys.length }), type: 'success' });
+    return true;
+}
+
+/**
+ * Ré-aligne les éléments visuels qui portent l'état favori : les cellules
+ * visibles (badge, sans rechargement de vignette) puis le bouton
+ * (`disabled` + `aria-pressed`, via le calcul central).
+ * @param {object} viewer
+ */
+function _refreshFavoriteVisuals(viewer) {
+    if (typeof refreshFavoriteStates === 'function') refreshFavoriteStates();
+    updateActionButtonsState(viewer);
+}
+
+/**
  * Handles the "Extract Metadata" action. Extracts embedded metadata from PNGs to sidecar files.
  * @param {object} viewer - The main image viewer instance.
  */
@@ -494,9 +609,17 @@ function _showExportOptionsDialog(viewer, imagesToExport) {
     const savedSettings = viewer.settings;
     
     // --- MODIFICATION: Format Filter Logic ---
-    const hasVideo = imagesToExport.some(img => ['MP4', 'WEBM'].includes(img.format));
-    const hasAudio = imagesToExport.some(img => ['WAV', 'MP3', 'OGG', 'FLAC', 'AAC', 'M4A'].includes(img.format));
-    const hasImage = imagesToExport.some(img => !['MP4', 'WEBM', 'WAV', 'MP3', 'OGG', 'FLAC', 'AAC', 'M4A'].includes(img.format));
+    // PARITÉ STRICTE avec le backend (holaf_image_viewer_backend/logic.py :
+    // VIDEO_FORMATS / AUDIO_FORMATS). Un type absent d'ici serait pris pour une
+    // IMAGE et se verrait proposer PNG/JPG/TIFF alors que la route d'export le
+    // transcode (repli mp4 / wav). Verrouillé par
+    // tests/test_export_audio_formats.py::test_ui_media_type_lists_match_backend.
+    const EXPORT_VIDEO_FORMATS = ['MP4', 'WEBM', 'MKV', 'AVI', 'MOV', 'M4V'];
+    const EXPORT_AUDIO_FORMATS = ['WAV', 'MP3', 'OGG', 'FLAC', 'AAC', 'M4A'];
+    const hasVideo = imagesToExport.some(img => EXPORT_VIDEO_FORMATS.includes(img.format));
+    const hasAudio = imagesToExport.some(img => EXPORT_AUDIO_FORMATS.includes(img.format));
+    const hasImage = imagesToExport.some(img => !EXPORT_VIDEO_FORMATS.includes(img.format)
+        && !EXPORT_AUDIO_FORMATS.includes(img.format));
     
     // Determine default based on content type
     let defaultFormat = savedSettings.export_format;

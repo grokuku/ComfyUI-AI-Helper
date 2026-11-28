@@ -286,6 +286,18 @@ class ImageViewerUI {
                 <div class="holaf-viewer-actions-group" data-src="both">
                     <h4>${t('iv.actions')}</h4>
                     <div class="holaf-viewer-actions-buttons-container">
+                         <!-- BASCULE FAVORI : bouton d'ACTION (agit sur la sélection),
+                              distinct de la case de FILTRE « Favoris uniquement » du
+                              pane serveur (qui, elle, filtre la liste). Sa
+                              disponibilité est dérivée des CAPACITÉS de la source
+                              active (GallerySource.buttonEnabled, contrat
+                              holaf-gallery) : inactif en local (favorite: false).
+                              Accessibilité : aria-pressed porte l'état (tous les
+                              items ciblés sont favoris ou non), le sens est porté
+                              par le libellé + l'infobulle, l'icône est décorative. -->
+                        <div class="holaf-viewer-action-button-row">
+                            <button id="holaf-viewer-btn-favorite" class="holaf-viewer-action-button holaf-viewer-favorite-button" disabled aria-pressed="false" title="${t('iv.favoriteToggle')}"><span class="holaf-viewer-action-button-icon">${aihIconSvg('star', { size: 14 })}</span><span>${t('iv.favoriteToggle')}</span></button>
+                        </div>
                          <div class="holaf-viewer-action-button-row">
                             <button id="holaf-viewer-btn-delete" class="holaf-viewer-action-button" disabled title="${t('iv.deleteTitle')}">${t('iv.delete')}</button>
                             <button id="holaf-viewer-btn-restore" class="holaf-viewer-action-button" disabled title="${t('iv.restoreTitle')}">${t('iv.restore')}</button>
