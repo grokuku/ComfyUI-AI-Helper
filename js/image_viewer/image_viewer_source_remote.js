@@ -168,6 +168,9 @@
 
 import { HolafThumbCache } from '../vendor/holaf/holaf-thumbcache.js';
 import { HolafCollection } from '../vendor/holaf/holaf-collection.js';
+// UNION FERMÉE des tris = contrat `holaf-gallery` (brique VENDUE) : le provider
+// serveur N'A PAS sa propre liste, il publie celle du contrat.
+import { SORT_OPTIONS } from '../vendor/holaf/holaf-gallery.js';
 import { remoteGet, remotePost, getRemoteConfig, HolafFetchError } from '../aih_fetch_bridge.js';
 import { GallerySource } from './image_viewer_source.js';
 import { imageViewerState, REMOTE_FILTER_UI_KEYS } from './image_viewer_state.js';
@@ -213,10 +216,12 @@ export const REMOTE_THUMB_SIZES = Object.freeze([128, 256, 512]);
 // Valeurs de filtre proposées par l'UI serveur (étape 5). Ce sont des listes de
 // VALEURS ; les libellés traduits vivent dans js/aih_strings.js (l'UI les
 // mappe). `sort` par défaut = 'created_at_desc' (≡ tri historique, non émis).
+// REMOTE_SORT_VALUES est la capacité `sortOptions` du provider : c'est
+// directement l'UNION FERMÉE du contrat `holaf-gallery` (brique VENDUE), plus
+// une copie locale — une seule liste fait foi, donc aucune dérive possible
+// entre le provider serveur et le contrat.
 export const REMOTE_KIND_VALUES = Object.freeze(['image', 'video', 'audio']);
-export const REMOTE_SORT_VALUES = Object.freeze([
-    'created_at_desc', 'created_at_asc', 'name_asc', 'name_desc', 'size_desc', 'size_asc',
-]);
+export const REMOTE_SORT_VALUES = SORT_OPTIONS;
 const REMOTE_THUMB_DEFAULT_SIZE = 150; // taille d'affichage par défaut du pack
 const REMOTE_THUMB_CACHE_CAPACITY = 1000;
 const REMOTE_THUMB_TIMEOUT_MS = 30000;
@@ -754,6 +759,10 @@ export function createRemoteSource(overrides = {}) {
             // ne peut pas être porté par un élément. L'hôte saute le preload
             // plein (le plein écran passe par le bridge + objectURL).
             preloadFull: false,
+            // Tris HONORÉS par GET /api/media?sort= (union fermée, identique à
+            // `_SORT_SQL` côté serveur). L'UI construit le <select> de tri à
+            // partir de CETTE liste (sortChoices), jamais d'une liste en dur.
+            sortOptions: Object.freeze(REMOTE_SORT_VALUES.slice()),
         }),
         pageSize: overrides.pageSize || REMOTE_PAGE_SIZE,
         mode: 'window',

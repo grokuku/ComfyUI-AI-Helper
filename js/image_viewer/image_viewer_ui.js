@@ -18,6 +18,18 @@ import {
     normalizeSourceId,
     describeRemoteHost,
 } from './image_viewer_source_switch.js';
+import { GallerySource, resolveSort, sortChoices } from './image_viewer_source.js';
+
+// Libellé i18n de chaque tri (les VALEURS, elles, viennent de `sortChoices` :
+// ce tableau ne fait que nommer des clés de traduction).
+const SORT_LABEL_KEYS = {
+    created_at_desc: 'iv.sortNewest',
+    created_at_asc: 'iv.sortOldest',
+    name_asc: 'iv.sortNameAsc',
+    name_desc: 'iv.sortNameDesc',
+    size_desc: 'iv.sortSizeDesc',
+    size_asc: 'iv.sortSizeAsc',
+};
 
 // Helper i18n central : traduit via AIH.I18n (clé brute si absente).
 const t = (key, params) => {
@@ -65,6 +77,9 @@ class ImageViewerUI {
 
         this._cacheElements();
         this._setupEventListeners();
+        // Options de tri : dérivées des CAPACITÉS déclarées par chaque provider
+        // (réalignées à chaque _render si la liste déclarée change).
+        this._populateSortSelects();
 
         imageViewerState.subscribe(this._render.bind(this));
         this._render(imageViewerState.getState());
@@ -114,7 +129,11 @@ class ImageViewerUI {
 
         // Bascule d'affichage local ↔ serveur (le DOM local reste en place).
         this._applySourceVisibility(state);
+        // Options de tri : réaligne si la liste déclarée par un provider a
+        // changé (enregistrement tardif de la source serveur) — no-op sinon.
+        this._populateSortSelects();
         this._renderRemoteFilters(state);
+        this._renderLocalSort(state);
 
         this._renderSourceGroup(state);
 
@@ -224,14 +243,10 @@ class ImageViewerUI {
 
             <div class="holaf-viewer-filter-group" data-src="remote">
                 <h4>${t('iv.sort')}</h4>
-                <select id="holaf-viewer-remote-sort" class="holaf-viewer-select">
-                    <option value="created_at_desc">${t('iv.sortNewest')}</option>
-                    <option value="created_at_asc">${t('iv.sortOldest')}</option>
-                    <option value="name_asc">${t('iv.sortNameAsc')}</option>
-                    <option value="name_desc">${t('iv.sortNameDesc')}</option>
-                    <option value="size_desc">${t('iv.sortSizeDesc')}</option>
-                    <option value="size_asc">${t('iv.sortSizeAsc')}</option>
-                </select>
+                <!-- Options construites à l'exécution depuis la CAPACITÉ
+                     sortOptions du provider (sortChoices) : aucune valeur
+                     n'est écrite en dur ici. -->
+                <select id="holaf-viewer-remote-sort" class="holaf-viewer-select" data-sort-select="remote"></select>
             </div>
 
             <div class="holaf-viewer-filter-group" data-src="local">
@@ -244,6 +259,13 @@ class ImageViewerUI {
                 </div>
             </div>
             
+            <div class="holaf-viewer-filter-group" data-src="local">
+                <h4>${t('iv.sort')}</h4>
+                <!-- Idem : options dérivées de sortOptions de la source
+                     LOCALE (les 6 tris de POST /holaf/images/list). -->
+                <select id="holaf-viewer-sort" class="holaf-viewer-select" data-sort-select="local"></select>
+            </div>
+
             <div class="holaf-viewer-filter-group" data-src="local">
                 <h4>${t('iv.dateRange')}</h4>
                 <div class="holaf-viewer-date-range-container">
@@ -376,6 +398,46 @@ class ImageViewerUI {
         return col;
     }
 
+    /**
+     * Remplit les <select> de tri à partir de la capacité `sortOptions` du
+     * provider visé par `data-sort-select` (id de source) — donc de
+     * `sortChoices`, jamais d'une liste écrite en dur dans le DOM.
+     *
+     * Aucun test d'IDENTITÉ de source : chaque <select> est rattaché à une
+     * source par un attribut de données, on interroge le registre pour obtenir
+     * ses capacités, et une source qui ne déclare rien (ou déclare une valeur
+     * hors contrat) n'obtient que le tri par défaut (fail-closed).
+     *
+     * Idempotent et BON MARCHÉ : les options ne sont reconstruites que si la
+     * liste déclarée a changé (le provider d'une source peut être enregistré
+     * APRÈS la création du panneau, ex. source serveur enregistrée à la
+     * validation de la configuration).
+     */
+    _populateSortSelects() {
+        const root = this.elements.leftPane;
+        if (!root) return;
+        root.querySelectorAll('select[data-sort-select]').forEach((select) => {
+            const provider = GallerySource.providerOf(select.dataset.sortSelect);
+            const capabilities = provider ? provider.capabilities : null;
+            const choices = sortChoices(capabilities);
+            const signature = choices.join('|');
+            if (select.dataset.sortSignature === signature) return;
+            const previous = select.value;
+
+            select.textContent = '';
+            choices.forEach((value) => {
+                const option = document.createElement('option');
+                option.value = value;
+                const labelKey = SORT_LABEL_KEYS[value];
+                option.textContent = labelKey ? t(labelKey) : value;
+                select.appendChild(option);
+            });
+            select.dataset.sortSignature = signature;
+
+            select.value = resolveSort(previous, capabilities);
+        });
+    }
+
     _cacheElements() {
         this.elements.searchInput = this.elements.leftPane.querySelector('#holaf-viewer-search-input');
 
@@ -393,6 +455,7 @@ class ImageViewerUI {
 
         this.elements.dateStart = this.elements.leftPane.querySelector('#holaf-viewer-date-start');
         this.elements.dateEnd = this.elements.leftPane.querySelector('#holaf-viewer-date-end');
+        this.elements.localSort = this.elements.leftPane.querySelector('#holaf-viewer-sort');
         this.elements.tagInput = this.elements.leftPane.querySelector('#holaf-viewer-tag-input');
         this.elements.activeTagsContainer = this.elements.leftPane.querySelector('#holaf-viewer-active-tags');
 
@@ -607,6 +670,28 @@ class ImageViewerUI {
 
         this._setupRemoteFilterListeners();
 
+        // TRI de la source LOCALE (même motif que les autres filtres locaux :
+        // état `state.filters` → POST /holaf/images/list). La valeur est
+        // RAMENÉE à un tri déclaré par la source (`resolveSort`) : un tri
+        // inconnu n'est jamais émis. `data-src="local"` ne sert qu'à la
+        // VISIBILITÉ du groupe, pas à décider quoi que ce soit ici.
+        if (this.elements.localSort) {
+            this.elements.localSort.onchange = () => {
+                const provider = GallerySource.providerOf(SOURCE_LOCAL);
+                const sort = resolveSort(
+                    this.elements.localSort.value,
+                    provider ? provider.capabilities : null,
+                );
+                const viewer = this.callbacks.getViewer();
+                if (viewer && typeof viewer.saveSettings === 'function') {
+                    viewer.saveSettings({ sort });
+                } else {
+                    imageViewerState.setState({ filters: { sort } });
+                }
+                this.callbacks.onFilterChange();
+            };
+        }
+
         this.elements.leftPane.querySelector('#holaf-viewer-folders-select-all').onclick = (e) => {
             e.preventDefault();
             const { locked_folders } = imageViewerState.getState().filters;
@@ -704,7 +789,10 @@ class ImageViewerUI {
         const ui = (state && state.ui) || {};
 
         if (e.remoteKind) e.remoteKind.value = ui.remote_kind || '';
-        if (e.remoteSort) e.remoteSort.value = ui.remote_sort || 'created_at_desc';
+        if (e.remoteSort) {
+            const provider = GallerySource.providerOf(SOURCE_REMOTE);
+            e.remoteSort.value = resolveSort(ui.remote_sort, provider ? provider.capabilities : null);
+        }
         if (e.remoteFavorite) e.remoteFavorite.checked = ui.remote_favorite === true;
         if (e.remoteTrash) e.remoteTrash.checked = ui.remote_status === 'trashed';
         if (e.remoteDateStart) e.remoteDateStart.value = ui.remote_from || '';
@@ -731,6 +819,21 @@ class ImageViewerUI {
         }
 
         this._syncRemoteTrashState();
+    }
+
+    /**
+     * Répercute le tri PERSISTÉ de la source locale (`state.filters.sort`) sur
+     * son <select>, en le ramenant à un tri DÉCLARÉ par la source.
+     * @param {object} state
+     */
+    _renderLocalSort(state) {
+        const el = this.elements.localSort;
+        if (!el) return;
+        const provider = GallerySource.providerOf(SOURCE_LOCAL);
+        el.value = resolveSort(
+            state && state.filters ? state.filters.sort : '',
+            provider ? provider.capabilities : null,
+        );
     }
 
     /** Corbeille serveur active → dossiers en lecture seule (grisés). */

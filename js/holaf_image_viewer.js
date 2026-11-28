@@ -24,7 +24,7 @@ import { HolafFetchError } from "./vendor/holaf/holaf-fetch.js";
 import { holafExtUrl } from './holaf_ext_base.js';
 import { aihIconSvg } from './aih_icons.js';
 import * as Settings from './image_viewer/image_viewer_settings.js';
-import { GallerySource } from './image_viewer/image_viewer_source.js';
+import { GallerySource, DEFAULT_SORT, resolveSort } from './image_viewer/image_viewer_source.js';
 // Effet de bord : enregistre la source 'remote' SI le serveur AIH est configuré
 // (serverUrl + clé utilisable). Sinon le garde-fou de l'étape 1 garde l'option
 // grisée. Le switch réessaie l'enregistrement à la demande (config validée
@@ -598,6 +598,20 @@ const holafImageViewer = {
             }
 
             if (newImages.length > 0 || removedPaths.length > 0) {
+                // ORDRE : l'application EN PLACE insère les nouveautés EN TÊTE.
+                // Ce n'est correct que pour le tri CHRONOLOGIQUE (défaut) ; avec
+                // un autre tri déclaré par la source (nom, taille…), la place
+                // du nouvel item dépend du tri serveur → rechargement complet
+                // (qui réapplique le tri). Décision dérivée des CAPACITÉS de la
+                // source active, jamais de son identité.
+                const activeSort = resolveSort(
+                    imageViewerState.getState().filters.sort,
+                    GallerySource.active().capabilities,
+                );
+                if (newImages.length > 0 && activeSort !== DEFAULT_SORT) {
+                    await this.loadFilteredImages();
+                    return;
+                }
                 const g = document.getElementById('holaf-viewer-gallery');
                 const isAtTop = g ? (g.scrollTop < g.clientHeight) : true;
                 if (isAtTop) {
@@ -972,6 +986,10 @@ const holafImageViewer = {
             startDate: '',
             endDate: '',
             tags_filter: [],
+            // Le tri fait partie des filtres LOCAUX : le reset doit le ramener
+            // au tri chronologique historique (sinon une galerie « resetée »
+            // resterait triée par nom/taille).
+            sort: DEFAULT_SORT,
             bool_filters: { has_workflow: null, has_prompt: null, has_edits: null, has_tags: null },
         };
 

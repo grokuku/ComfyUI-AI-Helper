@@ -114,7 +114,7 @@ console.log("2. fetchFilterOptions");
 const { GallerySource } = await import("./image_viewer/image_viewer_source.js");
 const remoteMod = await import("./image_viewer/image_viewer_source_remote.js");
 const { imageViewerState } = await import("./image_viewer/image_viewer_state.js");
-const { createRemoteSource, buildMediaListQuery, readRemoteFilters, REMOTE_KIND_VALUES, REMOTE_SORT_VALUES } = remoteMod;
+const { createRemoteSource, buildMediaListQuery, readRemoteFilters, REMOTE_KIND_VALUES, REMOTE_SORT_VALUES, REMOTE_SOURCE_ID } = remoteMod;
 
 function setConfig(present = true) {
     if (present) window.localStorage.setItem("AIH_config", JSON.stringify({ serverUrl: SERVER_URL, apiKey: API_KEY }));
@@ -333,6 +333,15 @@ console.log("5. UI par source");
 setConfig(false); // Le garde-fou du switch grise « Serveur » sans config ; on teste le DOM seul.
 const { UI } = await import("./image_viewer/image_viewer_ui.js");
 const { applySourceSwitch } = await import("./image_viewer/image_viewer_source_switch.js");
+
+// Les contrôles du pane serveur (dont le <select> de TRI) sont dérivés des
+// CAPACITÉS déclarées par le provider (contrat holaf-gallery) : une source NON
+// enregistrée n'a aucune capacité → repli fail-closed sur le seul tri par
+// défaut. On enregistre donc le provider ici, SANS config serveur valide : le
+// garde-fou du switch reste fermé (c'est ce que ce bloc vérifie).
+if (!GallerySource.has(REMOTE_SOURCE_ID)) {
+    GallerySource.register(REMOTE_SOURCE_ID, createRemoteSource());
+}
 
 let filterChanges = 0;
 let resetCalls = 0;

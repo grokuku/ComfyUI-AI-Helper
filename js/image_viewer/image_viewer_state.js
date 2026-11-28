@@ -58,6 +58,9 @@ class ImageViewerState {
                 filename_search: '',
                 prompt_search: '',
                 workflow_search: '',
+                // Tri de la galerie LOCALE (whitelist du backend du pack,
+                // LOCAL_SORT_SQL) : mêmes 6 valeurs que le serveur online.
+                sort: 'created_at_desc',
                 tags_filter: [],
                 workflow_sources: [],
                 bool_filters: {

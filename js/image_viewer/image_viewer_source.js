@@ -21,9 +21,13 @@
  *   id            : string — identifiant unique ('local', plus tard 'remote').
  *   label         : string — libellé affichable (étape 1 : UI du switch).
  *   capabilities  : { edit, trash, restore, tags, export, extractInject, favorite,
- *                     serverDownload, pollDelta, mediaPlayback, preloadFull }
+ *                     serverDownload, pollDelta, mediaPlayback, preloadFull,
+ *                     videoPreview, sortOptions, searchScopes }
  *                   — booléens descriptifs (contrat holaf-gallery : une capacité
- *                   absente vaut `false`, fail-closed). `trash` = corbeille,
+ *                   absente vaut `false`, fail-closed) ; `sortOptions` est la
+ *                   LISTE FERMÉE des tris honorés (sous-ensemble de `SORT_OPTIONS`,
+ *                   cf. `sortChoices`/`resolveSort`), `searchScopes` celle des
+ *                   portées de recherche. `trash` = corbeille,
  *                   `restore` = restauration, `tags` = écriture de tags : trois
  *                   capacités DISTINCTES qui pilotent seules les boutons
  *                   correspondants. Les actions absentes
@@ -93,6 +97,16 @@
 import { HolafFetch } from '../vendor/holaf/holaf-fetch.js';
 import { HolafThumbCache } from '../vendor/holaf/holaf-thumbcache.js';
 import { HolafCollection } from '../vendor/holaf/holaf-collection.js';
+// CONTRAT COMMUN de galerie (brique VENDUE, jamais modifiée : cf.
+// vendor/holaf/holaf-manifest.json, installée par `scripts/holaf install`).
+// Vocabulaire de tri, liste de boutons, dérivation des boutons et gating par
+// item viennent de la brique ; ils sont RÉ-EXPORTÉS plus bas sous les MÊMES
+// noms qu'avant, donc AUCUN call-site ne change.
+import {
+    BUTTON_SPECS,
+    deriveButtons,
+    itemAllowsButton,
+} from '../vendor/holaf/holaf-gallery.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ENDPOINTS DE LA SOURCE LOCALE
@@ -122,6 +136,37 @@ export const LOCAL_ENDPOINTS = Object.freeze({
 
 // Paramètres historiques de la galerie locale (inchangés).
 export const LOCAL_PAGE_SIZE = 500;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TRI — contrat `holaf-gallery`, brique VENDUE (js/vendor/holaf/)
+// ─────────────────────────────────────────────────────────────────────────────
+// La LOGIQUE de tri (`resolveSort`, `sortChoices`) et le défaut (`DEFAULT_SORT`)
+// SONT la brique vendue : ré-exportés ici sous les mêmes noms, donc AUCUN
+// call-site ne change.
+//
+// La LISTE fermée des tris reste un littéral LOCAL pour une raison précise :
+// `tests/test_iv_list_sort.py::_js_sort_options` (parité Python ↔ JS, P3) lit
+// ce littéral DANS LA SOURCE par expression régulière. Le supprimer (P4) ferait
+// rougir ce test sans rien apporter au contrat : on garde donc la liste, et on
+// la CONTRÔLE contre la brique — le provider serveur publie directement
+// `SORT_OPTIONS` du contrat (`REMOTE_SORT_VALUES`, image_viewer_source_remote.js)
+// et `js/test_iv_sort_options.mjs` exige l'égalité des deux (`?sort=` serveur ↔
+// backend du pack), donc toute dérive devient rouge.
+export const SORT_OPTIONS = Object.freeze([
+    'created_at_desc',
+    'created_at_asc',
+    'name_asc',
+    'name_desc',
+    'size_desc',
+    'size_asc',
+]);
+
+// `resolveSort` / `sortChoices` / `DEFAULT_SORT` : AUCUNE copie locale, ce sont
+// littéralement les fonctions du contrat (`sortChoices` ne propose que le
+// sous-ensemble déclaré par la source ; `resolveSort` ramène tout tri inconnu
+// au défaut — fail-closed).
+export { DEFAULT_SORT, resolveSort, sortChoices } from '../vendor/holaf/holaf-gallery.js';
+
 const LOCAL_THUMB_CACHE_CAPACITY = 2000;
 const LOCAL_THUMB_TIMEOUT_MS = 30000;
 const LOCAL_THUMB_MAX_TIMEOUT_RETRIES = 4;
@@ -213,6 +258,11 @@ const localSource = {
         // Aperçu VIDÉO au survol (animation de la vignette) : le principe
         // historique de la galerie locale, partagé avec la source serveur.
         videoPreview: true,
+        // Tris HONORÉS par POST /holaf/images/list (whitelist serveur
+        // `LOCAL_SORT_SQL`). Déclarer cette liste est ce qui fait apparaître le
+        // <select> de tri dans le pane local : l'UI ne teste jamais l'identité
+        // de la source pour l'afficher.
+        sortOptions: Object.freeze(SORT_OPTIONS.slice()),
     }),
     pageSize: LOCAL_PAGE_SIZE,
     mode: 'window',
@@ -402,6 +452,15 @@ export const GallerySource = {
 
     has(id) { return _sources.has(id); },
 
+    /**
+     * Provider enregistré sous `id` (ou `null`). Accesseur GÉNÉRIQUE : l'UI s'en
+     * sert pour dériver un rendu (ex. les options de tri) des CAPACITÉS de la
+     * source concernée, sans jamais tester son identité.
+     * @param {string} id
+     * @returns {object|null}
+     */
+    providerOf(id) { return _sources.get(id) || null; },
+
     list() { return Array.from(_sources.keys()); },
 
     activeId() { return _activeId; },
@@ -433,63 +492,30 @@ export const GallerySource = {
 GallerySource.register('local', localSource);
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CAPACITÉS → BOUTONS (miroir du contrat `holaf-gallery` de holaf-lib)
+// CAPACITÉS → BOUTONS — contrat `holaf-gallery`, brique VENDUE
 // ─────────────────────────────────────────────────────────────────────────────
 /**
- * RÈGLE DU CONTRAT (holaf-lib/js/holaf-gallery.js) : l'UI ne décide JAMAIS de
- * la disponibilité d'un bouton d'après l'IDENTITÉ de la source (aucun
+ * RÈGLE DU CONTRAT (js/vendor/holaf/holaf-gallery.js) : l'UI ne décide JAMAIS
+ * de la disponibilité d'un bouton d'après l'IDENTITÉ de la source (aucun
  * `if (source === 'remote')`) — elle la DÉRIVE de la matrice de capacités du
  * provider actif (`deriveButtons`), puis applique le gating lié à l'item
  * (`itemAllowsButton`). Une capacité absente ou non booléenne vaut `false`
  * (fail-closed) : une source qui ne déclare rien n'obtient aucun bouton.
  *
- * La brique n'est pas encore vendue dans le pack (la propagation des briques
- * est P4) : les trois fonctions ci-dessous en sont le MIROIR LOCAL, minimal et
- * de même sémantique. À P4 elles sont remplacées par un import de
- * js/vendor/holaf/holaf-gallery.js — AUCUN call-site ne change.
+ * `BUTTON_SPECS`, `deriveButtons` et `itemAllowsButton` SONT la brique : plus
+ * aucune copie locale, seulement un ré-export sous les mêmes noms (aucun
+ * call-site ne change).
  */
-export const BUTTON_SPECS = Object.freeze([
-    Object.freeze({ id: 'trash', capability: 'trash' }),
-    Object.freeze({ id: 'restore', capability: 'restore' }),
-    Object.freeze({ id: 'tags', capability: 'tags' }),
-    Object.freeze({ id: 'extract', capability: 'extractInject' }),
-    Object.freeze({ id: 'inject', capability: 'extractInject' }),
-    Object.freeze({ id: 'export', capability: 'export' }),
-    Object.freeze({ id: 'favorite', capability: 'favorite' }),
-]);
-
-/**
- * Boutons dérivés d'une matrice de capacités (liste complète, avec `enabled`).
- * @param {object|null} capabilities
- * @returns {Array<{id: string, capability: string, enabled: boolean}>}
- */
-export function deriveButtons(capabilities) {
-    const caps = capabilities || {};
-    return BUTTON_SPECS.map((spec) => ({
-        id: spec.id,
-        capability: spec.capability,
-        enabled: caps[spec.capability] === true,
-    }));
-}
-
-/**
- * Gating lié à l'ITEM (seule politique d'item du contrat) : `trash` n'a de sens
- * que sur un média vivant, `restore` que sur un média corbeillé. Tous les
- * autres boutons ne dépendent que des capacités.
- * @param {string} buttonId
- * @param {object|null} item
- * @returns {boolean}
- */
-export function itemAllowsButton(buttonId, item) {
-    if (buttonId === 'trash') return !(item && item.is_trashed);
-    if (buttonId === 'restore') return !!(item && item.is_trashed);
-    return true;
-}
+export { BUTTON_SPECS, deriveButtons, itemAllowsButton };
 
 /**
  * Bouton disponible pour la source ACTIVE ? (`capabilities[spec.capability]`
  * strictement `true`). Sans `capabilities` explicite, la matrice du provider
  * actif du registre est utilisée.
+ *
+ * ADAPTATEUR LOCAL (légitime, ce n'est pas une copie du contrat) : la brique
+ * expose `deriveButtons`/`itemAllowsButton` mais PAS cette composition
+ * `bouton → capacité de la source active`, qui dépend du registre de ce pack.
  * @param {string} buttonId
  * @param {object|null} [capabilities]
  * @returns {boolean}

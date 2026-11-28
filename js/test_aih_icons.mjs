@@ -109,9 +109,22 @@ console.log("1. vendorisation de la brique (holaf-lib 0.1.7)");
     const manifestPath = join(HERE, "vendor", "holaf", "holaf-manifest.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     assert.strictEqual(manifest.icons, "0.1.7", "manifest vendorisé : icons doit être en 0.1.7");
-    assert.strictEqual(Object.keys(manifest).length, 10,
-        "le manifest doit lister les 10 briques (9 historiques + icons)");
-    ok("brique + manifest vendorisés en 0.1.7 (10 briques au manifest)");
+    // COMPLÉTUDE du manifest vendorisé : une entrée par fichier `holaf-*.js`
+    // présent dans vendor/holaf, et RÉCIPROQUEMENT. La liste grandit à chaque
+    // propagation légitime (`scripts/holaf install <brique> <dest>`) : la
+    // dériver du dossier évite qu'un simple ajout de brique fasse rougir ce
+    // garde-fou, sans rien relâcher (l'égalité est stricte dans les 2 sens).
+    // Le nom de brique peut différer du nom de fichier par les tirets
+    // (`virtualgrid` ↔ `holaf-virtual-grid.js`) : on les neutralise.
+    const norm = (s) => s.replace(/-/g, "");
+    const vendored = readdirSync(join(HERE, "vendor", "holaf"))
+        .filter((f) => /^holaf-.+\.js$/.test(f))
+        .map((f) => norm(f.replace(/^holaf-/, "").replace(/\.js$/, "")))
+        .sort();
+    const declared = Object.keys(manifest).map(norm).sort();
+    assert.deepStrictEqual(declared, vendored,
+        "le manifest doit lister EXACTEMENT les briques vendues (fichiers holaf-*.js)");
+    ok(`brique + manifest vendorisés en 0.1.7 (${vendored.length} briques au manifest)`);
 
     const names = icons.aihIconNames();
     assert.ok(Array.isArray(names) && names.length > 0, "aihIconNames() ne doit pas être vide");

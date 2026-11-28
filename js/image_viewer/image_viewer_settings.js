@@ -85,6 +85,9 @@ export async function loadSettings(viewer) {
                 search_scope_name: toBoolean(fetchedSettings.search_scope_name, true),
                 search_scope_prompt: toBoolean(fetchedSettings.search_scope_prompt, true),
                 search_scope_workflow: toBoolean(fetchedSettings.search_scope_workflow, true),
+                // Tri de la galerie locale : clé absente (installations
+                // existantes) → tri historique (mtime DESC).
+                sort: toString(fetchedSettings.sort, 'created_at_desc'),
                 workflow_filter_internal: toBoolean(fetchedSettings.workflow_filter_internal, true),
                 workflow_filter_external: toBoolean(fetchedSettings.workflow_filter_external, true),
                 // --- FIX : La clé manquante est ajoutée ici ---

@@ -25,6 +25,55 @@ from ... import holaf_utils
 # includes a cache-buster (mtime / thumb_hash) in the query string.
 _IMMUTABLE_CACHE_HEADERS = {"Cache-Control": "max-age=31536000, immutable"}
 
+# ─────────────────────────────────────────────────────────────────────────────
+# TRI DE LA LISTE (whitelist)
+# ─────────────────────────────────────────────────────────────────────────────
+# Le tri demandé par le client n'est JAMAIS concaténé dans le SQL : il sert
+# uniquement de CLÉ de ce dictionnaire (sinon repli sur le défaut). Les six
+# valeurs sont EXACTEMENT l'union fermée du serveur online
+# (``backend/routes/media.py::_SORT_SQL`` côté AI-Helper, et ``SORT_OPTIONS``
+# du contrat ``holaf-gallery``) : une seule union pour les deux galeries.
+#
+# Correspondances avec le schéma LOCAL du pack (table ``images``) :
+#   created_at_* → ``i.mtime`` (horodatage du fichier : c'est l'ordre historique)
+#   name_*       → ``i.filename`` (COLLATE NOCASE, comme le serveur)
+#   size_*       → ``i.size_bytes``
+#
+# ``i.id DESC`` départage de façon DÉTERMINISTE les lignes de même clé (sans
+# lui, SQLite peut renvoyer un ordre arbitraire, non testable). Le tri par
+# DÉFAUT garde volontairement la clause historique EXACTE (``i.mtime DESC``,
+# sans départage) : sans paramètre, la requête et l'ordre restent identiques.
+LOCAL_SORT_SQL = {
+    'created_at_desc': 'i.mtime DESC',
+    'created_at_asc': 'i.mtime ASC, i.id DESC',
+    'name_asc': 'i.filename COLLATE NOCASE ASC, i.id DESC',
+    'name_desc': 'i.filename COLLATE NOCASE DESC, i.id DESC',
+    'size_desc': 'i.size_bytes DESC, i.id DESC',
+    'size_asc': 'i.size_bytes ASC, i.id DESC',
+}
+
+# Tri par défaut (≡ ordre historique de la galerie locale, ``mtime DESC``).
+DEFAULT_SORT = 'created_at_desc'
+
+
+def resolve_order_by(filters):
+    """Clause ``ORDER BY`` whitelistée d'après ``filters['sort']``.
+
+    Valeur absente, vide, non textuelle ou INCONNUE → clause du tri par défaut.
+
+    Choix assumé (motif existant du pack) : une valeur inconnue n'est PAS une
+    erreur — les autres filtres de cette route (``limit``, ``startDate``,
+    ``min_mtime``) sont eux aussi tolérants/corrigés silencieusement. Le tri se
+    contente donc de retomber sur le défaut plutôt que de renvoyer 400, ce qui
+    préserve la compatibilité d'un client qui enverrait une valeur obsolète.
+
+    :param filters: corps JSON déjà décodé de la requête.
+    :returns: fragment SQL ``ORDER BY`` (jamais issu de l'entrée utilisateur).
+    """
+    raw = filters.get('sort') if isinstance(filters, dict) else None
+    key = raw.strip() if isinstance(raw, str) else ''
+    return LOCAL_SORT_SQL.get(key, LOCAL_SORT_SQL[DEFAULT_SORT])
+
 # --- API Route Handlers ---
 async def get_filter_options_route(request: web.Request):
     conn = None
@@ -246,6 +295,15 @@ async def get_perf_route(request: web.Request):
 
 
 async def list_images_route(request: web.Request):
+    """POST /holaf/images/list — page de la galerie LOCALE (pack ComfyUI).
+
+    Corps JSON (tous les champs optionnels) : filtres de dossiers/formats/dates,
+    recherches ``filename_search`` / ``prompt_search`` / ``workflow_search``,
+    ``min_mtime`` (delta incrémental), ``limit`` / ``offset`` / ``skip_count``
+    et ``sort``. ``sort`` ∈ ``LOCAL_SORT_SQL`` (union fermée des 6 tris du
+    serveur online) ; toute autre valeur retombe sur le tri par défaut
+    (``created_at_desc`` ≡ ``i.mtime DESC``), jamais 400.
+    """
     # --- BENCHMARK START ---
     t_start = time.perf_counter()
     
@@ -443,7 +501,9 @@ async def list_images_route(request: web.Request):
 
         # Build the main data fetching query
         group_by = f"GROUP BY i.id HAVING COUNT(DISTINCT t.name) = {len(tags_filter)}" if tags_filter else ""
-        order_by = "ORDER BY i.mtime DESC"
+        # Tri whitelisté (cf. LOCAL_SORT_SQL / resolve_order_by) : la valeur
+        # reçue n'est qu'une CLÉ de dictionnaire, jamais du SQL.
+        order_by = "ORDER BY " + resolve_order_by(filters)
         
         main_query = f"SELECT {query_fields} {query_base} {joins} {final_where} {group_by} {order_by}"
         main_params = params

@@ -1186,6 +1186,9 @@ async def image_viewer_save_ui_settings_route(request: web.Request):
                 'gallery_source',
                 'search_text', 'search_scope_name', 'search_scope_prompt', 'search_scope_workflow',
                 'workflow_filter_internal', 'workflow_filter_external',
+                # Tri de la galerie LOCALE (state.filters.sort → POST
+                # /holaf/images/list). Défaut relu côté JS si la clé manque.
+                'sort',
                 # Filtres de la source serveur (étape 5) — persistés séparément
                 # du mode local : la clé absente retombe sur les défauts côté JS.
                 'remote_kind', 'remote_from', 'remote_to', 'remote_q',
