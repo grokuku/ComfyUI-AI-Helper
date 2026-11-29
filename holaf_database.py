@@ -26,7 +26,11 @@ DB_DIR = os.path.dirname(DB_PATH)
 # --- SINGLE SOURCE OF TRUTH FOR DB SCHEMA ---
 # Increment this number whenever you make a change to the table structures below.
 # Version 13: Performance Tuning (Composite Indexes + WAL/MMAP Optimizations)
-LATEST_SCHEMA_VERSION = 13
+# Version 14: Model knowledge (stack_role / base_family / latent_channels /
+#             meta_source / meta_error / header_bytes / has_embedded_vae) —
+#             colonnes INTERROGEABLES de la base de connaissance des modèles,
+#             alimentées par aih/model_knowledge.py.
+LATEST_SCHEMA_VERSION = 14
 
 # --- Thread-local storage for database connections ---
 # Ensures each thread gets its own connection, important for SQLite with multiple threads.
@@ -137,13 +141,19 @@ def _create_fresh_schema(cursor):
     cursor.execute("CREATE TABLE holaf_db_version (version INTEGER PRIMARY KEY)")
 
     # Model Manager: Models Table
+    # v14: les colonnes de CONNAISSANCE (stack_role … has_embedded_vae) sortent
+    # les informations d'analyse STRUCTURELLE du blob `metadata_json` (qui
+    # reste rempli pour compatibilité) : elles sont interrogeables.
     cursor.execute("""
         CREATE TABLE models (
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, path_canon TEXT NOT NULL UNIQUE,
             type TEXT, family TEXT, size_bytes INTEGER, sha256 TEXT, description TEXT, tags TEXT,
             metadata_json TEXT, last_scanned_at REAL, created_at REAL, notes TEXT,
             is_user_managed BOOLEAN DEFAULT 0, is_disabled BOOLEAN DEFAULT 0, download_url TEXT,
-            cover_image_path TEXT, remote_source TEXT, local_mtime REAL
+            cover_image_path TEXT, remote_source TEXT, local_mtime REAL,
+            stack_role TEXT, base_family TEXT, latent_channels INTEGER,
+            meta_source TEXT, meta_error TEXT, header_bytes INTEGER,
+            has_embedded_vae INTEGER DEFAULT 0
         )
     """)
 
@@ -253,6 +263,34 @@ def _ensure_performance_indexes(cursor):
         CREATE INDEX IF NOT EXISTS idx_timeline_composite 
         ON images(is_trashed, mtime DESC)
     """)
+
+
+def _ensure_model_knowledge_columns(cursor):
+    """
+    Idempotently ensures the v14 model-knowledge columns exist on `models`.
+
+    `_create_fresh_schema` already declares them and `_migrate_database_by_copy`
+    transfers by column intersection, but a database that was migrated by an
+    older build (or restored from a backup) may lack them. `ALTER TABLE ADD
+    COLUMN` is cheap and safe; every column is added at most once.
+    """
+    cursor.execute("PRAGMA table_info(models)")
+    existing = {row['name'] for row in cursor.fetchall()}
+    if not existing:
+        return
+    for name, sql_type in (
+        ("stack_role", "TEXT"),
+        ("base_family", "TEXT"),
+        ("latent_channels", "INTEGER"),
+        ("meta_source", "TEXT"),
+        ("meta_error", "TEXT"),
+        ("header_bytes", "INTEGER"),
+        ("has_embedded_vae", "INTEGER DEFAULT 0"),
+    ):
+        if name in existing:
+            continue
+        cursor.execute(f"ALTER TABLE models ADD COLUMN {name} {sql_type}")
+        print(f"    > Added missing column 'models.{name}'.")
 
 
 def _migrate_database_by_copy(current_db_version):
@@ -443,6 +481,15 @@ def init_database():
             print("    This can happen after downgrading the extension. Some features may not work correctly.")
         else:
             print(f"  > Database schema is up to date (version {current_db_version}).")
+
+        # --- MODEL KNOWLEDGE SAFETY NET (v14) ---
+        # Colonnes interrogeables de la base de connaissance des modèles. Le
+        # filet couvre les bases migrées par une version antérieure ET les
+        # migrations par copie qui n'auraient pas vu la nouvelle colonne.
+        try:
+            _ensure_model_knowledge_columns(cursor)
+        except sqlite3.Error as e:
+            print(f"🟡 [Holaf-DB] Warning: could not ensure model knowledge columns: {e}")
 
         # --- PERFORMANCE SAFETY NET ---
         # Idempotently guarantee the composite indexes exist on every startup.

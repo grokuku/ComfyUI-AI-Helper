@@ -1428,6 +1428,34 @@ def start_thumbnail_worker():
     else:
         print("🟡 [Holaf-Init] Thumbnail Generation Worker thread already running.")
 
+model_knowledge_worker_started = False
+
+def start_model_knowledge_worker():
+    """Démarre le worker UNIQUE de connaissance des modèles (thread daemon).
+
+    Moule identique à `start_thumbnail_worker()` : un seul thread, enregistré
+    dans `all_background_threads` et arrêté par `stop_event` au shutdown.
+    DÉFAUT : ACTIVÉ ; si l'utilisateur désactive la connaissance modèles
+    (`blobbyModelKnowledge` dans blobby.json), le worker ne démarre pas — et
+    s'arrête s'il tournait déjà : plus aucune tâche de fond ne tourne.
+    """
+    global model_knowledge_worker_started
+    try:
+        from aih import model_knowledge_worker as _knowledge_worker
+    except Exception as e:  # pragma: no cover - dépendance du pack
+        print(f"🟡 [Holaf-Init] Model knowledge worker unavailable: {e}")
+        return None
+    thread = _knowledge_worker.start_model_knowledge_worker(
+        stop_event, threads=all_background_threads
+    )
+    if thread is None:
+        print("🟡 [Holaf-Init] Model knowledge désactivé (réglage produit) : aucun worker.")
+        model_knowledge_worker_started = False
+        return None
+    model_knowledge_worker_started = True
+    print("🔵 [Holaf-Init] Model knowledge worker thread started.")
+    return thread
+
 def start_filesystem_workers():
     global filesystem_workers_started
     if not filesystem_workers_started:
@@ -1494,6 +1522,13 @@ thumbnail_startup_timer.start()
 filesystem_startup_timer = threading.Timer(16.0, start_filesystem_workers)
 filesystem_startup_timer.daemon = True
 filesystem_startup_timer.start()
+
+# Connaissance des modèles : démarrage DIFFÉRÉ (30 s) pour ne pas concurrencer
+# le démarrage de ComfyUI ni le premier scan du Model Manager. Un seul thread
+# (idempotent), daemon, arrêté par stop_event au shutdown.
+model_knowledge_startup_timer = threading.Timer(30.0, start_model_knowledge_worker)
+model_knowledge_startup_timer.daemon = True
+model_knowledge_startup_timer.start()
 # --- MODIFICATION END ---
 
 

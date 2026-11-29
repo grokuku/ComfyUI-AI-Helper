@@ -1103,15 +1103,34 @@ function listTools() {
  * LECTURE (`read_page`, marqué `requiresWeb`) — filtré ici (1ʳᵉ barrière),
  * refusé par le dispatcher sans `ctx.webRead` (2ᵉ, code `web_forbidden`) et
  * refusé par le backend AI-Helper (3ᵉ, `403 web_disabled`).
+ *
+ * `opts.knowledgeAccess` (défaut VRAI, opt-out) : les outils marqués
+ * `requiresKnowledge` (resolve_model_stack, validate_model_stack) ne sont
+ * proposés au LLM que si la base de connaissance des modèles est ACTIVE. Le
+ * réglage produit est activé d'origine ; `false` = désactivé (aucune tâche de
+ * fond, aucun outil de connaissance).
+ *
+ * `opts.webDownload` (défaut FALSE, fail-safe) : même schéma pour l'accès web
+ * en ÉCRITURE (`download_file`, marqué `requiresWeb` ET `requiresDownload`) —
+ * filtré ici (1ʳᵉ barrière), refusé par le dispatcher sans `ctx.webDownload`
+ * (2ᵉ, code `web_forbidden`) et refusé par le PACK (3ᵉ, `403 web_forbidden`
+ * tant que `blobbyWebDownload` n'est pas vrai dans blobby.json). Télécharger
+ * ÉCRIT sur le disque de la machine ComfyUI : la case dédiée est donc un
+ * opt-in distinct de la simple lecture de pages.
  */
 function getToolsForMode(mode, opts) {
     const m = normalizeMode(mode);
     const shellAccess = !!(opts && opts.shellAccess);
     const webRead = !!(opts && opts.webRead);
+    const webDownload = !!(opts && opts.webDownload);
+    // Connaissance modèles : ACTIVÉE par défaut (opt-out explicite).
+    const knowledgeAccess = !(opts && opts.knowledgeAccess === false);
     return listTools()
         .filter((tl) => (MODE_RANK[tl.mode] === undefined ? 1 : MODE_RANK[tl.mode]) <= MODE_RANK[m])
         .filter((tl) => tl.requiresShell !== true || shellAccess)
         .filter((tl) => tl.requiresWeb !== true || webRead)
+        .filter((tl) => tl.requiresDownload !== true || webDownload)
+        .filter((tl) => tl.requiresKnowledge !== true || knowledgeAccess)
         .map((tl) => ({
             type: "function",
             function: { name: tl.name, description: tl.description, parameters: tl.schema },
@@ -1156,6 +1175,18 @@ async function dispatchToolCall(name, args, ctx) {
     // sûr : absent/faux ⇒ refus). Aucune requête réseau n'est émise ici.
     if (tool.requiresWeb === true && !ctx.webRead) {
         return _fail(ctx, "web_forbidden", label(ctx, "bl.toolErr.webAccessDisabled", {}, "accès web désactivé — autorise-le avec la case « Accès web (lecture de pages) » dans le chat Blobby"));
+    }
+    // 2ᵉ barrière « téléchargement web » : un outil qui écrit un fichier depuis
+    // Internet est refusé SANS exécution tant que ctx.webDownload n'est pas
+    // explicitement vrai. Aucune requête réseau, aucun octet écrit ici.
+    if (tool.requiresDownload === true && !ctx.webDownload) {
+        return _fail(ctx, "web_forbidden", label(ctx, "bl.toolErr.downloadDisabled", {}, "téléchargement web désactivé — autorise-le avec la case « Accès web (téléchargement de fichiers) » dans le chat Blobby (et passe en mode Actif)"));
+    }
+    // 2ᵉ barrière « connaissance modèles » : un outil qui lit la base de
+    // connaissance est refusé SANS requête quand le réglage produit est
+    // désactivé (opt-out explicite : `false`). Défaut = activé.
+    if (tool.requiresKnowledge === true && ctx.knowledgeAccess === false) {
+        return _fail(ctx, "knowledge_disabled", label(ctx, "bl.toolErr.knowledgeDisabled", {}, "connaissance des modèles désactivée — réactive-la avec la case « Connaissance des modèles » dans le chat Blobby"));
     }
     let snapshotId = null;
     if (tool.undoable) {
@@ -1363,12 +1394,115 @@ function getNodeSafe(ctx, id, opts) {
     } catch { return null; }
 }
 
+// ─── get_object_info : valeurs de combo et vue COMPACTE ─────────────────────
+// CAUSE RACINE (mesurée) : la définition BRUTE d'un type dont une combo liste
+// les fichiers de modèles (VAELoader, CheckpointLoaderSimple, LoraLoader…)
+// dépasse TOOL_CONTENT_MAX=8000 ; renderToolContent la coupait alors en plein
+// JSON et Blobby ne pouvait PAS lire la liste des modèles. Le contrat historique
+// (aucun argument nouveau ⇒ définition brute) est CONSERVÉ : la vue compacte est
+// un MODE OPTIONNEL, opt-in.
+const OBJECT_INFO_VALUES_DEFAULT = 12;
+const OBJECT_INFO_COMBOS_DEFAULT = 8;
+const OBJECT_INFO_CONTENT_BUDGET = 6000; // marge sous TOOL_CONTENT_MAX (8000)
+
+/** Valeurs d'une combo, quelle que soit la forme renvoyée par ComfyUI.
+ *  v1 : [[valeurs…], {opts}] — v2 : ['COMBO', {options: […]}] — sinon null. */
+function objectInfoComboValues(spec) {
+    if (!Array.isArray(spec)) return null;
+    if (spec[0] === "COMBO") {
+        const opts = spec[1];
+        return Array.isArray(opts && opts.options) ? opts.options : [];
+    }
+    if (Array.isArray(spec[0])) return spec[0];
+    return null;
+}
+
+/** Entrées d'une définition : {nom: spec} (+ ordre requis si connu). */
+function objectInfoInputs(info) {
+    const out = {};
+    const required = [];
+    const container = (info && info.input) || {};
+    for (const group of ["required", "optional"]) {
+        const entries = container[group];
+        if (!entries || typeof entries !== "object") continue;
+        for (const [name, spec] of Object.entries(entries)) {
+            out[name] = spec;
+            if (group === "required") required.push(name);
+        }
+    }
+    if (!Object.keys(out).length && Array.isArray(info && info.input_order)) {
+        for (const name of info.input_order) out[name] = null;
+    }
+    return { inputs: out, required: required };
+}
+
+/** Type lisible d'une entrée (ex. 'INT', 'COMBO', 'MODEL'). */
+function objectInfoInputType(spec) {
+    const combo = objectInfoComboValues(spec);
+    if (combo) return "COMBO";
+    if (Array.isArray(spec)) return typeof spec[0] === "string" ? spec[0] : "?";
+    return "?";
+}
+
+/**
+ * Vue COMPACTE d'une définition : types d'entrées + combos TRONQUÉES et
+ * comptées. Le résultat est rétréci jusqu'à tenir sous OBJECT_INFO_CONTENT_BUDGET
+ * (jamais de JSON coupé : le LLM reçoit toujours du JSON valide).
+ */
+function compactObjectInfo(info, cls, maxValues, maxCombos) {
+    const { inputs, required } = objectInfoInputs(info);
+    const types = {};
+    const combos = {};
+    const comboEntries = [];
+    for (const [name, spec] of Object.entries(inputs)) {
+        const values = objectInfoComboValues(spec);
+        types[name] = objectInfoInputType(spec);
+        if (values) comboEntries.push([name, values]);
+    }
+    let shownCombos = Math.max(1, Math.min(Number(maxCombos) || OBJECT_INFO_COMBOS_DEFAULT, comboEntries.length || 1));
+    let shownValues = Math.max(1, Number(maxValues) || OBJECT_INFO_VALUES_DEFAULT);
+    const build = () => {
+        const out = {
+            class: cls,
+            input_types: types,
+            required: required,
+            combos: {},
+            combos_total: comboEntries.length,
+            combos_omitted: Math.max(0, comboEntries.length - shownCombos),
+        };
+        const picked = comboEntries.slice(0, shownCombos);
+        for (const [name, values] of picked) {
+            out.combos[name] = {
+                total: values.length,
+                values: values.slice(0, shownValues),
+                omitted: Math.max(0, values.length - shownValues),
+            };
+        }
+        return out;
+    };
+    let data = build();
+    let json = "";
+    try { json = JSON.stringify(data); } catch { json = ""; }
+    while (json.length > OBJECT_INFO_CONTENT_BUDGET && (shownValues > 1 || shownCombos > 1)) {
+        if (shownValues > 1) shownValues = Math.max(1, Math.floor(shownValues / 2));
+        else shownCombos = Math.max(1, shownCombos - 1);
+        data = build();
+        try { json = JSON.stringify(data); } catch { json = ""; break; }
+    }
+    return data;
+}
+
 registerTool({
     name: "get_object_info",
-    description: "Définitions ComfyUI des types de nœuds (inputs, types, valeurs de combo). Sans argument : liste des classes disponibles. Avec class_type : définition complète de ce type.",
+    description: "Définitions ComfyUI des types de nœuds (inputs, types, valeurs de combo). Sans argument : liste des classes. Avec class_type : définition complète. Pour un type à GROSSE combo (VAELoader, CheckpointLoaderSimple…) préfère compact:true ou input:'vae_name' : la définition brute est trop longue et serait tronquée.",
     schema: {
         type: "object",
-        properties: { class_type: { type: "string", description: "Type de nœud ComfyUI (ex. 'KSampler'). Optionnel : absent ⇒ liste des classes." } },
+        properties: {
+            class_type: { type: "string", description: "Type de nœud ComfyUI (ex. 'KSampler'). Optionnel : absent ⇒ liste des classes." },
+            input: { type: "string", description: "Nom d'une entrée précise (ex. 'vae_name') : rend seulement cette entrée (type + valeurs de combo tronquées)." },
+            compact: { type: "boolean", description: "true ⇒ vue COMPACTE de la définition : types d'entrées + combos tronquées et comptées, toujours sous 8000 caractères." },
+            max_values: { type: "number", description: "Valeurs montrées par combo en mode compact/input (défaut 12)." },
+        },
         required: [],
     },
     mode: "read",
@@ -1391,7 +1525,252 @@ registerTool({
         if (info === undefined) {
             return { error: label(ctx, "bl.toolErr.classUnknown", { class: cls }, "type de nœud '{class}' inconnu (get_object_info sans argument liste les types disponibles)"), code: "not_found" };
         }
+        const maxValues = Number.isFinite(Number(args.max_values)) && Number(args.max_values) >= 1
+            ? Math.floor(Number(args.max_values))
+            : OBJECT_INFO_VALUES_DEFAULT;
+
+        // Mode « une entrée » : type + valeurs de combo BORNÉES.
+        const inputName = args.input ? String(args.input).trim() : "";
+        if (inputName) {
+            const { inputs } = objectInfoInputs(info);
+            const spec = inputs[inputName];
+            if (spec === undefined && !(inputName in inputs)) {
+                return {
+                    error: label(ctx, "bl.toolErr.inputUnknown", { class: cls, input: inputName }, "entrée '{input}' absente du type '{class}'"),
+                    code: "not_found",
+                };
+            }
+            const values = objectInfoComboValues(spec) || [];
+            const out = { class: cls, input: inputName, type: objectInfoInputType(spec) };
+            if (values.length) {
+                out.total = values.length;
+                out.values = values.slice(0, maxValues);
+                out.omitted = Math.max(0, values.length - maxValues);
+            }
+            return { data: out };
+        }
+
+        if (args.compact === true) {
+            return { data: compactObjectInfo(info, cls, maxValues, OBJECT_INFO_COMBOS_DEFAULT) };
+        }
+        // Contrat historique INCHANGÉ : définition brute.
         return { data: info };
+    },
+});
+
+// ─── Connaissance des modèles (base de connaissance du pack) ────────────────
+// Ces deux outils lisent la base de connaissance construite par le pack
+// (aih/model_knowledge.py) : rôle de pile, famille, CANAUX LATENTS, et les
+// indicateurs vae_hint / te_hint. Ils ne lisent JAMAIS metadata_json (blob
+// brut) et ne touchent aucun fichier de modèle.
+//
+// Coût en tokens : la réponse est plafonnée à MODEL_KNOWLEDGE_MAX_LINES lignes
+// (~110 caractères chacune, soit ~2,8 k tokens au pire) puis « … et N autres,
+// filtre par type ». Le plafond est aussi appliqué côté serveur (limit ≤ 200).
+const MODEL_KNOWLEDGE_MAX_LINES = 40;
+const MODEL_KNOWLEDGE_MAX_ISSUES = 40;
+
+/** Types de nœuds qui référencent un modèle (mêmes couples que le validateur). */
+const MODEL_NODE_INPUTS = {
+    CheckpointLoaderSimple: ["ckpt_name"],
+    UNETLoader: ["unet_name"],
+    VAELoader: ["vae_name"],
+    CLIPLoader: ["clip_name"],
+    DualCLIPLoader: ["clip_name1", "clip_name2"],
+};
+
+/** Valeurs nommées des widgets d'un nœud LiteGraph ({nom: valeur}). */
+function nodeWidgetMap(node) {
+    const out = {};
+    const widgets = node && node.widgets;
+    if (Array.isArray(widgets)) {
+        for (const w of widgets) {
+            if (w && typeof w.name === "string" && w.name) out[w.name] = w.value;
+        }
+    }
+    return out;
+}
+
+/**
+ * Charge utile du validateur : nœuds de modèle + liens du graphe racine.
+ * Bornée (les workflows réels font quelques dizaines de nœuds).
+ */
+function collectModelStackPayload(graph, maxLinks = 500) {
+    const nodes = [];
+    const list = graph && Array.isArray(graph.nodes) ? graph.nodes : [];
+    for (const node of list) {
+        const type = node && typeof node.type === "string" ? node.type : "";
+        const wanted = MODEL_NODE_INPUTS[type];
+        if (!wanted) continue;
+        const widgets = nodeWidgetMap(node);
+        const picked = {};
+        for (const name of wanted) {
+            if (widgets[name] !== undefined && widgets[name] !== null) picked[name] = widgets[name];
+        }
+        nodes.push({ id: node.id, type: type, widgets: picked });
+    }
+    const links = [];
+    const raw = graph && graph.links;
+    const values = raw && typeof raw === "object" ? (Array.isArray(raw) ? raw : Object.values(raw)) : [];
+    for (const link of values) {
+        if (links.length >= maxLinks) break;
+        if (Array.isArray(link) && link.length >= 4) links.push([link[0], link[2]]);
+        else if (link && typeof link === "object" && link.origin_id !== undefined) links.push([link.origin_id, link.target_id]);
+    }
+    return { nodes: nodes, links: links };
+}
+
+/** Sérialise une valeur d'issue pour le LLM (texte court). */
+function formatStackIssue(issue) {
+    const parts = [
+        "[" + String(issue.severity || "info") + "]",
+        String(issue.code || ""),
+        "nœud " + String(issue.node_id),
+        String(issue.message || ""),
+    ];
+    if (issue.expected !== undefined && issue.expected !== null) parts.push("attendu: " + String(issue.expected));
+    if (issue.actual !== undefined && issue.actual !== null) parts.push("constaté: " + String(issue.actual));
+    return parts.join(" | ");
+}
+
+registerTool({
+    name: "resolve_model_stack",
+    description: "Base de connaissance des modèles du pack : sans argument, liste COMPACTE (nom, rôle, famille, canaux latents, VAE et text encoder attendus) ; avec model, la fiche d'un modèle précis. À utiliser AVANT de choisir une VAE ou un text encoder : ne devine jamais ces fichiers.",
+    schema: {
+        type: "object",
+        properties: {
+            model: { type: "string", description: "Nom (ou fin de chemin) d'un modèle précis, ex. 'ae.safetensors'." },
+            type: { type: "string", description: "Filtre par catégorie ComfyUI : vae, checkpoints, diffusion_models, text_encoders, loras…" },
+            limit: { type: "number", description: "Nombre de lignes (défaut et maximum 40)." },
+        },
+        required: [],
+    },
+    mode: "read",
+    requiresKnowledge: true,
+    async exec(args, ctx) {
+        const a = args || {};
+        const limitWanted = Number(a.limit);
+        const limit = Number.isFinite(limitWanted) && limitWanted >= 1
+            ? Math.min(Math.floor(limitWanted), MODEL_KNOWLEDGE_MAX_LINES)
+            : MODEL_KNOWLEDGE_MAX_LINES;
+        const params = ["limit=" + String(limit)];
+        const typeFilter = typeof a.type === "string" ? a.type.trim() : "";
+        if (typeFilter) params.push("type=" + encodeURIComponent(typeFilter));
+        const model = typeof a.model === "string" ? a.model.trim() : "";
+        if (model) params.push("q=" + encodeURIComponent(model.replace(/^.*[\\/]/, "")));
+
+        let res;
+        try {
+            res = await sameOriginFetch(ctx, "/aih/models/knowledge?" + params.join("&"), { method: "GET" });
+        } catch (e) {
+            return {
+                error: label(ctx, "bl.toolErr.knowledgeUnreachable", { error: (e && e.message) || String(e) }, "base de connaissance inaccessible : {error}"),
+                code: "fetch_error",
+            };
+        }
+        let data = null;
+        try { data = await res.json(); } catch { data = null; }
+        if (!res || !res.ok || !data || Array.isArray(data)) {
+            return {
+                error: label(ctx, "bl.toolErr.knowledgeUnreachable", { error: "HTTP " + (res ? res.status : 0) }, "base de connaissance inaccessible : {error}"),
+                code: "fetch_error",
+            };
+        }
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (model) {
+            const wantedLower = model.toLowerCase();
+            const exact = items.filter((it) => String(it.name || "").toLowerCase() === wantedLower)
+                .concat(items.filter((it) => String(it.name || "").toLowerCase() !== wantedLower));
+            if (!exact.length) {
+                return {
+                    error: label(ctx, "bl.toolErr.knowledgeNotFound", { model: model }, "modèle '{model}' absent de la base de connaissance (lance un rescan)"),
+                    code: "not_found",
+                };
+            }
+            return { data: { model: exact[0], others: Math.max(0, exact.length - 1) } };
+        }
+        const lines = items.slice(0, limit).map((it) => [
+            String(it.name || ""),
+            "type=" + String(it.type || "?"),
+            "role=" + String(it.role || "?"),
+            "famille=" + String(it.family || "unknown"),
+            "canaux=" + (it.channels === null || it.channels === undefined ? "?" : String(it.channels)),
+            it.vae_hint ? "vae=" + String(it.vae_hint) : "",
+            it.te_hint ? "te=" + String(it.te_hint) : "",
+        ].filter(Boolean).join(" | "));
+        const omitted = Math.max(0, Number(data.total || lines.length) - lines.length);
+        const data2 = {
+            count: lines.length,
+            total: Number(data.total || lines.length),
+            items: lines,
+            omitted: omitted,
+        };
+        if (omitted > 0) {
+            // Consigne ACTIONNABLE : jamais « réponse tronquée » sans issue.
+            data2.hint = label(ctx, "bl.knowledge.omitted", { count: omitted }, "… et {count} autres : filtre par type (ex. type='vae') ou cherche par nom.");
+        }
+        return { data: data2 };
+    },
+});
+
+registerTool({
+    name: "validate_model_stack",
+    description: "Vérifie la PILE de modèles du workflow OUVERT : checkpoint contre VAE externe (canaux latents/famille), checkpoint contre CLIPLoader, UNETLoader contre VAE. Rend les problèmes avec attendu/constaté, ou l'absence de problème. Lecture seule.",
+    schema: {
+        type: "object",
+        properties: {
+            include_info: { type: "boolean", description: "Inclure les remarques non bloquantes (info). Défaut false : erreurs et avertissements seulement." },
+        },
+        required: [],
+    },
+    mode: "read",
+    requiresKnowledge: true,
+    async exec(args, ctx) {
+        const graph = getGraph(ctx);
+        if (!graph || !Array.isArray(graph.nodes)) {
+            return { error: label(ctx, "bl.toolErr.noApp", {}, "workflow ComfyUI indisponible (app/graph introuvable)"), code: "no_app" };
+        }
+        const payload = collectModelStackPayload(graph);
+        if (!payload.nodes.length) {
+            return { data: { ok: true, checked: 0, issues: [], note: label(ctx, "bl.knowledge.noModelNode", {}, "aucun nœud de chargement de modèle dans ce workflow") } };
+        }
+        let res;
+        try {
+            res = await sameOriginFetch(ctx, "/aih/models/validate-stack", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+        } catch (e) {
+            return {
+                error: label(ctx, "bl.toolErr.knowledgeUnreachable", { error: (e && e.message) || String(e) }, "base de connaissance inaccessible : {error}"),
+                code: "fetch_error",
+            };
+        }
+        let data = null;
+        try { data = await res.json(); } catch { data = null; }
+        if (!res || !res.ok || !data || typeof data !== "object") {
+            return {
+                error: label(ctx, "bl.toolErr.knowledgeUnreachable", { error: "HTTP " + (res ? res.status : 0) }, "base de connaissance inaccessible : {error}"),
+                code: "fetch_error",
+            };
+        }
+        const includeInfo = args && args.include_info === true;
+        const all = Array.isArray(data.issues) ? data.issues : [];
+        const kept = includeInfo ? all : all.filter((i) => i && i.severity !== "info");
+        const lines = kept.slice(0, MODEL_KNOWLEDGE_MAX_ISSUES).map(formatStackIssue);
+        const unverified = Array.isArray(data.unverified) ? data.unverified : [];
+        return {
+            data: {
+                ok: data.ok !== false,
+                checked: Number(data.checked || 0),
+                issues: lines,
+                issues_omitted: Math.max(0, kept.length - lines.length) + Number(data.truncated || 0),
+                unverified: unverified.slice(0, MODEL_KNOWLEDGE_MAX_ISSUES)
+                    .map((u) => String(u.name || "") + " (" + String(u.node_type || "") + ")"),
+                unverified_omitted: Math.max(0, unverified.length - MODEL_KNOWLEDGE_MAX_ISSUES),
+            },
+        };
     },
 });
 
@@ -3176,6 +3555,195 @@ registerTool({
                 untrusted: true,
             },
             action: label(ctx, "bl.toolAct.readPage", { title: clipText(title || outFinal, READ_PAGE_TITLE_MAX) }, "Lecture web : {title}"),
+        };
+    },
+});
+
+// ─── Téléchargement de fichier ('active' + barrières web) ──────────────────
+//
+// `download_file` est le SEUL outil « internet → disque » de Blobby, et il
+// écrit sur la machine qui exécute ComfyUI. Trois barrières INDÉPENDANTES :
+//   1. `getToolsForMode` ne propose l'outil que si `webRead` ET `webDownload`
+//      sont vrais (deux cases distinctes : lire une page ≠ écrire un fichier) ;
+//   2. le dispatcher refuse sans `ctx.webDownload` (code `web_forbidden`) ;
+//   3. la route du PACK `POST /aih/blobby/download` refuse (403
+//      `web_forbidden`) tant que `blobbyWebDownload` n'est pas vrai dans
+//      blobby.json. C'est elle qui fait AUTORITÉ : le pack n'a aucune
+//      authentification applicative, donc les cases du navigateur sont un
+//      CONFORT (retour immédiat, filtrage des schémas), jamais une sécurité.
+//
+// Ce que le client ne peut PAS faire (structurel, côté serveur) :
+//   - choisir un dossier (destination = enum `input`|`downloads`) ;
+//   - choisir un plafond (32 Mio/fichier, 512 Mio/dossier) ;
+//   - imposer un nom ou une extension (nom = `<sha256[:16]><ext>` d'après la
+//     signature magique ; `name` n'est qu'un PRÉFIXE décoratif re-filtré).
+// Aucune politique SSRF côté client : elle vit dans `aih/web_fetch.py`.
+
+const DOWNLOAD_URL_MAX = 2048;
+const DOWNLOAD_NAME_MAX = 48;
+const DOWNLOAD_FINAL_URL_MAX = 200;
+const DOWNLOAD_TIMEOUT_MS = 120000; // > plafond serveur de 60 s (jamais de coupure locale)
+const DOWNLOAD_CODES = {
+    invalid_args: "bl.toolErr.downloadInvalidArgs",
+    invalid_url: "bl.toolErr.downloadInvalidArgs",
+    scheme_forbidden: "bl.toolErr.downloadInvalidArgs",
+    web_forbidden: "bl.toolErr.downloadDisabled",
+    web_blocked_url: "bl.toolErr.downloadBlocked",
+    dns_failed: "bl.toolErr.downloadFailed",
+    fetch_timeout: "bl.toolErr.downloadFailed",
+    fetch_error: "bl.toolErr.downloadFailed",
+    http_error: "bl.toolErr.downloadFailed",
+    too_many_redirects: "bl.toolErr.downloadFailed",
+    too_large: "bl.toolErr.downloadFailed",
+    unsupported_encoding: "bl.toolErr.downloadFailed",
+    empty_body: "bl.toolErr.downloadFailed",
+    quota_exceeded: "bl.toolErr.downloadFailed",
+    disk_full: "bl.toolErr.downloadFailed",
+    write_failed: "bl.toolErr.downloadFailed",
+};
+
+/**
+ * Résout la brique HolafFetch (same-origin, sans auth).
+ * `ctx.holafFetch` permet l'injection en test ; sinon import DYNAMIQUE (aucun
+ * import statique : ce module reste pur à l'import).
+ */
+async function resolveHolafFetch(ctx) {
+    if (ctx && ctx.holafFetch) return ctx.holafFetch;
+    const mod = await import("./vendor/holaf/holaf-fetch.js");
+    if (!mod || !mod.HolafFetch) {
+        throw new Error("brique HolafFetch indisponible");
+    }
+    return mod.HolafFetch;
+}
+
+/** Origine ComfyUI (same-origin) — jamais une URL du serveur distant AIH. */
+function localOrigin() {
+    if (typeof window === "undefined" || !window.location || !window.location.origin) return "";
+    return String(window.location.origin).replace(/\/+$/, "");
+}
+
+/**
+ * Rafraîchit les combos des nœuds chargés (LoadImage) après un téléchargement.
+ * ComfyUI met `/object_info` en cache : sans ce rafraîchissement, l'utilisateur
+ * croit que le fichier n'a pas été récupéré. Appelé UNIQUEMENT après succès et
+ * JAMAIS bloquant : une absence de l'API ne fait pas échouer l'outil.
+ */
+async function refreshCombosAfterDownload(ctx) {
+    try {
+        const app = resolveApp(ctx);
+        if (!app || typeof app.refreshComboInNodes !== "function") return false;
+        await app.refreshComboInNodes();
+        return true;
+    } catch (e) {
+        return false; // rafraîchissement best-effort : le fichier EST sur disque
+    }
+}
+
+registerTool({
+    name: "download_file",
+    description: "Télécharge un fichier http(s) sur la machine ComfyUI (dossier input/ par défaut, chargeable par LoadImage). Politique anti-SSRF côté serveur : adresses privées/loopback refusées. Écriture réelle sur disque.",
+    schema: {
+        type: "object",
+        properties: {
+            url: { type: "string", description: "URL http(s) du fichier à télécharger (2048 caractères maximum)." },
+            name: { type: "string", description: "Préfixe décoratif optionnel du nom final (48 caractères maximum, [a-z0-9_-] ; le nom reste dérivé du hash)." },
+        },
+        required: ["url"],
+    },
+    // Écriture sur disque ⇒ mutation ⇒ mode Actif.
+    mode: "active",
+    // requiresWeb : aucun accès web en lecture ⇒ aucun téléchargement.
+    // requiresDownload : case dédiée au TÉLÉCHARGEMENT (opt-in distinct).
+    requiresWeb: true,
+    requiresDownload: true,
+    async exec(args, ctx) {
+        const a = args || {};
+        const url = typeof a.url === "string" ? a.url.trim() : "";
+        if (!url) {
+            return { error: label(ctx, "bl.toolErr.downloadInvalidArgs", { detail: "url manquante" }, "arguments invalides : {detail}"), code: "invalid_args" };
+        }
+        if (url.length > DOWNLOAD_URL_MAX) {
+            return { error: label(ctx, "bl.toolErr.downloadInvalidArgs", { detail: "url trop longue" }, "arguments invalides : {detail}"), code: "invalid_url" };
+        }
+        // Contrat exact : seuls url et (optionnellement) name partent au pack.
+        // Aucun chemin, aucun plafond : la destination est un enum SERVEUR.
+        const body = { url: url };
+        if (typeof a.name === "string" && a.name.trim()) {
+            body.name = a.name.trim().slice(0, DOWNLOAD_NAME_MAX);
+        }
+
+        const origin = localOrigin();
+        if (!origin) {
+            return { error: label(ctx, "bl.toolErr.downloadFailed", {}, "téléchargement impossible"), code: "fetch_error" };
+        }
+        let fetchApi;
+        try {
+            fetchApi = await resolveHolafFetch(ctx);
+        } catch (e) {
+            return {
+                error: label(ctx, "bl.toolErr.downloadFailed", {}, "téléchargement impossible"),
+                code: "fetch_error",
+            };
+        }
+
+        let res;
+        try {
+            // HolafFetch (same-origin) : SEUL chemin réseau autorisé ici. Le
+            // timeout dépasse le plafond serveur de 60 s ; aucun retry (un
+            // second POST téléchargerait deux fois).
+            res = await fetchApi.request(origin + "/aih/blobby/download", {
+                method: "POST",
+                body: body,
+                timeout: DOWNLOAD_TIMEOUT_MS,
+            });
+        } catch (e) {
+            // Erreur du pack (HolafFetchError) : le corps JSON porte le CODE
+            // stable (web_forbidden, web_blocked_url, too_large…) → relayé TEL QUEL.
+            const payload = (e && e.data) || null;
+            const code = (payload && typeof payload.code === "string" && payload.code) || "fetch_error";
+            let message = (payload && typeof payload.error === "string" && payload.error) || "";
+            if (!message) {
+                const key = DOWNLOAD_CODES[code] || "bl.toolErr.downloadFailed";
+                message = label(ctx, key, {}, "téléchargement impossible");
+            }
+            return { error: message, code: code };
+        }
+
+        if (!res || res.ok !== true) {
+            // Défense en profondeur : un 200 avec {ok:false} ne devient pas un succès.
+            const code = (res && typeof res.code === "string" && res.code) || "fetch_error";
+            const message = (res && typeof res.error === "string" && res.error)
+                || label(ctx, DOWNLOAD_CODES[code] || "bl.toolErr.downloadFailed", {}, "téléchargement impossible");
+            return { error: message, code: code };
+        }
+
+        const name = typeof res.name === "string" ? res.name : "";
+        const dir = res.dir === "downloads" ? "downloads" : "input";
+        const mime = typeof res.mime === "string" ? res.mime : "application/octet-stream";
+        const sha256 = typeof res.sha256 === "string" ? res.sha256 : "";
+        const size = Number.isFinite(Number(res.size)) ? Number(res.size) : 0;
+        // Borné à 200 caractères TOUT COMPRIS (clipText ajoute l’ellipse).
+        const finalUrl = clipText(res.final_url || url, DOWNLOAD_FINAL_URL_MAX - 1);
+        const dedup = res.dedup === true;
+        const loaded = res.loaded === true;
+
+        // APRÈS SUCCÈS UNIQUEMENT : les combos se rafraîchissent (LoadImage).
+        const comboRefreshed = await refreshCombosAfterDownload(ctx);
+
+        return {
+            data: {
+                saved: true,
+                name: name,
+                dir: dir,
+                size: size,
+                mime: mime,
+                sha256: sha256,
+                final_url: finalUrl,
+                dedup: dedup,
+                loaded: loaded,
+                combo_refreshed: comboRefreshed,
+            },
+            action: label(ctx, "bl.toolAct.downloadFile", { name: clipText(name || finalUrl, 80) }, "Téléchargement : {name}"),
         };
     },
 });

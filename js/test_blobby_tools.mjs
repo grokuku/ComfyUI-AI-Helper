@@ -148,28 +148,36 @@ const SEED = [
 /* ══════════════════ 1. (a) Filtrage du schéma par mode ═════════════════ */
 console.log("1. Filtrage du schéma par mode (getToolsForMode)");
 
-const READ_EXPECTED = ["describe_workflow", "list_nodes", "get_node_by_id", "get_node_widgets", "get_node_widget", "get_node_connections", "get_object_info", "get_queue_status", "get_execution_status", "get_node_position", "list_subgraphs", "get_subgraph", "list_groups", "open_subgraph", "close_subgraph", "focus_view", "select_node"];
+const READ_EXPECTED = ["describe_workflow", "list_nodes", "get_node_by_id", "get_node_widgets", "get_node_widget", "get_node_connections", "get_object_info", "get_queue_status", "get_execution_status", "get_node_position", "list_subgraphs", "get_subgraph", "list_groups", "open_subgraph", "close_subgraph", "focus_view", "select_node", "resolve_model_stack", "validate_model_stack"];
 const ACTIVE_ONLY = ["set_widget_value", "set_node_title", "set_node_color", "move_node", "resize_node", "set_node_mode", "change_node_type", "add_node", "remove_node", "connect_nodes", "disconnect_nodes", "create_group", "edit_group", "create_subgraph", "convert_to_subgraph", "unpack_subgraph", "queue_prompt", "interrupt"];
 
 const readTools = getToolsForMode("read");
 const readNames = readTools.map((x) => x.function.name);
 assert.deepStrictEqual(readNames.sort(), READ_EXPECTED.slice().sort(), "mode read : uniquement les outils de lecture");
 assert.ok(readNames.every((nm) => !ACTIVE_ONLY.includes(nm)), "mode read : AUCUN outil 'active' proposé au LLM");
-ok("mode read : 17 outils de lecture, 0 outil actif");
+ok(`mode read : ${readNames.length} outils de lecture, 0 outil actif`);
 
 const activeTools = getToolsForMode("active");
 const activeNames = activeTools.map((x) => x.function.name);
 // Défaut sûr : sans shellAccess l'outil shell n'est PAS proposé (1ʳᵉ barrière)
 // et sans webRead `read_page` ne l'est pas non plus (même schéma).
-assert.deepStrictEqual(activeNames.sort(), READ_EXPECTED.concat(ACTIVE_ONLY).sort(), "mode active (shell off, web off) : tous les outils SAUF run_shell et read_page");
-assert.strictEqual(activeTools.length, listTools().length - 2, "shell off + web off : run_shell ET read_page retirés");
-ok(`mode active (shell off, web off) : ${activeNames.length} outils (run_shell + read_page filtrés)`);
+// Trois outils à barrière dédiée : run_shell (requiresShell), read_page
+// (requiresWeb) et download_file (requiresWeb ET requiresDownload).
+const GATED = ["run_shell", "read_page", "download_file"];
+assert.deepStrictEqual(activeNames.sort(), READ_EXPECTED.concat(ACTIVE_ONLY).sort(), "mode active (shell off, web off) : tous les outils SAUF les outils à barrière");
+assert.strictEqual(activeTools.length, listTools().length - GATED.length, "shell off + web off : run_shell, read_page ET download_file retirés");
+ok(`mode active (shell off, web off) : ${activeNames.length} outils (${GATED.length} outils à barrière filtrés)`);
 
 const activeShellTools = getToolsForMode("active", { shellAccess: true, webRead: true });
 const activeShellNames = activeShellTools.map((x) => x.function.name);
-assert.deepStrictEqual(activeShellNames.sort(), READ_EXPECTED.concat(ACTIVE_ONLY, ["run_shell", "read_page"]).sort(), "mode active (shell on, web on) : registre complet");
-assert.strictEqual(activeShellTools.length, listTools().length, "shell on + web on : getToolsForMode('active') === registre complet");
+assert.deepStrictEqual(activeShellNames.sort(), READ_EXPECTED.concat(ACTIVE_ONLY, ["run_shell", "read_page"]).sort(), "mode active (shell on, web on) : registre complet SAUF download_file (sa case est distincte)");
+assert.strictEqual(activeShellTools.length, listTools().length - 1, "shell on + web on : seul download_file reste filtré (case dédiée)");
 ok(`mode active (shell on, web on) : ${activeShellNames.length} outils (run_shell + read_page proposés)`);
+
+// Toutes les barrières ouvertes : le registre complet, sans exception.
+const allGates = getToolsForMode("active", { shellAccess: true, webRead: true, webDownload: true });
+assert.strictEqual(allGates.length, listTools().length, "toutes barrières ouvertes : registre complet");
+ok(`toutes barrières ouvertes : ${allGates.length} outils (registre complet)`);
 
 // Le mode reste la 1ʳᵉ barrière : même avec shellAccess, rien de shell en read.
 const readShellNames = getToolsForMode("read", { shellAccess: true }).map((x) => x.function.name);
@@ -2652,9 +2660,10 @@ await tick();
 const llmPostsD = llmPosts();
 assert.strictEqual(llmPostsD.length, 2, "2 tours LLM (tool_calls puis final)");
 assert.strictEqual(llmPostsD[0].body.preset_id, 3, "preset_id transmis");
-assert.ok(Array.isArray(llmPostsD[0].body.tools) && llmPostsD[0].body.tools.length === listTools().length - 2, "tools envoyés (shell off + web off ⇒ 35 des 37, run_shell et read_page filtrés)");
+assert.ok(Array.isArray(llmPostsD[0].body.tools) && llmPostsD[0].body.tools.length === listTools().length - 3, `tools envoyés (shell off + web off ⇒ ${listTools().length - 3} des ${listTools().length}, run_shell, read_page et download_file filtrés)`);
 assert.ok(!llmPostsD[0].body.tools.some((t) => t.function.name === "run_shell"), "shell off : run_shell absent des tools");
 assert.ok(!llmPostsD[0].body.tools.some((t) => t.function.name === "read_page"), "web off : read_page absent des tools");
+assert.ok(!llmPostsD[0].body.tools.some((t) => t.function.name === "download_file"), "téléchargement off : download_file absent des tools");
 assert.strictEqual(llmPostsD[0].body.tool_choice, "auto", "tool_choice auto");
 assert.ok(!("instruction" in llmPostsD[0].body), "nouveau contrat : PAS de champ instruction quand messages est fourni");
 assert.ok(Array.isArray(llmPostsD[0].body.messages) && llmPostsD[0].body.messages.length === 1, "messages = liste complète (user)");
@@ -2765,7 +2774,7 @@ const setActions = msgs("action");
 assert.strictEqual(setActions.length, 1, "ligne d'action pour [SET…]");
 assert.ok(setActions[0].querySelector("button[data-undo-id]"), "bouton Annuler (snapshot pris)");
 const llmPostsSet = llmPosts();
-assert.strictEqual(llmPostsSet[0].body.tools.length, listTools().length - 2, "mode actif + shell off + web off : tools au POST (35/37 ; le modèle a ignoré les outils, [SET…] texte reste compris)");
+assert.strictEqual(llmPostsSet[0].body.tools.length, listTools().length - 3, `mode actif + shell off + web off : tools au POST (${listTools().length - 3}/${listTools().length} ; le modèle a ignoré les outils, [SET…] texte reste compris)`);
 assert.ok(msgs("blobby")[0].textContent.includes("steps = 45"), "commande [SET…] remplacée par le rendu d'action dans la réponse");
 ok("(f) bis : [SET…] en actif → exécuté via le dispatcher (enforcement + snapshot), sans boucle tool supplémentaire");
 

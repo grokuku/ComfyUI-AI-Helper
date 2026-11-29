@@ -110,6 +110,7 @@ function populatePanelContent(manager) {
                 <button id="holaf-manager-upload-button" class="comfy-button" title="${t("mmu.uploadTitle")}">${t("mmu.upload")}</button>
                 <button id="holaf-manager-download-button" class="comfy-button" title="${t("mmu.downloadTitle")}">${t("mmu.download")}</button>
                 <button id="holaf-manager-deep-scan-button" class="comfy-button" title="${t("mmu.deepScanTitle")}">${t("mmu.deepScan")}</button>
+                <button id="holaf-manager-knowledge-scan-button" class="comfy-button" title="${t("mmu.knowledgeScanTitle")}">${t("mmu.knowledgeScan")}</button>
                 <button id="holaf-manager-delete-button" class="comfy-button" title="${t("mmu.deleteTitle")}" style="background-color: var(--holaf-error-color, #D32F2F);">${t("mmu.delete")}</button>
             </div>
         </div>
@@ -145,6 +146,9 @@ function populatePanelContent(manager) {
     document.getElementById("holaf-manager-upload-button").onclick = () => showUploadDialog(manager);
     document.getElementById("holaf-manager-download-button").onclick = () => manager.addSelectedToDownloadQueue();
     document.getElementById("holaf-manager-deep-scan-button").onclick = () => manager.addSelectedToScanQueue();
+    // Bouton DISTINCT du Deep Scan : ne touche à aucun fichier, empile un
+    // rescan de la base de connaissance (en-têtes seulement) côté serveur.
+    document.getElementById("holaf-manager-knowledge-scan-button").onclick = () => manager.requestModelKnowledgeRescan();
     document.getElementById("holaf-manager-delete-button").onclick = () => manager.performDelete();
 
     contentEl.querySelectorAll(".holaf-manager-list-header .holaf-manager-header-col[data-sort-by]").forEach(headerCol => {

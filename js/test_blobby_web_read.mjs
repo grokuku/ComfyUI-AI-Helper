@@ -249,7 +249,7 @@ console.log("7. Câblage du chat (case décochée par défaut, persistée, propa
     assert.ok(/webRead:\s*false/.test(src), "état initial webRead:false (case décochée par défaut) (M5)");
     assert.ok(/_blobbySaveWebRead\(v\)/.test(src), "persistance localStorage (blobbyWebRead)");
     assert.ok(/_blobbyLoadWebRead\(false\)/.test(src), "rechargement avec défaut FALSE");
-    assert.ok(/webRead:\s*this\.getWebRead\(\)\s*\}\)/.test(src),
+    assert.ok(/webRead:\s*this\.getWebRead\(\)/.test(src),
         "getToolsForMode reçoit webRead (1ʳᵉ barrière branchée) (M6)");
     assert.ok(/webRead:\s*self\.getWebRead\(\)/.test(src),
         "dispatch reçoit webRead (2ᵉ barrière branchée)");

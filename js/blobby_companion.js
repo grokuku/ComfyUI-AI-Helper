@@ -172,6 +172,61 @@ function _blobbyLoadWebRead(def) {
     return v === true || v === 'true' || v === 1 || v === '1' || v === 'on';
 }
 
+// ── Accès web en ÉCRITURE (téléchargement de fichiers) : booléen, défaut FALSE ──
+// `download_file` ÉCRIT un fichier sur la machine qui exécute ComfyUI : c'est
+// une action destructive, donc un opt-in DISTINCT de la lecture de pages.
+// Persistance : même voie que le mode / le shell (blobbyData) ET publication
+// vers le pack local (POST /aih/blobby/save, clé `blobbyWebDownload`) — c'est
+// la SEULE barrière qui fait autorité (le pack décide, pas le navigateur).
+function _blobbySaveWebDownload(enabled) { _blobbySave('blobbyWebDownload', !!enabled); }
+function _blobbyLoadWebDownload(def) {
+    var v = _blobbyLoad('blobbyWebDownload', def);
+    return v === true || v === 'true' || v === 1 || v === '1' || v === 'on';
+}
+
+// ── Connaissance des modèles : booléen, défaut VRAI (opt-out) ───────────────
+// Régit DEUX choses, indissociables : le scan de fond du pack (thread daemon qui
+// lit les EN-TÊTES des fichiers de models/) et les outils Blobby
+// resolve_model_stack / validate_model_stack. Activé d'origine : c'est ce qui
+// empêche Blobby de se tromper de VAE. Décocher arrête le scan ET retire les
+// outils. Publié vers le pack local (blobby.json, clé `blobbyModelKnowledge`) :
+// c'est le PACK qui fait autorité (il décide de démarrer ou non son worker).
+function _blobbySaveModelKnowledge(enabled) { _blobbySave('blobbyModelKnowledge', !!enabled); }
+function _blobbyLoadModelKnowledge(def) {
+    var v = _blobbyLoad('blobbyModelKnowledge', def);
+    if (v === undefined || v === null) return def !== false;
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v !== 0;
+    if (typeof v === 'string') return ['false', '0', 'off', 'no', ''].indexOf(v.trim().toLowerCase()) < 0;
+    return false;
+}
+
+// ── Destination des téléchargements : ENUM `input` | `downloads` ─────────────
+// Défaut `input` (chargeable par LoadImage). Aucun chemin libre : le pack ne
+// connaît que ces deux labels et résout le dossier lui-même.
+function _blobbySaveDownloadDir(dir) {
+    var v = (dir === 'downloads') ? 'downloads' : 'input';
+    _blobbySave('blobbyDownloadDir', v);
+    return v;
+}
+function _blobbyLoadDownloadDir(def) {
+    var v = _blobbyLoad('blobbyDownloadDir', def);
+    return (v === 'downloads') ? 'downloads' : 'input';
+}
+
+/** Publie un réglage Blobby vers le pack local (best-effort, fail-closed). */
+function _blobbyPublishSetting(key, value) {
+    try {
+        if (typeof window === 'undefined' || !window.location || !window.location.origin) return;
+        if (typeof HolafFetch === 'undefined' || !HolafFetch || typeof HolafFetch.request !== 'function') return;
+        var localUrl = window.location.origin.replace(/\/+$/, '');
+        HolafFetch.request(localUrl + '/aih/blobby/save', {
+            method: 'POST',
+            body: { key: key, data: value }
+        }).catch(function() { /* pack injoignable : la barrière serveur reste fail-closed */ });
+    } catch { /* jamais bloquant */ }
+}
+
 /** Publie l'état d'autorisation shell vers le pack local (best-effort). */
 function _blobbyPublishShellAccess(enabled) {
     try {
@@ -230,6 +285,22 @@ function _blobbyEnsureChatCSS() {
         '.blobby-chat-web span { font-weight: 600; }',
         '.blobby-chat-web.blobby-web-on { color: #f59e0b; }',
         '.blobby-chat-web.blobby-web-off span { opacity: .6; }',
+        // Case « Accès web (téléchargement de fichiers) » + destination : même
+        // famille visuelle que la case web en lecture, opt-in DISTINCT.
+        '.blobby-chat-download {',
+        '  display: inline-flex; align-items: center; gap: 4px; margin-left: 0;',
+        '  cursor: pointer; font-size: 11px; color: #94a3b8; white-space: nowrap;',
+        '  user-select: none;',
+        '}',
+        '.blobby-chat-download input { margin: 0; cursor: pointer; accent-color: #D8700D; }',
+        '.blobby-chat-download span { font-weight: 600; }',
+        '.blobby-chat-download.blobby-download-on { color: #f59e0b; }',
+        '.blobby-chat-download.blobby-download-off span { opacity: .6; }',
+        '.blobby-chat-download-dir {',
+        '  background: #1a1a1e; color: #e2e8f0; border: 1px solid #555;',
+        '  border-radius: 6px; padding: 1px 4px; font-size: 11px;',
+        '  cursor: pointer; outline: none; max-width: 120px;',
+        '}',
         // Puces d'outils EN FLUX : les actions consécutives partagent UNE seule
         // rangée (flex-wrap) au lieu d'une pleine ligne chacune. Largeur bornée
         // à la zone de conversation (100 %) ; jamais de débordement horizontal.
@@ -1188,6 +1259,68 @@ const Blobby = {
     _initWebRead() {
         Blobby.webRead = _blobbyLoadWebRead(false);
         return Blobby.webRead;
+    },
+
+    // ── Accès web en ÉCRITURE (téléchargement) : orthogonal au mode ─────────
+    // Défaut FALSE. Cocher autorise l'OUTIL `download_file` ; le PACK applique
+    // sa PROPRE barrière (`blobbyWebDownload` dans blobby.json), donc cocher
+    // ici ne suffit pas si le pack n'a pas reçu l'autorisation.
+    webDownload: false,
+    setWebDownload(enabled) {
+        const v = (enabled === true || enabled === 'true' || enabled === 1 || enabled === '1' || enabled === 'on');
+        if (v !== Blobby.webDownload) {
+            Blobby.webDownload = v;
+            _blobbySaveWebDownload(v);
+            console.log("%c🧡 Blobby téléchargement web : " + (v ? "AUTORISÉ" : "désactivé"), "color:#FF8F00;font-weight:bold;");
+        }
+        // Re-publication systématique (idempotent) : l'état serveur reste
+        // aligné sur l'UI (aucun faux positif après rechargement).
+        _blobbyPublishSetting('blobbyWebDownload', v);
+        return Blobby.webDownload;
+    },
+    getWebDownload() { return this.webDownload === true; },
+    _initWebDownload() {
+        Blobby.webDownload = _blobbyLoadWebDownload(false);
+        _blobbyPublishSetting('blobbyWebDownload', Blobby.webDownload);
+        return Blobby.webDownload;
+    },
+
+    // ── Connaissance des modèles (base de connaissance : VAE / text encoder) ──
+    // Défaut VRAI. La case est un opt-out : décocher arrête le scan de fond du
+    // pack et retire les deux outils de connaissance. Le pack reste la
+    // barrière (il refuse l'outil et n'exécute aucun scan quand le réglage est
+    // faux dans blobby.json).
+    modelKnowledge: true,
+    setModelKnowledge(enabled) {
+        const v = (enabled === true || enabled === 'true' || enabled === 1 || enabled === '1' || enabled === 'on');
+        if (v !== Blobby.modelKnowledge) {
+            Blobby.modelKnowledge = v;
+            _blobbySaveModelKnowledge(v);
+        }
+        // Re-publication systématique (idempotent) : l'état du pack reste aligné.
+        _blobbyPublishSetting('blobbyModelKnowledge', v);
+        return Blobby.modelKnowledge;
+    },
+    getModelKnowledge() { return Blobby.modelKnowledge !== false; },
+    _initModelKnowledge() {
+        Blobby.modelKnowledge = _blobbyLoadModelKnowledge(true);
+        _blobbyPublishSetting('blobbyModelKnowledge', Blobby.modelKnowledge);
+        return Blobby.modelKnowledge;
+    },
+
+    // ── Destination des téléchargements : enum persisté + publié ─────────────
+    downloadDir: 'input',
+    setDownloadDir(dir) {
+        const v = _blobbySaveDownloadDir(dir);
+        Blobby.downloadDir = v;
+        _blobbyPublishSetting('blobbyDownloadDir', v);
+        return v;
+    },
+    getDownloadDir() { return this.downloadDir === 'downloads' ? 'downloads' : 'input'; },
+    _initDownloadDir() {
+        Blobby.downloadDir = _blobbyLoadDownloadDir('input');
+        _blobbyPublishSetting('blobbyDownloadDir', Blobby.downloadDir);
+        return Blobby.downloadDir;
     },
 
     mood: "happy",
@@ -2547,6 +2680,106 @@ const Blobby = {
         _syncWebBar();
         modeBar.appendChild(webWrap);
 
+        // ── Case « Connaissance des modèles » (ACTIVÉE par défaut) ──
+        // Opt-out : décocher arrête le scan de fond du pack et retire les outils
+        // resolve_model_stack / validate_model_stack. Sans elle, Blobby devine
+        // les VAE / text encoders — c'est précisément l'erreur à éviter.
+        var knowledgeWrap = document.createElement('label');
+        knowledgeWrap.id = 'blobby-chat-knowledge';
+        knowledgeWrap.className = 'blobby-chat-knowledge';
+        knowledgeWrap.setAttribute('for', 'blobby-chat-knowledge-checkbox');
+        var knowledgeCheck = document.createElement('input');
+        knowledgeCheck.type = 'checkbox';
+        knowledgeCheck.id = 'blobby-chat-knowledge-checkbox';
+        knowledgeCheck.className = 'blobby-chat-knowledge-check';
+        var knowledgeText = document.createElement('span');
+        knowledgeText.textContent = t('bl.knowledge.label');
+        knowledgeWrap.appendChild(knowledgeCheck);
+        knowledgeWrap.appendChild(knowledgeText);
+        function _syncKnowledgeBar() {
+            var on = _self.getModelKnowledge();
+            knowledgeCheck.checked = on;
+            knowledgeWrap.title = t('bl.knowledge.tooltip');
+            knowledgeCheck.setAttribute('aria-label', t('bl.knowledge.tooltip'));
+            knowledgeWrap.classList.toggle('blobby-knowledge-on', on);
+            knowledgeWrap.classList.toggle('blobby-knowledge-off', !on);
+        }
+        knowledgeCheck.onchange = function(e) {
+            e.stopPropagation();
+            // setModelKnowledge est la SEULE fenêtre de changement : il valide,
+            // persiste (blobbyData) et publie vers le pack (blobby.json).
+            var applied = _self.setModelKnowledge(knowledgeCheck.checked);
+            _syncKnowledgeBar();
+            _self._addChatMessage(messages, 'system',
+                applied ? t('bl.knowledge.enabled') : t('bl.knowledge.disabled'));
+        };
+        _syncKnowledgeBar();
+        modeBar.appendChild(knowledgeWrap);
+
+        // ── Case « Accès web (téléchargement de fichiers) » + DESTINATION ──
+        // Défaut DÉCOCHÉE : sans elle, l'outil download_file n'est ni proposé au
+        // LLM ni autorisé par le dispatcher (web_forbidden). INDÉPENDANTE de la
+        // lecture de pages : télécharger ÉCRIT un fichier sur la machine
+        // ComfyUI, donc l'opt-in est distinct. La destination est un ENUM de
+        // deux labels serveur (aucun chemin libre).
+        var dlWrap = document.createElement('label');
+        dlWrap.id = 'blobby-chat-download';
+        dlWrap.className = 'blobby-chat-download';
+        dlWrap.setAttribute('for', 'blobby-chat-download-checkbox');
+        var dlCheck = document.createElement('input');
+        dlCheck.type = 'checkbox';
+        dlCheck.id = 'blobby-chat-download-checkbox';
+        dlCheck.className = 'blobby-chat-download-check';
+        var dlText = document.createElement('span');
+        dlText.textContent = t('bl.web.downloadLabel');
+        dlWrap.appendChild(dlCheck);
+        dlWrap.appendChild(dlText);
+
+        var dlDir = document.createElement('select');
+        dlDir.id = 'blobby-chat-download-dir';
+        dlDir.className = 'blobby-chat-download-dir';
+        var dlOptInput = document.createElement('option');
+        dlOptInput.value = 'input';
+        dlOptInput.textContent = t('bl.web.downloadDir.input');
+        var dlOptDownloads = document.createElement('option');
+        dlOptDownloads.value = 'downloads';
+        dlOptDownloads.textContent = t('bl.web.downloadDir.downloads');
+        dlDir.appendChild(dlOptInput);
+        dlDir.appendChild(dlOptDownloads);
+
+        function _syncDownloadBar() {
+            // Reflète TOUJOURS l'état persisté réel (jamais un état tenté).
+            var on = _self.getWebDownload();
+            dlCheck.checked = on;
+            dlDir.value = _self.getDownloadDir();
+            dlDir.disabled = !on;
+            dlWrap.title = t('bl.web.downloadTooltip');
+            dlCheck.setAttribute('aria-label', t('bl.web.downloadTooltip'));
+            dlDir.title = t('bl.web.downloadDir.tooltip');
+            dlWrap.classList.toggle('blobby-download-on', on);
+            dlWrap.classList.toggle('blobby-download-off', !on);
+        }
+        dlCheck.onchange = function(e) {
+            e.stopPropagation();
+            // setWebDownload est la SEULE fenêtre de changement : il valide,
+            // persiste et publie vers le pack (blobby.json).
+            var applied = _self.setWebDownload(dlCheck.checked);
+            _syncDownloadBar();
+            _self._addChatMessage(messages, 'system',
+                applied
+                    ? t('bl.web.downloadEnabled', { dir: _self.getDownloadDir() })
+                    : t('bl.web.downloadDisabled'));
+        };
+        dlDir.onchange = function(e) {
+            e.stopPropagation();
+            var applied = _self.setDownloadDir(dlDir.value);
+            _syncDownloadBar();
+            _self._addChatMessage(messages, 'system', t('bl.web.downloadDir.changed', { dir: applied }));
+        };
+        _syncDownloadBar();
+        modeBar.appendChild(dlWrap);
+        modeBar.appendChild(dlDir);
+
         // Messages area
         var messages = document.createElement('div');
         messages.id = 'blobby-chat-msgs';
@@ -3106,7 +3339,7 @@ const Blobby = {
             var toolSchemas = null;
             // Shell effectif : `isShellAllowed()` reste faux en Lecture seule
             // (le mode est la 1ʳᵉ barrière) → run_shell jamais proposé.
-            try { toolSchemas = BlobbyTools.getToolsForMode(this.getMode(), { shellAccess: this.isShellAllowed(), webRead: this.getWebRead() }); } catch (eTool) { toolSchemas = null; }
+            try { toolSchemas = BlobbyTools.getToolsForMode(this.getMode(), { shellAccess: this.isShellAllowed(), webRead: this.getWebRead(), knowledgeAccess: this.getModelKnowledge(), webDownload: this.getWebDownload() }); } catch (eTool) { toolSchemas = null; }
             if (!toolSchemas || toolSchemas.length === 0) toolSchemas = null; // registre vide → repli texte
             if (toolSchemas) {
                 var toolRun = await this._runToolModeChat(container, {
@@ -3379,6 +3612,8 @@ const Blobby = {
                     mode: self.getMode(), // enforcement 2ᵉ barrière (blobby_tools)
                     shellAccess: self.getShellAccess(), // enforcement shell (2ᵉ barrière)
                     webRead: self.getWebRead(), // enforcement accès web (2ᵉ barrière)
+                    webDownload: self.getWebDownload(), // enforcement téléchargement (2ᵉ barrière)
+                    knowledgeAccess: self.getModelKnowledge(), // enforcement connaissance modèles
                     t: t
                 });
                 var done = function() { if (_blobbyTurn) _blobbyTurn.toolActive = false; };
@@ -3399,7 +3634,13 @@ const Blobby = {
                 // désactivé sur le compte côté backend) : message compréhensible
                 // VISIBLE, jamais un échec silencieux.
                 if (res && res.ok === false && res.code === 'web_forbidden') {
-                    self._addChatMessage(container, 'system', t('bl.web.refused'));
+                    // Deux cases distinctes ⇒ deux messages distincts : un refus
+                    // de read_page n'est pas un refus de téléchargement.
+                    var refusedWebTool = String(BlobbyTools.toolCallName(tc) || '');
+                    self._addChatMessage(container, 'system',
+                        refusedWebTool === 'download_file'
+                            ? t('bl.web.downloadRefused')
+                            : t('bl.web.refused'));
                 }
                 // Refus de MUTATION en Lecture seule (2ᵉ barrière dispatcher) :
                 // le tour N'EST PAS cassé (le refus repart au LLM comme résultat
@@ -3504,6 +3745,9 @@ const Blobby = {
                   + '  « Autoriser l\'accès au shell » dans le chat. Les commandes texte [SHELL]/[SKILL_*] ne sont PAS traitées ici.\n'
                   + '  ([SET…]/[MOVE_TO] dans le texte restent compris, mais préfère les outils.)\n')
             + (webOn ? t('bl.web.promptOn') + '\n' : t('bl.web.promptOff') + '\n')
+            + (webOn && this.getWebDownload()
+                ? t('bl.web.download.promptOn', { dir: this.getDownloadDir() }) + '\n'
+                : t('bl.web.download.promptOff') + '\n')
             + 'Environnement :\n'
             + '- OS : ' + (navigator.platform || 'inconnu') + '\n'
             + (shellOn ? '- Shell : /bin/bash (Linux) ou cmd (Windows) — utilise des commandes simples et compatibles\n' : '')
@@ -3894,6 +4138,14 @@ window.Blobby = Blobby;
             // Accès web (lecture de pages) : DÉSACTIVÉ par défaut, restauré
             // depuis la persistance (blobbyData.blobbyWebRead).
             Blobby._initWebRead();
+            // Téléchargement de fichiers : DÉSACTIVÉ par défaut, restauré puis
+            // RE-PUBLIÉ vers le pack (barrière serveur = autorité).
+            Blobby._initWebDownload();
+            Blobby._initDownloadDir();
+            // Connaissance des modèles : ACTIVÉE par défaut, restaurée puis
+            // re-publiée vers le pack (c'est le pack qui décide de lancer son
+            // worker de scan et d'exposer les outils de connaissance).
+            Blobby._initModelKnowledge();
 
             const cfg = _getAIHConfig();
             if (cfg.blobbyActive) {

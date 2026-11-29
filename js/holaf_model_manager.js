@@ -12,7 +12,7 @@ import { HOLAF_THEMES } from "./holaf_themes.js";
 import { initializeSettings, saveSettings } from "./model_manager/model_manager_settings.js";
 import { createPanel, createUploadDialog, applyZoom, setTheme, applySettingsToPanel } from "./model_manager/model_manager_ui.js";
 import { renderModels, filterAndSortModels, updateActionButtonsState, updateStatusBarText } from "./model_manager/model_manager_view.js";
-import { addFilesToUploadQueue, addSelectedToDownloadQueue, addSelectedToScanQueue, performDelete, processDownloadQueue, processScanQueue, processUploadQueue } from "./model_manager/model_manager_actions.js";
+import { addFilesToUploadQueue, addSelectedToDownloadQueue, addSelectedToScanQueue, performDelete, processDownloadQueue, processScanQueue, processUploadQueue, requestModelKnowledgeRescan } from "./model_manager/model_manager_actions.js";
 
 const holafModelManager = {
     // Core state
@@ -115,6 +115,9 @@ const holafModelManager = {
     addSelectedToScanQueue: function() { return addSelectedToScanQueue(this); },
     processScanQueue: function() { return processScanQueue(this); },
     performDelete: function() { return performDelete(this); },
+    // Rescan de la CONNAISSANCE des modèles (en-têtes seulement, en fond) :
+    // distinct de addSelectedToScanQueue (Deep Scan = sha256 complet).
+    requestModelKnowledgeRescan: function() { return requestModelKnowledgeRescan(this); },
 
     // Initialization
     init: function() {

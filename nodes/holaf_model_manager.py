@@ -181,6 +181,33 @@ def _detect_model_family(filename: str, model_type_key: str) -> str:
     return "Autre"
 
 
+def _model_row_is_stale(existing_row, size_bytes, mtime):
+    """Vrai si la ligne ``models`` doit être RÉÉCRITE (taille ou mtime).
+
+    MÊME règle que ``aih.model_knowledge.is_row_stale`` (tolérance de 1 ms sur
+    le mtime) : les DEUX critères comptent, un fichier remplacé par un autre de
+    même taille n'étant détecté que par le mtime. C'est le correctif de
+    l'ancien comportement INSERT-only, qui laissait ``size_bytes`` et
+    ``local_mtime`` figés pour toujours.
+    """
+    if not existing_row:
+        return True
+    try:
+        if int(existing_row.get('size_bytes') or 0) != int(size_bytes or 0):
+            return True
+    except (TypeError, ValueError):
+        return True
+    if mtime is None:
+        return existing_row.get('local_mtime') is not None
+    try:
+        stored = existing_row.get('local_mtime')
+        if stored is None:
+            return True
+        return abs(float(stored) - float(mtime)) > 1e-3
+    except (TypeError, ValueError):
+        return True
+
+
 def scan_and_update_db():
     print("🔵 [Holaf-ModelManager] Starting database scan and update (via scan_and_update_db)...")
     conn = None
@@ -191,7 +218,13 @@ def scan_and_update_db():
         conn = _get_db_connection()
         cursor = conn.cursor()
         # MODIFIED: Query uses `path_canon` now.
-        cursor.execute("SELECT id, path_canon FROM models")
+        # MODIFIED (v14 connaissance modèles) : on lit AUSSI size_bytes /
+        # local_mtime / stack_role, sinon la boucle ne peut pas savoir si la
+        # ligne est déjà à jour (c'était la cause de l'INSERT-only : une ligne
+        # existante n'était jamais rafraîchie, donc aucune invalidation).
+        cursor.execute(
+            "SELECT id, path_canon, size_bytes, local_mtime, stack_role FROM models"
+        )
         # MODIFIED: Key for the dictionary is now `path_canon`.
         db_models_dict_canon_key = {row['path_canon']: dict(row) for row in cursor.fetchall()}
         
@@ -219,15 +252,31 @@ def scan_and_update_db():
                 # A full refactor would merge this logic directly, but for now we focus on fixing the bug.
                 # The _process_model_item function is now simplified.
                 path_for_db = os.path.relpath(abs_fs_path, os.path.normpath(folder_paths.base_path)).replace(os.sep, '/')
-                if path_for_db not in db_models_dict_canon_key:
+                is_file = os.path.isfile(abs_fs_path)
+                actual_size = os.path.getsize(abs_fs_path) if is_file else 0
+                actual_mtime = None
+                if is_file:
+                    try:
+                        actual_mtime = os.path.getmtime(abs_fs_path)
+                    except OSError:
+                        actual_mtime = None
+                existing = db_models_dict_canon_key.get(path_for_db)
+                if existing is None:
                     model_family = _detect_model_family(item_name, model_type_key)
-                    actual_size = os.path.getsize(abs_fs_path) if os.path.isfile(abs_fs_path) else 0
                     try:
                         cursor.execute("""
-                            INSERT INTO models (name, path_canon, type, family, size_bytes, last_scanned_at, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """, (os.path.basename(item_name), path_for_db, model_type_key, model_family, actual_size, current_time, current_time))
+                            INSERT INTO models (name, path_canon, type, family, size_bytes, local_mtime, last_scanned_at, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """, (os.path.basename(item_name), path_for_db, model_type_key, model_family, actual_size, actual_mtime, current_time, current_time))
                     except sqlite3.IntegrityError: pass
+                elif _model_row_is_stale(existing, actual_size, actual_mtime):
+                    # INVARIANT : rien n'a changé ⇒ AUCUNE écriture.
+                    # La connaissance (stack_role…) est conservée : elle sera
+                    # rafraîchie par le worker de connaissance modèles.
+                    cursor.execute(
+                        "UPDATE models SET size_bytes = ?, local_mtime = ? WHERE path_canon = ?",
+                        (actual_size, actual_mtime, path_for_db),
+                    )
                 found_on_disk_paths_canon.add(path_for_db)
 
         conn.commit()
@@ -240,7 +289,18 @@ def scan_and_update_db():
         print("✅ [Holaf-ModelManager] Phase 2 completed (simplified).")
 
         print("🔵 [Holaf-ModelManager] Phase 3: Cleaning up old entries...")
-        db_paths_to_remove = set(db_models_dict_canon_key.keys()) - found_on_disk_paths_canon
+        # MODIFIED (v14 connaissance modèles) : on ne supprime QUE les lignes des
+        # catégories réellement ÉNUMÉRÉES par cette passe (celles de
+        # MODEL_TYPE_DEFINITIONS). Les catégories que ce scanner ne connaît pas
+        # (`vae_approx`, `text_encoders`, `diffusion_models`, `audio_encoders`…)
+        # sont alimentées par le worker de connaissance modèles : les effacer ici
+        # toutes les heures détruirait sa connaissance sans aucune raison.
+        db_paths_to_remove = {
+            canon
+            for canon, row in db_models_dict_canon_key.items()
+            if canon not in found_on_disk_paths_canon
+            and row.get('type') in known_type_folder_names
+        }
         if db_paths_to_remove:
             # MODIFIED: Query uses `path_canon` now.
             for path_to_remove_canon in db_paths_to_remove: 

@@ -384,6 +384,37 @@ export async function processScanQueue(manager) {
     }
 }
 
+/**
+ * Demande un RESCAN de la base de connaissance des modèles (Phase B).
+ *
+ * Distinct du « Deep Scan » (qui calcule un sha256 COMPLET des fichiers
+ * sélectionnés) : ici on ne lit que les EN-TÊTES, en arrière-plan, via la route
+ * `POST /aih/models/knowledge/scan` qui ne fait qu'empiler un jeton — la
+ * requête ne peut donc pas bloquer la boucle d'événements de ComfyUI.
+ *
+ * Réponse 403 `knowledge_disabled` : le réglage produit est désactivé, on le
+ * dit à l'utilisateur (aucun scan silencieux).
+ */
+export async function requestModelKnowledgeRescan(manager) {
+    try {
+        const result = await HolafFetch.post('/aih/models/knowledge/scan', { body: {} });
+        if (result && result.queued) {
+            AIH.ask({ title: t("mmu.knowledgeScanTitle"), message: t("mmu.knowledgeScanQueued") });
+            return true;
+        }
+        AIH.ask({ title: t("mmu.knowledgeScanTitle"), message: t("mmu.knowledgeScanError", { message: t("mma.scanError") }) });
+        return false;
+    } catch (error) {
+        const status = (error instanceof HolafFetchError && error.status) ? error.status : 0;
+        if (status === 403) {
+            AIH.ask({ title: t("mmu.knowledgeScanTitle"), message: t("mmu.knowledgeScanDisabled") });
+            return false;
+        }
+        AIH.ask({ title: t("mmu.knowledgeScanTitle"), message: t("mmu.knowledgeScanError", { message: serverErrorMessage(error, error.message) }) });
+        return false;
+    }
+}
+
 export async function performDelete(manager) {
     const pathsToDelete = getAvailablePathsForAction(manager, manager.selectedModelPaths);
     if (pathsToDelete.length === 0) {

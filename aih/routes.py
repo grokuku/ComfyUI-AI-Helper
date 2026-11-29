@@ -45,10 +45,13 @@ Groupes (ordre historique des commits du chantier C) :
      POST /aih/restart n'est PAS recréée : le bouton Restart autonome du
      frontend appelle directement /holaf/utilities/restart.
   3. ``blobby``      : POST /aih/blobby/save + GET /aih/blobby/load
-     (paramètres du companion, fichier user/default/aih/blobby.json) et
-     POST /aih/blobby/exec (shell local) — aucun mot de passe applicatif :
-     la protection vient du reverse-proxy devant ComfyUI, avec un plafond de
-     15 s sur l'exécution shell.
+     (paramètres du companion, fichier user/default/aih/blobby.json),
+     POST /aih/blobby/exec (shell local) et POST /aih/blobby/download
+     (récupération d'un fichier http(s) DANS le process du pack, politique
+     anti-SSRF et plafonds dans ``aih/web_fetch.py``) — aucun mot de passe
+     applicatif : la protection vient du reverse-proxy devant ComfyUI, avec un
+     plafond de 15 s sur l'exécution shell et deux barrières produit
+     fail-closed (``blobbyShellAccess``, ``blobbyWebDownload``).
   4. ``models``      : /api/aih/models/* (liste locale/distante, check PAR LOT
      d'existence avant upload, upload et download SFTP chunked via paramiko,
      fingerprint head/tail, progression) portés fidèlement depuis l'ancien
@@ -656,6 +659,130 @@ def _blobby_shell_access_enabled():
         return False
 
 
+def _blobby_settings():
+    """Contenu de blobby.json sous forme de dict — LECTURE DÉFENSIVE.
+
+    Fichier absent, illisible, corrompu ou non-objet ⇒ ``{}`` : les réglages
+    prennent alors leurs valeurs par défaut (fail-safe). Un fichier qui contient
+    DÉJÀ d'autres clés (apparence, personnalité, historique du chat…) reste
+    exploité tel quel : aucune clé inconnue n'est rejetée, aucune n'est
+    requise. Aucune exception ne remonte.
+    """
+    try:
+        blobby_file = _get_blobby_file()
+        if not os.path.isfile(blobby_file):
+            return {}
+        with open(blobby_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        logging.warning(f"[Blobby] settings unreadable: {e}")
+        return {}
+
+
+def _blobby_web_download_enabled():
+    """True seulement si le téléchargement web a été explicitement autorisé.
+
+    Barrière serveur de POST /aih/blobby/download, calquée À L'IDENTIQUE sur
+    ``_blobby_shell_access_enabled`` : même fichier (``blobby.json``), lu AU
+    MOMENT DE L'APPEL (jamais mis en cache au chargement du module), strict
+    ``is True`` (``"true"``, ``1``, ``"on"`` sont refusés), défaut faux,
+    exception ⇒ faux + log.
+
+    ⚠️ Barrière PRODUIT, pas frontière de sécurité : le pack n'a AUCUNE
+    authentification applicative (protection en amont par le reverse-proxy) et
+    ``POST /aih/blobby/save`` accepte n'importe quelle clé. La mitigation réelle
+    est structurelle (destination en enum serveur, nom dérivé du hash, politique
+    anti-SSRF de ``aih/web_fetch.py``, plafonds durs).
+    """
+    try:
+        return _blobby_settings().get("blobbyWebDownload") is True
+    except Exception as e:
+        logging.warning(f"[Blobby] web download state unreadable: {e}")
+        return False
+
+
+# Destination = ENUM SERVEUR (jamais un chemin fourni par le client).
+BLOBBY_DOWNLOAD_DIR_LABELS = ("input", "downloads")
+
+# Statut HTTP par code d'échec du téléchargement (jamais de 500 pour un refus
+# de barrière ; ``write_failed`` est le seul cas d'erreur locale inattendue).
+_BLOBBY_DOWNLOAD_STATUS = {
+    "invalid_args": 400,
+    "invalid_url": 400,
+    "scheme_forbidden": 400,
+    "web_forbidden": 403,
+    "web_blocked_url": 403,
+    "too_large": 413,
+    "unsupported_encoding": 415,
+    "empty_body": 422,
+    "dns_failed": 502,
+    "too_many_redirects": 502,
+    "fetch_error": 502,
+    "http_error": 502,
+    "fetch_timeout": 504,
+    "quota_exceeded": 507,
+    "disk_full": 507,
+    "write_failed": 500,
+}
+
+
+def _blobby_bounded_bytes(value, default, ceiling):
+    """Entier d'octets borné (réglage falsifié ⇒ défaut, jamais l'infini)."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    if number <= 0:
+        return default
+    return max(1024 * 1024, min(number, ceiling))
+
+
+def _blobby_download_settings():
+    """(label, max_bytes, max_total_bytes) — réglages de blobby.json bornés."""
+    from aih import web_fetch as _web_fetch
+
+    data = _blobby_settings()
+    label = data.get("blobbyDownloadDir")
+    if label not in BLOBBY_DOWNLOAD_DIR_LABELS:
+        label = "input"  # défaut : chargeable par LoadImage
+    max_bytes = _blobby_bounded_bytes(
+        data.get("blobbyDownloadMaxBytes"),
+        _web_fetch.DEFAULT_MAX_BYTES, _web_fetch.MAX_BYTES_CEILING,
+    )
+    max_total = _blobby_bounded_bytes(
+        data.get("blobbyDownloadMaxTotalBytes"),
+        _web_fetch.DEFAULT_MAX_TOTAL_BYTES, _web_fetch.MAX_TOTAL_CEILING,
+    )
+    if max_bytes > max_total:
+        max_bytes = max_total
+    return label, max_bytes, max_total
+
+
+def _blobby_download_directory(label):
+    """Chemin ABSOLU du dossier cible, dérivé du LABEL serveur uniquement.
+
+    - ``input``     : ``folder_paths.get_input_directory()`` — le fichier devient
+      immédiatement chargeable (``LoadImage``), convention déjà éprouvée par
+      ``nodes/holaf_pinterest_random_image.py`` ;
+    - ``downloads`` : ``<racine utilisateur>/downloads`` — archive propre, non
+      chargeable, hors du système de migration (``holaf_user_paths`` n'est pas
+      modifié : aucun ``downloads/`` dans ``layout_dirs``).
+
+    Aucun chemin client n'entre ici : le label a déjà été validé contre l'enum.
+    """
+    if label == "downloads":
+        base = _user_paths.get_user_root()
+        target = os.path.join(base, "downloads")
+    else:
+        import folder_paths
+
+        target = folder_paths.get_input_directory()
+    if not target:
+        raise RuntimeError(f"dossier de téléchargement introuvable (label '{label}')")
+    return os.path.abspath(target)
+
+
 def _register_blobby_group(r):
     """Routes du Blobby Companion.
 
@@ -666,6 +793,12 @@ def _register_blobby_group(r):
       (`blobbyShellAccess` dans blobby.json). AUCUN mot de passe applicatif :
       la protection est assurée par le reverse-proxy (Caddy basic_auth /
       Authentik) devant ComfyUI.
+    - POST /aih/blobby/download : téléchargement d'un fichier EXÉCUTÉ DANS LE
+      PROCESS du pack (le fichier atterrit là où ComfyUI peut l'utiliser, sans
+      double transfert), REFUSÉ tant que `blobbyWebDownload` n'est pas
+      explicitement vrai. Destination = ENUM SERVEUR (`input` par défaut ou
+      `downloads`) : aucun chemin fourni par le client. Politique anti-SSRF et
+      plafonds dans ``aih/web_fetch.py``.
     """
 
     @r.post("/aih/blobby/save")
@@ -758,6 +891,117 @@ def _register_blobby_group(r):
                 {"ok": False, "output": f"❌ Erreur: {e}", "log": traceback.format_exc()},
                 status=500,
             )
+
+    # ── Blobby Download (récupération de fichier) — barrière + SSRF ───────
+
+    @r.post("/aih/blobby/download")
+    async def aih_blobby_download_route(request):
+        """Télécharge une URL http(s) dans un dossier IMPOSÉ par le serveur.
+
+        ORDRE PROUVÉ (test_blobby_download.py) :
+          1. barrière ``_blobby_web_download_enabled()`` — refus 403
+             ``web_forbidden`` AVANT toute lecture d'argument, toute résolution
+             DNS et toute connexion (zéro ``getaddrinfo``, zéro socket) ;
+          2. validation des arguments (``url`` requise, ``name`` préfixe
+             décoratif optionnel ; NI ``directory`` NI ``max_bytes``) ;
+          3. réglages (``blobby.json``, lecture défensive) ;
+          4. DNS + contrôle SSRF + flux + écriture atomique (``aih/web_fetch.py``).
+
+        Contrat de succès : ``{ok, name, dir, size, mime, sha256, final_url,
+        dedup}`` — ``dir`` est un LABEL (``input``|``downloads``), jamais un
+        chemin absolu. Tout échec est un couple ``{ok:false, code, error}`` avec
+        un statut HTTP cohérent ; ``http_error`` ajoute ``status`` (statut
+        distant). Aucune trace technique n'est renvoyée au client.
+        """
+        from aih import web_fetch as _web_fetch
+
+        # 1. BARRIÈRE SERVEUR — fail-closed, lue à l'appel, avant tout réseau.
+        if not _blobby_web_download_enabled():
+            return web.json_response(
+                {"ok": False, "code": "web_forbidden",
+                 "error": "Téléchargement web non autorisé (case « Accès web "
+                          "(téléchargement de fichiers) » décochée)."},
+                status=403,
+            )
+
+        # 2. Arguments : url requise, name = préfixe décoratif, RIEN d'autre.
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        if not isinstance(body, dict):
+            return web.json_response(
+                {"ok": False, "code": "invalid_args",
+                 "error": "corps JSON objet requis"},
+                status=400,
+            )
+        for forbidden in ("directory", "dir", "path", "dest", "target",
+                          "max_bytes", "max_total_bytes"):
+            if forbidden in body:
+                # Aucun chemin ni plafond ne vient du client : la destination
+                # est un enum serveur, les plafonds des réglages serveur.
+                return web.json_response(
+                    {"ok": False, "code": "invalid_args",
+                     "error": f"champ interdit : {forbidden}"},
+                    status=400,
+                )
+        raw_url = body.get("url")
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            return web.json_response(
+                {"ok": False, "code": "invalid_args", "error": "url requise"},
+                status=400,
+            )
+        name_prefix = _web_fetch.sanitize_name_prefix(body.get("name"))
+
+        # 3. Réglages (lecture défensive du fichier du companion).
+        try:
+            dir_label, max_bytes, max_total = _blobby_download_settings()
+            directory = _blobby_download_directory(dir_label)
+        except Exception as e:
+            logging.error(f"[Blobby] download directory unavailable: {e}")
+            return web.json_response(
+                {"ok": False, "code": "write_failed",
+                 "error": "dossier de téléchargement indisponible"},
+                status=500,
+            )
+
+        # 4. DNS, politique SSRF, flux, écriture atomique, quotas.
+        try:
+            result = await _web_fetch.fetch_to_directory(
+                raw_url.strip(), directory,
+                max_bytes=max_bytes, max_total_bytes=max_total,
+                name_prefix=name_prefix,
+            )
+        except _web_fetch.WebFetchError as e:
+            payload = {"ok": False, "code": e.code, "error": e.message}
+            if e.code == "http_error" and e.status is not None:
+                payload["status"] = e.status
+            return web.json_response(
+                payload, status=_BLOBBY_DOWNLOAD_STATUS.get(e.code, 502)
+            )
+        except Exception as e:
+            logging.error(f"[Blobby] download error: {e}")
+            return web.json_response(
+                {"ok": False, "code": "fetch_error", "error": "téléchargement impossible"},
+                status=502,
+            )
+
+        # Trace = LOG uniquement (URL, hash, taille, IP épinglée) : pas
+        # d'inscription en base, aucun en-tête ni contenu journalisé.
+        logging.info(
+            "[Blobby] download ok url=%s sha256=%s size=%d ip=%s",
+            result.url, result.sha256, result.size, result.pinned_ip,
+        )
+        return web.json_response({
+            "ok": True,
+            "name": result.name,
+            "dir": dir_label,
+            "size": result.size,
+            "mime": result.mime,
+            "sha256": result.sha256,
+            "final_url": _web_fetch.sanitize_final_url(result.final_url),
+            "dedup": result.dedup,
+        })
 
 
 
@@ -2193,6 +2437,150 @@ def _register_local_group(r):
             return web.json_response({"error": str(e)}, status=500)
 
 
+# GROUPE 6 — Connaissance des modèles (base de connaissance + validateur)
+
+#: Clé de ``blobby.json`` qui active/désactive TOUTE la connaissance modèles.
+MODEL_KNOWLEDGE_SETTING_KEY = "blobbyModelKnowledge"
+
+#: Plafond d'entrées rendues par GET /aih/models/knowledge (borne les tokens).
+MODEL_KNOWLEDGE_MAX_LIMIT = 200
+MODEL_KNOWLEDGE_DEFAULT_LIMIT = 40
+
+
+def _blobby_model_knowledge_enabled():
+    """True par DÉFAUT : la connaissance modèles est activée d'origine.
+
+    Un réglage absent (``blobby.json`` inexistant, jamais touché) vaut ACTIVÉ ;
+    seules les valeurs explicitement fausses la coupent (``false``/``0``/
+    ``off``/``no``/chaîne vide). Lecture AU MOMENT DE L'APPEL, jamais mise en
+    cache : la désactivation prend effet immédiatement (le worker s'arrête).
+    """
+    try:
+        value = _blobby_settings().get(MODEL_KNOWLEDGE_SETTING_KEY, True)
+    except Exception as e:
+        logging.warning(f"[AIH-Models] knowledge flag unreadable: {e}")
+        return True
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "off", "no", "")
+    return False
+
+
+def _register_model_knowledge_group(r):
+    """Groupe « connaissance des modèles » (base de connaissance + validateur).
+
+    Trois routes, toutes CANTONNÉES dans un executor : la boucle d'événements
+    n'attend jamais un accès disque ni une lecture SQLite. Aucune écriture dans
+    ``models/`` — le scan est en lecture seule.
+    """
+
+    @r.get("/aih/models/knowledge")
+    async def aih_models_knowledge_route(request):
+        """Liste COMPACTE des connaissances (jamais ``metadata_json``).
+
+        Réponse : ``{items: [{name, type, role, family, channels, vae_hint,
+        te_hint}], total, omitted}``. ``limit`` est borné (défaut 40, max 200)
+        pour que le résultat reste sous le plafond de troncature de Blobby.
+        """
+        try:
+            type_filter = request.query.get("type", "") or None
+            search = request.query.get("q", "") or None
+            try:
+                limit = int(request.query.get("limit", MODEL_KNOWLEDGE_DEFAULT_LIMIT))
+            except (TypeError, ValueError):
+                limit = MODEL_KNOWLEDGE_DEFAULT_LIMIT
+            limit = max(1, min(limit, MODEL_KNOWLEDGE_MAX_LIMIT))
+        except Exception:
+            return web.json_response({"error": "Paramètres invalides"}, status=400)
+
+        def _read():
+            from aih import model_knowledge as _mk
+            import sqlite3
+            import holaf_database
+            conn = sqlite3.connect(holaf_database.DB_PATH, timeout=30)
+            try:
+                _mk.ensure_model_knowledge_columns(conn)
+                return _mk.fetch_model_knowledge(
+                    conn, model_type=type_filter, search=search, limit=limit
+                )
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        try:
+            import asyncio as _aio
+            loop = _aio.get_event_loop()
+            data = await loop.run_in_executor(None, _read)
+            return web.json_response(data)
+        except Exception as e:
+            logging.exception(f"[AIH-Models] knowledge error: {e}")
+            return web.json_response({"error": str(e)}, status=500)
+
+    @r.post("/aih/models/validate-stack")
+    async def aih_models_validate_stack_route(request):
+        """Valide la PILE de modèles d'un graphe (checkpoint / VAE / TE).
+
+        Corps : ``{nodes: [{id, type, widgets|inputs|widgets_values}],
+        links?: [...]}``. Réponse : ``{ok, issues, truncated, unverified,
+        checked}`` où chaque issue porte ``severity``, ``code``, ``node_id``,
+        ``message`` (français, court), ``expected`` et ``actual``.
+        """
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "corps JSON invalide"}, status=400)
+        if not isinstance(body, dict) or not isinstance(body.get("nodes"), list):
+            return web.json_response({"error": "nodes requis"}, status=400)
+
+        def _validate():
+            from aih import stack_validator
+            return stack_validator.validate_stack(body)
+
+        try:
+            import asyncio as _aio
+            loop = _aio.get_event_loop()
+            data = await loop.run_in_executor(None, _validate)
+            return web.json_response(data)
+        except Exception as e:
+            logging.exception(f"[AIH-Models] validate-stack error: {e}")
+            return web.json_response({"error": str(e)}, status=500)
+
+    @r.post("/aih/models/knowledge/scan")
+    async def aih_models_knowledge_scan_route(request):
+        """Empile un rescan MANUEL de la connaissance modèles (jamais synchrone).
+
+        Réponse 200 ``{queued: true, worker: bool}`` ; 403 ``knowledge_disabled``
+        quand le réglage produit est désactivé (dans ce cas AUCUNE tâche de fond
+        ne tourne). La route ne lit aucun fichier de modèle : elle pose un jeton.
+        """
+        if not _blobby_model_knowledge_enabled():
+            return web.json_response(
+                {"error": "connaissance des modèles désactivée", "code": "knowledge_disabled"},
+                status=403,
+            )
+        try:
+            from aih import model_knowledge_worker as _worker
+        except Exception as e:
+            logging.exception(f"[AIH-Models] knowledge worker unavailable: {e}")
+            return web.json_response(
+                {"error": "worker indisponible", "code": "worker_unavailable"},
+                status=500,
+            )
+        thread = _worker.ensure_worker()
+        queued = _worker.request_rescan()
+        return web.json_response({
+            "queued": bool(queued),
+            "worker": bool(thread is not None and thread.is_alive()),
+        })
+
+
 def start_sync_engine_if_available():
     """Démarre le moteur de synchronisation daemon (mode miroir local).
 
@@ -2243,6 +2631,7 @@ def register(server_routes):
     _safe("blobby", _register_blobby_group, r)
     _safe("repair", _register_repair_group, r)
     _safe("models", _register_models_group, r)
+    _safe("model-knowledge", _register_model_knowledge_group, r)
     if _safe("local", _register_local_group, r):
         # Comportement d'origine de la source : le moteur de synchronisation
         # daemon du mode miroir démarre avec le chargement des routes local.
