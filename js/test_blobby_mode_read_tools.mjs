@@ -224,8 +224,11 @@ function reset() {
 }
 
 // Jeux d'outils attendus (source unique : le registre lui-même).
+// Les outils à barrière propre sont EXCLUS de la liste par défaut : sans accès
+// shell (`requiresShell`) ni accès web en lecture (`requiresWeb`), ils ne sont
+// pas proposés au LLM (1ʳᵉ barrière) — le chat démarre barrières fermées.
 const ALL = BlobbyTools.listTools();
-const READ_TOOLS = ALL.filter((tl) => BlobbyTools.MODE_RANK[tl.mode] <= BlobbyTools.MODE_RANK.read && tl.requiresShell !== true).map((tl) => tl.name).sort();
+const READ_TOOLS = ALL.filter((tl) => BlobbyTools.MODE_RANK[tl.mode] <= BlobbyTools.MODE_RANK.read && tl.requiresShell !== true && tl.requiresWeb !== true).map((tl) => tl.name).sort();
 const ACTIVE_TOOLS = ALL.filter((tl) => BlobbyTools.MODE_RANK[tl.mode] === BlobbyTools.MODE_RANK.active).map((tl) => tl.name).sort();
 assert.ok(READ_TOOLS.length >= 17, `registre : ${READ_TOOLS.length} outils read`);
 assert.ok(ACTIVE_TOOLS.length >= 18, `registre : ${ACTIVE_TOOLS.length} outils active`);
@@ -361,8 +364,8 @@ streamPlans.push({ json: { output: "C'est listé." } });
     const posts = llmPosts();
     assert.strictEqual(posts.length, 2, "active : deux tours (outil puis réponse)");
     const sent = toolNamesOf(posts[0]).sort();
-    const expectedActive = ALL.filter((tl) => BlobbyTools.MODE_RANK[tl.mode] <= BlobbyTools.MODE_RANK.active && tl.requiresShell !== true).map((tl) => tl.name).sort();
-    assert.deepStrictEqual(sent, expectedActive, "active : tous les outils autorisés (shell off) envoyés — non-régression");
+    const expectedActive = ALL.filter((tl) => BlobbyTools.MODE_RANK[tl.mode] <= BlobbyTools.MODE_RANK.active && tl.requiresShell !== true && tl.requiresWeb !== true).map((tl) => tl.name).sort();
+    assert.deepStrictEqual(sent, expectedActive, "active : tous les outils autorisés (shell off, web off) envoyés — non-régression");
     assert.ok(sent.includes("set_widget_value") && sent.includes("remove_node"), "active : les outils mutants restent disponibles");
     assert.ok(msgs("action").some((e) => e.textContent.includes("list_nodes")), "active : la boucle d'outils s'exécute comme avant");
     assert.ok(msgs("blobby").some((e) => e.textContent.includes("C'est listé")), "active : réponse finale affichée");

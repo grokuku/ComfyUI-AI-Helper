@@ -19,6 +19,8 @@ Ce fichier verrouille, dans cet ordre :
   1. la PARITÉ STRICTE UI ↔ backend des formats d'export (les valeurs des
      radios du dialogue d'export doivent être EXACTEMENT la whitelist
      serveur) — MUTANT M1 : re-verrouiller la whitelist sans wav/mp3 ⇒ ROUGE ;
+     la même comparaison couvre désormais les IMAGES (png/jpg/webp/tiff),
+     symétriquement ;
   2. l'acceptation réelle de ``wav`` (copie) et ``mp3`` (transcodage) sur un
      média audio, avec fichier produit ;
   3. les règles NÉGATIVES : format inconnu ⇒ 400 (comportement historique
@@ -235,7 +237,7 @@ def test_every_accepted_format_has_a_real_producer(env):
         | set(route.EXPORT_AUDIO_FORMATS)
     )
     assert set(route.EXPORT_FORMATS) == per_type
-    assert set(route.EXPORT_IMAGE_FORMATS) == {"png", "jpg", "tiff"}
+    assert set(route.EXPORT_IMAGE_FORMATS) == {"png", "jpg", "webp", "tiff"}
     assert set(route.EXPORT_VIDEO_FORMATS) == {"mp4", "gif"}
     assert set(route.EXPORT_AUDIO_FORMATS) == {"wav", "mp3"}
     # Les trois familles sont disjointes (un format = un seul producteur).

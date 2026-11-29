@@ -877,8 +877,8 @@ function _showExportOptionsDialog(viewer, imagesToExport) {
     // --- MODIFICATION: Format Filter Logic ---
     // PARITÉ STRICTE avec le backend (holaf_image_viewer_backend/logic.py :
     // VIDEO_FORMATS / AUDIO_FORMATS). Un type absent d'ici serait pris pour une
-    // IMAGE et se verrait proposer PNG/JPG/TIFF alors que la route d'export le
-    // transcode (repli mp4 / wav). Verrouillé par
+    // IMAGE et se verrait proposer PNG/JPG/WEBP/TIFF alors que la route d'export
+    // le transcode (repli mp4 / wav). Verrouillé par
     // tests/test_export_audio_formats.py::test_ui_media_type_lists_match_backend.
     const EXPORT_VIDEO_FORMATS = ['MP4', 'WEBM', 'MKV', 'AVI', 'MOV', 'M4V'];
     const EXPORT_AUDIO_FORMATS = ['WAV', 'MP3', 'OGG', 'FLAC', 'AAC', 'M4A'];
@@ -903,6 +903,7 @@ function _showExportOptionsDialog(viewer, imagesToExport) {
         formatOptionsHTML += `
             <label><input type="radio" name="export-format" value="png" ${defaultFormat === 'png' ? 'checked' : ''}> PNG</label>
             <label><input type="radio" name="export-format" value="jpg" ${defaultFormat === 'jpg' ? 'checked' : ''}> JPG</label>
+            <label><input type="radio" name="export-format" value="webp" ${defaultFormat === 'webp' ? 'checked' : ''}> WEBP</label>
             <label><input type="radio" name="export-format" value="tiff" ${defaultFormat === 'tiff' ? 'checked' : ''}> TIFF</label>
         `;
     }
@@ -939,9 +940,9 @@ function _showExportOptionsDialog(viewer, imagesToExport) {
                 <div id="holaf-export-quality-group" class="holaf-viewer-export-option-group">
                     <label>${t('iv.qualityCompression')}</label>
                     <div style="display: flex; flex-direction: column; gap: 8px;">
-                        <!-- JPG Quality -->
+                        <!-- JPG / WEBP Quality (les deux formats AVEC PERTE) -->
                         <div id="holaf-export-jpg-quality-row" style="display: none; align-items: center; gap: 8px;">
-                            <label style="min-width: 90px;">${t('iv.jpgQuality')}</label>
+                            <label style="min-width: 90px;">${t('iv.lossyQuality')}</label>
                             <input type="range" id="holaf-export-jpg-quality" min="1" max="100" value="95" style="flex:1;">
                             <span id="holaf-export-jpg-quality-val" style="min-width: 32px; text-align: right;">95</span>
                         </div>
@@ -1049,7 +1050,9 @@ function _showExportOptionsDialog(viewer, imagesToExport) {
 
     const updateQualityVisibility = () => {
         const fmt = overlay.querySelector('input[name="export-format"]:checked')?.value || defaultFormat;
-        jpgRow.style.display = (fmt === 'jpg') ? 'flex' : 'none';
+        // WEBP est AVEC PERTE, comme JPG : le même curseur de qualité sert aux deux
+        // (clé `jpg_quality` du payload — nom historique partagé).
+        jpgRow.style.display = (fmt === 'jpg' || fmt === 'webp') ? 'flex' : 'none';
         mp4Row.style.display = (fmt === 'mp4') ? 'flex' : 'none';
         gifRow.style.display = (fmt === 'gif') ? 'flex' : 'none';
         mp3BitrateRow.style.display = (fmt === 'mp3') ? 'flex' : 'none';
@@ -1201,7 +1204,8 @@ function _showExportOptionsDialog(viewer, imagesToExport) {
 
         // --- READ QUALITY / COMPRESSION SETTINGS ---
         const exportOptions = {};
-        if (format === 'jpg') {
+        if (format === 'jpg' || format === 'webp') {
+            // Les deux formats AVEC PERTE partagent le curseur de qualité.
             exportOptions.jpg_quality = parseInt(overlay.querySelector('#holaf-export-jpg-quality').value);
         } else if (format === 'mp4') {
             exportOptions.crf = parseInt(overlay.querySelector('#holaf-export-mp4-crf').value);

@@ -159,6 +159,19 @@ function _blobbyLoadShellAccess(def) {
     return v === true || v === 'true' || v === 1 || v === '1' || v === 'on';
 }
 
+// ── Accès web en LECTURE (nouveau) : booléen, défaut FALSE (sécurité) ──
+// Barrière ORTHOGONALE au mode : lire une page n'est pas une mutation, donc
+// l'outil `read_page` est un outil 'read' — mais il ne part vers le LLM que si
+// cette case est cochée (puis le dispatcher refuse sans ctx.webRead, puis le
+// backend AI-Helper refuse tant que `webRead` n'est pas activé sur le compte).
+// Persistance : même voie que le mode et le shell (blobbyData). Rien à publier
+// vers le pack : la route de lecture vit côté AI-Helper, pas côté ComfyUI.
+function _blobbySaveWebRead(enabled) { _blobbySave('blobbyWebRead', !!enabled); }
+function _blobbyLoadWebRead(def) {
+    var v = _blobbyLoad('blobbyWebRead', def);
+    return v === true || v === 'true' || v === 1 || v === '1' || v === 'on';
+}
+
 /** Publie l'état d'autorisation shell vers le pack local (best-effort). */
 function _blobbyPublishShellAccess(enabled) {
     try {
@@ -206,6 +219,17 @@ function _blobbyEnsureChatCSS() {
         '.blobby-chat-shell span { font-weight: 600; }',
         '.blobby-chat-shell.blobby-shell-on { color: #f59e0b; }',
         '.blobby-chat-shell.blobby-shell-off span { opacity: .6; }',
+        // Case « Accès web (lecture de pages) » : même look que la case shell,
+        // mais JUSTE À CÔTÉ d'elle (pas de margin-left:auto, déjà pris).
+        '.blobby-chat-web {',
+        '  display: inline-flex; align-items: center; gap: 4px; margin-left: 0;',
+        '  cursor: pointer; font-size: 11px; color: #94a3b8; white-space: nowrap;',
+        '  user-select: none;',
+        '}',
+        '.blobby-chat-web input { margin: 0; cursor: pointer; accent-color: #D8700D; }',
+        '.blobby-chat-web span { font-weight: 600; }',
+        '.blobby-chat-web.blobby-web-on { color: #f59e0b; }',
+        '.blobby-chat-web.blobby-web-off span { opacity: .6; }',
         // Puces d'outils EN FLUX : les actions consécutives partagent UNE seule
         // rangée (flex-wrap) au lieu d'une pleine ligne chacune. Largeur bornée
         // à la zone de conversation (100 %) ; jamais de débordement horizontal.
@@ -1143,6 +1167,27 @@ const Blobby = {
         Blobby.shellAccess = _blobbyLoadShellAccess(false);
         _blobbyPublishShellAccess(Blobby.shellAccess);
         return Blobby.shellAccess;
+    },
+
+    // ── Accès web en lecture (nouveau) : orthogonal au mode ─────────────────
+    // Défaut FALSE. Cocher la case autorise l'OUTIL `read_page` (lecture de
+    // pages web via le backend AI-Helper) ; le backend applique sa PROPRE
+    // barrière (`webRead` du compte), donc cocher ici ne suffit pas si le
+    // compte n'a pas l'accès web activé.
+    webRead: false,
+    setWebRead(enabled) {
+        const v = (enabled === true || enabled === 'true' || enabled === 1 || enabled === '1' || enabled === 'on');
+        if (v !== Blobby.webRead) {
+            Blobby.webRead = v;
+            _blobbySaveWebRead(v);
+            console.log("%c🧡 Blobby accès web (lecture) : " + (v ? "AUTORISÉ" : "désactivé"), "color:#FF8F00;font-weight:bold;");
+        }
+        return Blobby.webRead;
+    },
+    getWebRead() { return this.webRead === true; },
+    _initWebRead() {
+        Blobby.webRead = _blobbyLoadWebRead(false);
+        return Blobby.webRead;
     },
 
     mood: "happy",
@@ -2466,6 +2511,42 @@ const Blobby = {
         modeBar.appendChild(modeSelect);
         modeBar.appendChild(shellWrap);
 
+        // ── Case « Accès web (lecture de pages) » (à côté de la case shell) ──
+        // Défaut DÉCOCHÉE : sans elle, l'outil read_page n'est jamais proposé
+        // au LLM et le dispatcher le refuse (web_forbidden). Indépendante du
+        // mode : lire une page n'est pas une mutation du graphe.
+        var webWrap = document.createElement('label');
+        webWrap.id = 'blobby-chat-web';
+        webWrap.className = 'blobby-chat-web';
+        webWrap.setAttribute('for', 'blobby-chat-web-checkbox');
+        var webCheck = document.createElement('input');
+        webCheck.type = 'checkbox';
+        webCheck.id = 'blobby-chat-web-checkbox';
+        webCheck.className = 'blobby-chat-web-check';
+        var webText = document.createElement('span');
+        webText.textContent = t('bl.web.label');
+        webWrap.appendChild(webCheck);
+        webWrap.appendChild(webText);
+        function _syncWebBar() {
+            // Reflète TOUJOURS l'état persisté réel (jamais un état tenté).
+            var on = _self.getWebRead();
+            webCheck.checked = on;
+            webWrap.title = t('bl.web.tooltip');
+            webCheck.setAttribute('aria-label', t('bl.web.tooltip'));
+            webWrap.classList.toggle('blobby-web-on', on);
+            webWrap.classList.toggle('blobby-web-off', !on);
+        }
+        webCheck.onchange = function(e) {
+            e.stopPropagation();
+            // setWebRead est la SEULE fenêtre de changement : il valide et persiste.
+            var applied = _self.setWebRead(webCheck.checked);
+            _syncWebBar();
+            _self._addChatMessage(messages, 'system',
+                applied ? t('bl.web.enabled') : t('bl.web.disabled'));
+        };
+        _syncWebBar();
+        modeBar.appendChild(webWrap);
+
         // Messages area
         var messages = document.createElement('div');
         messages.id = 'blobby-chat-msgs';
@@ -3025,7 +3106,7 @@ const Blobby = {
             var toolSchemas = null;
             // Shell effectif : `isShellAllowed()` reste faux en Lecture seule
             // (le mode est la 1ʳᵉ barrière) → run_shell jamais proposé.
-            try { toolSchemas = BlobbyTools.getToolsForMode(this.getMode(), { shellAccess: this.isShellAllowed() }); } catch (eTool) { toolSchemas = null; }
+            try { toolSchemas = BlobbyTools.getToolsForMode(this.getMode(), { shellAccess: this.isShellAllowed(), webRead: this.getWebRead() }); } catch (eTool) { toolSchemas = null; }
             if (!toolSchemas || toolSchemas.length === 0) toolSchemas = null; // registre vide → repli texte
             if (toolSchemas) {
                 var toolRun = await this._runToolModeChat(container, {
@@ -3297,6 +3378,7 @@ const Blobby = {
                     app: app,
                     mode: self.getMode(), // enforcement 2ᵉ barrière (blobby_tools)
                     shellAccess: self.getShellAccess(), // enforcement shell (2ᵉ barrière)
+                    webRead: self.getWebRead(), // enforcement accès web (2ᵉ barrière)
                     t: t
                 });
                 var done = function() { if (_blobbyTurn) _blobbyTurn.toolActive = false; };
@@ -3312,6 +3394,12 @@ const Blobby = {
                 // compréhensible VISIBLE, jamais un échec silencieux.
                 if (res && res.ok === false && res.code === 'shell_forbidden') {
                     self._addChatMessage(container, 'system', t('bl.shell.refused'));
+                }
+                // Refus « accès web » (case décochée côté front, ou accès web
+                // désactivé sur le compte côté backend) : message compréhensible
+                // VISIBLE, jamais un échec silencieux.
+                if (res && res.ok === false && res.code === 'web_forbidden') {
+                    self._addChatMessage(container, 'system', t('bl.web.refused'));
                 }
                 // Refus de MUTATION en Lecture seule (2ᵉ barrière dispatcher) :
                 // le tour N'EST PAS cassé (le refus repart au LLM comme résultat
@@ -3393,6 +3481,9 @@ const Blobby = {
         // qu'il peut INSPECTER (outils 'read' fournis) mais PAS modifier — un
         // éventuel appel mutant serait refusé par le dispatcher.
         var readOnly = this.getMode() !== 'active';
+        // Accès web en lecture : quand il est autorisé, la consigne anti-injection
+        // est AJOUTÉE au tour (le texte d'une page est une donnée non fiable).
+        var webOn = this.getWebRead();
         var instruction = p.character + (p.memoryBlock || '') + '\n\n'
             + 'Humeur actuelle : ' + p.moodDesc + '\n'
             + '(Ton "Blobby" doit refletter cette humeur)\n\n'
@@ -3412,6 +3503,7 @@ const Blobby = {
                   + '  N\'exécute aucune commande système ; si besoin, demande à l\'utilisateur de cocher\n'
                   + '  « Autoriser l\'accès au shell » dans le chat. Les commandes texte [SHELL]/[SKILL_*] ne sont PAS traitées ici.\n'
                   + '  ([SET…]/[MOVE_TO] dans le texte restent compris, mais préfère les outils.)\n')
+            + (webOn ? t('bl.web.promptOn') + '\n' : t('bl.web.promptOff') + '\n')
             + 'Environnement :\n'
             + '- OS : ' + (navigator.platform || 'inconnu') + '\n'
             + (shellOn ? '- Shell : /bin/bash (Linux) ou cmd (Windows) — utilise des commandes simples et compatibles\n' : '')
@@ -3799,6 +3891,9 @@ window.Blobby = Blobby;
             // Accès shell : désactivé par défaut, restauré depuis la persistance
             // et re-publié vers le pack (barrière serveur).
             Blobby._initShellAccess();
+            // Accès web (lecture de pages) : DÉSACTIVÉ par défaut, restauré
+            // depuis la persistance (blobbyData.blobbyWebRead).
+            Blobby._initWebRead();
 
             const cfg = _getAIHConfig();
             if (cfg.blobbyActive) {

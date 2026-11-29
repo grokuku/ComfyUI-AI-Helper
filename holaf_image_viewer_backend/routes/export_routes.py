@@ -23,8 +23,8 @@ from ... import holaf_utils
 # ─────────────────────────────────────────────────────────────────────────────
 # Source de vérité UI : js/image_viewer/image_viewer_actions.js
 # (_showExportOptionsDialog) n'offre un format QUE pour les types présents dans
-# la sélection — png/jpg/tiff si une image, mp4/gif si une vidéo, wav/mp3 si un
-# audio. La whitelist ci-dessous doit donc être l'UNION EXACTE de ces trois
+# la sélection — png/jpg/webp/tiff si une image, mp4/gif si une vidéo, wav/mp3 si
+# un audio. La whitelist ci-dessous doit donc être l'UNION EXACTE de ces trois
 # familles, chacune adossée à un producteur RÉEL :
 #   * images → Pillow (éditions appliquées puis save) ;
 #   * vidéo  → logic.transcode_video_with_edits (ffmpeg) ;
@@ -37,10 +37,56 @@ from ... import holaf_utils
 # impossible depuis l'interface. Verrouillé par
 # tests/test_export_audio_formats.py (qui compare aussi cette liste aux radios
 # réelles du dialogue, dans les deux sens).
-EXPORT_IMAGE_FORMATS = ('png', 'jpg', 'tiff')
+#
+# PHASE F — ALIGNEMENT AVEC L'EXPORT DU WEB (AI-Helper) : `webp` manquait ici
+# alors que la route d'export du web le sert depuis toujours (et que Pillow sait
+# l'écrire). Les deux hôtes exposent désormais la MÊME union d'images
+# (png/jpg/webp/tiff) ; la cohérence inter-dépôts est épinglée par
+# /projects/AI-Helper/backend/tests/test_export_format_parity_cross_host.py.
+EXPORT_IMAGE_FORMATS = ('png', 'jpg', 'webp', 'tiff')
 EXPORT_VIDEO_FORMATS = ('mp4', 'gif')
 EXPORT_AUDIO_FORMATS = ('wav', 'mp3')
 EXPORT_FORMATS = EXPORT_IMAGE_FORMATS + EXPORT_VIDEO_FORMATS + EXPORT_AUDIO_FORMATS
+
+# Formats d'IMAGE qui refusent tout autre type de média au lieu de se replier.
+#
+# Règle : les formats HISTORIQUES (png/jpg/tiff) gardent leur repli documenté
+# (une vidéo exportée « en png » produit un mp4, un audio un wav) — comportement
+# verrouillé par tests/test_export_audio_formats.py. `webp`, ajouté en PHASE F,
+# n'a JAMAIS été accepté sur une vidéo/un audio : lui donner silencieusement un
+# mp4 serait un changement de contrat déguisé, donc un 400 explicite (même
+# politique que le web, qui refuse tout format image sur ces types).
+STRICT_IMAGE_FORMATS = ('webp',)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CODECS PILLOW — même philosophie que l'export du web (AI-Helper)
+# ─────────────────────────────────────────────────────────────────────────────
+# Un build de Pillow sans libwebp ne sait pas ÉCRIRE de WEBP : sans contrôle
+# préalable, `save()` lèverait PAR ITEM et l'utilisateur recevrait un export
+# « ok » avec des fichiers manquants noyés dans `errors`. On vérifie donc le
+# codec UNE fois, avant la boucle, et on refuse la requête en 503 explicite :
+# jamais de fichier tronqué, jamais de lot partiel inexpliqué.
+# PNG n'a aucun codec optionnel (zlib est interne) ; TIFF s'appuie sur 'libtiff'
+# (le nom de feature n'est PAS 'tiff' : features.check('tiff') est inconnu de
+# Pillow et lèverait un UserWarning).
+_PILLOW_CODEC_FEATURE = {'jpg': 'jpg', 'webp': 'webp', 'tiff': 'libtiff'}
+
+
+def export_codec_available(export_format):
+    """Le Pillow INSTALLÉ sait-il ÉCRIRE ``export_format`` ?
+
+    Détection DYNAMIQUE (aucun cache), comme côté web : installer un Pillow
+    compilé avec libwebp prend effet sans redémarrer ComfyUI. Un format sans
+    codec optionnel (png) est toujours disponible.
+    """
+    feature = _PILLOW_CODEC_FEATURE.get(export_format)
+    if feature is None:
+        return True
+    try:
+        from PIL import features
+        return bool(features.check(feature))
+    except Exception:
+        return False
 
 
 def effective_export_format(export_format, file_ext_lower):
@@ -50,6 +96,12 @@ def effective_export_format(export_format, file_ext_lower):
     image → le format demandé (Pillow). Les replis sont le comportement
     historique conservé tel quel : une vidéo exportée « en png » produit un mp4,
     un audio exporté « en png » produit un wav.
+
+    ``webp`` ne PARTICIPE PAS à ces replis : il ne figure ni dans
+    ``EXPORT_VIDEO_FORMATS`` ni dans ``EXPORT_AUDIO_FORMATS``, et
+    ``export_format_mismatch`` refuse la requête (400) avant d'arriver ici —
+    sans quoi une vidéo exportée « en webp » produirait un mp4 que l'utilisateur
+    n'a pas demandé. Pour une IMAGE, il est rendu tel quel (Pillow écrit WEBP).
     """
     if file_ext_lower in logic.VIDEO_FORMATS:
         return export_format if export_format in EXPORT_VIDEO_FORMATS else 'mp4'
@@ -61,20 +113,28 @@ def effective_export_format(export_format, file_ext_lower):
 def export_format_mismatch(export_format, paths_canon):
     """Premier chemin dont le TYPE ne peut pas honorer ``export_format``.
 
-    Vidéo et audio ne créent jamais de conflit (leurs replis existent, cf.
-    ``effective_export_format``). Une IMAGE n'a AUCUN repli : demander mp4/gif/
-    wav/mp3 sur une image ne produirait rien (Pillow lèverait par item) → refus
-    explicite en amont, avec le chemin fautif.
+    Retourne ``(chemin, type)`` du premier conflit — ``type`` valant 'image',
+    'video' ou 'audio' — ou ``(None, None)`` si tout est cohérent.
 
-    Retourne le chemin fautif, ou ``None`` si tout est cohérent.
+    Deux familles de refus :
+
+    * une IMAGE n'a AUCUN repli : demander mp4/gif/wav/mp3 sur une image ne
+      produirait rien (Pillow lèverait par item) → refus explicite en amont ;
+    * un format de ``STRICT_IMAGE_FORMATS`` (webp) sur une VIDÉO/un AUDIO →
+      refus explicite : ce format n'a pas de repli et n'en a jamais eu (cf. la
+      constante). Les formats historiques restent, eux, tolérants (repli
+      mp4/wav documenté).
     """
     for path_canon in paths_canon or ():
         ext = os.path.splitext(str(path_canon))[1].lower()
         if ext in logic.VIDEO_FORMATS or ext in logic.AUDIO_FORMATS:
+            if export_format in STRICT_IMAGE_FORMATS:
+                kind = 'video' if ext in logic.VIDEO_FORMATS else 'audio'
+                return str(path_canon), kind
             continue
         if export_format not in EXPORT_IMAGE_FORMATS:
-            return str(path_canon)
-    return None
+            return str(path_canon), 'image'
+    return None, None
 
 
 # --- API Route Handlers ---
@@ -96,16 +156,41 @@ async def prepare_export_route(request: web.Request):
 
         # Cohérence format ↔ TYPE de média : une IMAGE n'a aucun repli possible,
         # donc un format audio/vidéo sur une image ne produirait aucun fichier.
-        # (Vidéo/audio restent tolérants : leurs replis mp4/wav existent.)
-        mismatched_path = export_format_mismatch(export_format, paths_canon)
+        # (Vidéo/audio restent tolérants pour les formats historiques : leurs
+        # replis mp4/wav existent ; un format STRICT, lui, est refusé.)
+        mismatched_path, mismatched_kind = export_format_mismatch(export_format, paths_canon)
         if mismatched_path is not None:
+            if mismatched_kind == 'image':
+                message = (
+                    f"Export format '{export_format}' is not compatible with the image file "
+                    f"'{mismatched_path}' (image formats: {', '.join(EXPORT_IMAGE_FORMATS)})."
+                )
+            else:
+                message = (
+                    f"Export format '{export_format}' does not apply to the {mismatched_kind} file "
+                    f"'{mismatched_path}' (image formats: {', '.join(EXPORT_IMAGE_FORMATS)})."
+                )
+            return web.json_response({"status": "error", "message": message}, status=400)
+
+        # Codec réellement présent dans CE build Pillow ? (dégradation propre : un
+        # déploiement sans libwebp rend un 503 explicite, pas un lot partiel.)
+        # On ne vérifie que si la sélection contient au moins UNE image : une
+        # vidéo/un audio ne passe jamais par Pillow (repli mp4/wav).
+        has_image_path = False
+        for path_canon in paths_canon:
+            ext = os.path.splitext(str(path_canon))[1].lower()
+            if ext not in logic.VIDEO_FORMATS and ext not in logic.AUDIO_FORMATS:
+                has_image_path = True
+                break
+        if has_image_path and not export_codec_available(export_format):
             return web.json_response({
                 "status": "error",
                 "message": (
-                    f"Export format '{export_format}' is not compatible with the image file "
-                    f"'{mismatched_path}' (image formats: {', '.join(EXPORT_IMAGE_FORMATS)})."
+                    f"Export format '{export_format}' is not available on this Pillow build "
+                    f"(codec '{_PILLOW_CODEC_FEATURE.get(export_format, export_format)}' missing). "
+                    "No file was produced."
                 ),
-            }, status=400)
+            }, status=503)
 
         export_id = str(uuid.uuid4())
         export_dir = os.path.join(holaf_utils.TEMP_EXPORT_DIR, export_id)
@@ -241,6 +326,17 @@ async def prepare_export_route(request: web.Request):
                         
                         if export_format == 'jpg':
                             if img_to_save.mode in ['RGBA', 'P', 'LA']: img_to_save = img_to_save.convert('RGB')
+                            save_params['quality'] = export_options.get('jpg_quality', 95)
+                        elif export_format == 'webp':
+                            # WEBP : format AVEC PERTE, comme JPEG → même réglage
+                            # de qualité, exposé par le dialogue d'export (clé
+                            # `jpg_quality` partagée par les deux formats à
+                            # perte ; `quality` est le nom Pillow). Pillow n'écrit
+                            # du WEBP qu'en RGB/RGBA : les modes à palette ou à
+                            # alpha isolé (P, LA) sont convertis sans perte.
+                            if img_to_save.mode not in ('RGB', 'RGBA'):
+                                has_alpha = 'A' in img_to_save.getbands()
+                                img_to_save = img_to_save.convert('RGBA' if has_alpha else 'RGB')
                             save_params['quality'] = export_options.get('jpg_quality', 95)
                         elif export_format == 'tiff':
                             save_params['compression'] = 'tiff_lzw'

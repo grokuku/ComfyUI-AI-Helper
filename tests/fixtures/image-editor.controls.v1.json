@@ -1,0 +1,136 @@
+{
+  "brick": "imageeditor",
+  "version": "0.1.0",
+  "specVersion": 1,
+  "schemaVersion": 2,
+  "zoneKeys": [
+    "all",
+    "shadows",
+    "midtones",
+    "highlights"
+  ],
+  "tonalTypes": [
+    "brightness",
+    "contrast",
+    "saturation",
+    "hue"
+  ],
+  "spatialTypes": [
+    "blur",
+    "pixelate",
+    "vignette",
+    "sharpen"
+  ],
+  "maskType": "mask",
+  "neutral": {
+    "brightness": 1,
+    "contrast": 1,
+    "saturation": 1,
+    "hue": 0
+  },
+  "limits": {
+    "maxControls": 32,
+    "maxMasks": 8,
+    "maxMaskBytes": 2097152,
+    "maxMaskSide": 4096,
+    "maxEditPixels": 24000000
+  },
+  "codes": [
+    "too_many_controls",
+    "unknown_type",
+    "out_of_bounds",
+    "bad_crop",
+    "duplicate_id",
+    "mask_ref_unknown"
+  ],
+  "controls": [
+    {
+      "id": "brightness",
+      "category": "basic",
+      "model": "zones",
+      "neutral": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "displayScale": 100,
+      "unit": ""
+    },
+    {
+      "id": "contrast",
+      "category": "basic",
+      "model": "zones",
+      "neutral": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "displayScale": 100,
+      "unit": ""
+    },
+    {
+      "id": "saturation",
+      "category": "color",
+      "model": "zones",
+      "neutral": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "displayScale": 100,
+      "unit": ""
+    },
+    {
+      "id": "hue",
+      "category": "color",
+      "model": "zones",
+      "neutral": 0,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "displayScale": 1,
+      "unit": "°"
+    },
+    {
+      "id": "blur",
+      "category": "effects",
+      "model": "value",
+      "neutral": 0,
+      "min": 0,
+      "max": 50,
+      "step": 0.5,
+      "displayScale": 1,
+      "unit": "px"
+    },
+    {
+      "id": "pixelate",
+      "category": "effects",
+      "model": "value",
+      "neutral": 2,
+      "min": 2,
+      "max": 64,
+      "step": 1,
+      "displayScale": 1,
+      "unit": "px"
+    },
+    {
+      "id": "vignette",
+      "category": "effects",
+      "model": "value",
+      "neutral": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "displayScale": 100,
+      "unit": "%"
+    },
+    {
+      "id": "sharpen",
+      "category": "effects",
+      "model": "value",
+      "neutral": 0,
+      "min": 0,
+      "max": 3,
+      "step": 0.05,
+      "displayScale": 100,
+      "unit": "%"
+    }
+  ]
+}
