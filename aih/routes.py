@@ -727,6 +727,120 @@ _BLOBBY_DOWNLOAD_STATUS = {
 }
 
 
+# ── Miroir du chat Blobby dans une fenêtre du navigateur ────────────────
+# Page AUTONOME et MINIMALE (aucun asset, aucune dépendance, script en ligne)
+# ouverte par `window.open` depuis le panneau de chat : elle ne fait qu'AFFICHER
+# les messages que l'onglet ComfyUI lui pousse par `BroadcastChannel` (même
+# origine). Rien de la logique de chat n'est dupliqué ici : pas de pont réseau,
+# pas de stream, pas de tool-calling — c'est un MIROIR en LECTURE SEULE.
+#
+# Sécurité : le pack n'a AUCUNE authentification applicative (la barrière est
+# le reverse-proxy Caddy + Authentik devant ComfyUI). Cette page n'ouvre aucun
+# nouveau trou : elle ne lit aucun fichier, ne rend aucun secret et ne reçoit
+# rien du réseau (son contenu vient d'un onglet de MÊME ORIGINE, inséré via
+# `textContent` — jamais `innerHTML` : une sortie de modèle ne peut pas injecter
+# de HTML ici). Aucun message n'est archivé côté serveur.
+BLOBBY_MIRROR_HTML = """<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blobby — miroir</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #1a1a1e; color: #e2e8f0; display: flex; flex-direction: column;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 13px;
+  }
+  #bar {
+    display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+    background: #242428; border-bottom: 1px solid #333; flex-shrink: 0;
+  }
+  #bar .title { font-weight: 600; color: #94a3b8; font-size: 12px; }
+  #state { margin-left: auto; font-size: 11px; color: #f59e0b; white-space: nowrap; }
+  #msgs { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex;
+          flex-direction: column; gap: 8px; }
+  .m { padding: 6px 10px; border-radius: 8px; line-height: 1.4; max-width: 85%;
+       white-space: pre-wrap; word-break: break-word; }
+  .m.user { background: #D8700D; color: #fff; align-self: flex-end; }
+  .m.blobby { background: #2a2a2e; border: 1px solid #444; align-self: flex-start; }
+  .m.system { background: transparent; color: #888; align-self: center; font-size: 11px; }
+  .m.action { background: #1a3a1a; color: #86efac; border: 1px solid #166534;
+             align-self: center; font-size: 11px; }
+  #foot { padding: 6px 10px; border-top: 1px solid #333; color: #64748b;
+          font-size: 11px; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<div id="bar"><span class="title">Blobby</span><span id="state"></span></div>
+<div id="msgs"></div>
+<div id="foot"></div>
+<script>
+(function () {
+  "use strict";
+  // Parité FR/EN stricte, aucun emoji (la page est autonome : pas de dictionnaire
+  // partagé à charger, donc deux entrées jumelles ici).
+  var I18N = {
+    fr: {
+      waiting: "En attente du chat...",
+      connected: "Miroir connecté (lecture seule)",
+      unsupported: "Ce navigateur ne permet pas le miroir (BroadcastChannel absent).",
+      foot: "Miroir en lecture seule : les messages viennent de l'onglet ComfyUI. Fermer cette fenêtre ou l'onglet principal arrête le miroir."
+    },
+    en: {
+      waiting: "Waiting for the chat...",
+      connected: "Mirror connected (read only)",
+      unsupported: "This browser cannot mirror (no BroadcastChannel).",
+      foot: "Read-only mirror: messages come from the ComfyUI tab. Closing this window or the main tab stops the mirror."
+    }
+  };
+  var lang = (String(navigator.language || "fr").toLowerCase().indexOf("en") === 0) ? "en" : "fr";
+  var S = I18N[lang];
+  document.documentElement.lang = lang;
+  document.title = "Blobby — " + (lang === "en" ? "mirror" : "miroir");
+  var box = document.getElementById("msgs");
+  var state = document.getElementById("state");
+  document.getElementById("foot").textContent = S.foot;
+  state.textContent = S.waiting;
+
+  function add(role, text) {
+    if (!text) return;
+    var d = document.createElement("div");
+    d.className = "m " + (role === "user" || role === "system" || role === "action" ? role : "blobby");
+    d.textContent = String(text); // jamais innerHTML : donnée non fiable
+    box.appendChild(d);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  if (typeof BroadcastChannel === "undefined") {
+    state.textContent = S.unsupported;
+    return;
+  }
+  var ch = new BroadcastChannel("aih-blobby-chat-mirror");
+  ch.onmessage = function (ev) {
+    var data = ev && ev.data;
+    if (!data) return;
+    if (data.type === "snapshot") {
+      box.textContent = "";
+      var items = data.items || [];
+      for (var i = 0; i < items.length; i++) add(items[i].role, items[i].text);
+      state.textContent = S.connected;
+    } else if (data.type === "message") {
+      add(data.role, data.text);
+      state.textContent = S.connected;
+    }
+  };
+  // Handshake : signale à l'onglet principal qu'on écoute (BroadcastChannel ne
+  // rejoue rien pour un abonné tardif) pour recevoir l'historique déjà affiché.
+  try { ch.postMessage({ type: "hello" }); } catch (e) { /* ignore */ }
+  window.addEventListener("beforeunload", function () { try { ch.close(); } catch (e) {} });
+})();
+</script>
+</body>
+</html>
+"""
+
+
 def _blobby_bounded_bytes(value, default, ceiling):
     """Entier d'octets borné (réglage falsifié ⇒ défaut, jamais l'infini)."""
     try:
@@ -799,7 +913,29 @@ def _register_blobby_group(r):
       explicitement vrai. Destination = ENUM SERVEUR (`input` par défaut ou
       `downloads`) : aucun chemin fourni par le client. Politique anti-SSRF et
       plafonds dans ``aih/web_fetch.py``.
+    - GET /aih/blobby/mirror : page AUTONOME (miroir en LECTURE SEULE) ouverte
+      par ``window.open`` depuis le panneau de chat ; elle reçoit les messages
+      du panneau par ``BroadcastChannel`` (même origine). Aucune donnée
+      persistée, aucun accès fichier, aucune duplication de la logique de chat.
     """
+
+    @r.get("/aih/blobby/mirror")
+    async def aih_blobby_mirror_route(request):
+        """Miroir du chat dans une fenêtre du navigateur (lecture seule).
+
+        Contenu STATIQUE : aucune donnée utilisateur n'est servie ici (elle
+        arrive ensuite par ``BroadcastChannel``, donc uniquement depuis un
+        onglet de même origine). ``charset=utf-8`` explicite : la page est en
+        UTF-8 et sans lui un navigateur mal initialisé décoderait les accents
+        en latin-1 (même famille de bug que le flux LLM).
+        """
+        return web.Response(
+            text=BLOBBY_MIRROR_HTML,
+            content_type="text/html",
+            charset="utf-8",
+            headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
+        )
+
 
     @r.post("/aih/blobby/save")
     async def aih_blobby_save_route(request):

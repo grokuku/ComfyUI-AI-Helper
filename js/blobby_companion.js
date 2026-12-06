@@ -250,7 +250,10 @@ function _blobbyEnsureChatCSS() {
     style.id = 'blobby-chat-css';
     style.textContent = [
         '.blobby-chat-modebar {',
-        '  display: flex; align-items: center; gap: 8px;',
+        // `flex-flow: row wrap` (et non `flex-wrap: wrap`) : la barre peut passer
+        // à la ligne quand le panneau est étroit (bouton « fenêtre » en plus),
+        // sans perturber les règles de flux des pastilles d'outils.
+        '  display: flex; align-items: center; flex-flow: row wrap; row-gap: 4px;',
         '  padding: 5px 12px; font-size: 11px; color: #94a3b8;',
         '  background: #242428; flex-shrink: 0; user-select: none;',
         '  border-bottom: 2px solid #3b82f6;',
@@ -311,6 +314,58 @@ function _blobbyEnsureChatCSS() {
         '}',
         '.blobby-action-row > .blobby-msg[data-role="action"] {',
         '  align-self: auto; margin: 0; min-width: 0; max-width: 100%;',
+        '}',
+        // Bouton « fenêtre du navigateur » (miroir en LECTURE SEULE) : même
+        // famille visuelle que les cases, mais c'est un bouton (pas une case).
+        '.blobby-chat-mirror {',
+        '  display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;',
+        '  cursor: pointer; font-size: 11px; color: #94a3b8; white-space: nowrap;',
+        '  background: #1a1a1e; border: 1px solid #555; border-radius: 6px;',
+        '  padding: 2px 6px; font-family: inherit; flex-shrink: 0;',
+        '}',
+        '.blobby-chat-mirror:hover { color: #e2e8f0; border-color: var(--aih-accent, #D8700D); }',
+        '.blobby-chat-mirror:focus-visible { outline: 2px solid var(--aih-accent, #D8700D); outline-offset: 1px; }',
+        // ── PASTILLES D'OUTILS REPLIÉES PAR DÉFAUT ──────────────────────────
+        // Demande utilisateur : « que les appels d'outils en vert soient
+        // minimisés (juste les petits carrés verts) et qu'ils ne s'affichent en
+        // grand que si je double click dessus ». Replié = le SEUL carré ⚡ ;
+        // déplié = libellé + détail (arguments / résultat).
+        // Le repli est purement CSS + un attribut (`data-expanded`) : aucun
+        // nœud n'est créé/détruit par jeton, aucun message n'est reconstruit,
+        // et l'état de pliage d'une pastille ne dépend d'aucun re-render de
+        // flux (il survit à l'arrivée d'un nouvel appel d'outil).
+        '.blobby-msg[data-role="action"] {',
+        '  cursor: pointer; user-select: none;',
+        '}',
+        '.blobby-msg[data-role="action"] > .blobby-action-icon {',
+        '  display: inline-block; line-height: 1; opacity: .9;',
+        '}',
+        // Le glyphe du carré replié vient du CSS, pas du texte : le textContent de
+        // la puce reste « ⚡ libellé » dans les deux états (contrat des lots
+        // précédents), alors que replié le libellé est masqué.
+        '.blobby-msg[data-role="action"] > .blobby-action-icon::before {',
+        '  content: "⚡";',
+        '}',
+        '.blobby-msg[data-role="action"][data-expanded="1"] > .blobby-action-icon {',
+        '  display: none;',
+        '}',
+        '.blobby-msg[data-role="action"]:not([data-expanded="1"]) > .blobby-action-label,',
+        '.blobby-msg[data-role="action"]:not([data-expanded="1"]) > .blobby-action-detail,',
+        '.blobby-msg[data-role="action"]:not([data-expanded="1"]) > button[data-undo-btn] {',
+        '  display: none;',
+        '}',
+        '.blobby-msg[data-role="action"][data-expanded="1"] {',
+        '  cursor: pointer;',
+        '}',
+        '.blobby-msg[data-role="action"] > .blobby-action-detail {',
+        '  display: block; margin-top: 4px; padding: 4px 6px;',
+        '  border-radius: 6px; background: #0f2a0f; border: 1px solid #166534;',
+        '  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;',
+        '  font-size: 10.5px; line-height: 1.35; white-space: pre-wrap;',
+        '  word-break: break-word; max-width: 100%; overflow-x: auto;',
+        '}',
+        '.blobby-msg[data-role="action"]:focus-visible {',
+        '  outline: 2px solid var(--aih-accent, #D8700D); outline-offset: 1px;',
         '}',
         // Barre d'ACTIVITÉ + COMPTEUR DE TOKENS : TOUJOURS affichée, HORS de la
         // zone de défilement des messages (le texte streame PENDANT que la
@@ -576,10 +631,41 @@ async function _blobbyLlmStream(baseUrl, path, body, opts) {
     try { reader = res.body.getReader(); }
     catch (e) { disarm(); detachExt(); abortCheck(); return _blobbyParseJsonReply(res); }
 
-    var decoder = (typeof TextDecoder !== 'undefined') ? new TextDecoder() : null;
+    // Décodeur UTF-8 EXPLICITE et INCRÉMENTAL : `{ stream: true }` recolle un
+    // caractère multi-octets coupé entre deux morceaux (sans lui, « é » = 0xC3
+    // 0xA9 à cheval sur deux chunks deviendrait U+FFFD) et `decode()` sans
+    // argument vide le tampon en fin de flux (dernier caractère accentué).
+    // Le charset côté serveur est « utf-8 » (route NDJSON) : décodage aligné.
+    var decoder = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8') : null;
     var buffer = '';
     var donePayload = null;
     var serverError = null;
+
+    // Traite UNE ligne NDJSON (une par événement : start/delta/keepalive/done).
+    function handleNdjsonLine(rawLine) {
+        var line = String(rawLine == null ? '' : rawLine).trim();
+        if (!line) return;
+        var evt;
+        try { evt = JSON.parse(line); } catch (e) { return; }
+        if (!evt || typeof evt !== 'object') return;
+        if (evt.status === 'delta') {
+            if (opts.onDelta && evt.text) { try { opts.onDelta(evt.text); } catch (e) {} }
+        } else if (evt.status === 'done') {
+            donePayload = evt;
+        } else if (evt.status === 'error') {
+            serverError = _blobbyChatError(evt.code || 'llm_error', evt.error || t('bl.llmIdle', { seconds: '?' }), evt);
+        }
+        // 'start' / 'keepalive' : simple activité — le watchdog est réarmé.
+    }
+
+    // Découpe le tampon en lignes complètes ; `final` traite aussi le reliquat
+    // (dernière ligne sans '\n' finale).
+    function drainNdjsonBuffer(final) {
+        var lines = buffer.split('\n');
+        buffer = final ? '' : lines.pop();
+        for (var k = 0; k < lines.length; k++) handleNdjsonLine(lines[k]);
+    }
+
     try {
         while (true) {
             arm();
@@ -594,25 +680,15 @@ async function _blobbyLlmStream(baseUrl, path, body, opts) {
             disarm();
             if (chunk.done) break;
             buffer += decoder ? decoder.decode(chunk.value, { stream: true }) : String(chunk.value || '');
-            var lines = buffer.split('\n');
-            buffer = lines.pop();
-            for (var i = 0; i < lines.length; i++) {
-                var line = lines[i].trim();
-                if (!line) continue;
-                var evt;
-                try { evt = JSON.parse(line); } catch (e) { continue; }
-                if (!evt || typeof evt !== 'object') continue;
-                if (evt.status === 'delta') {
-                    if (opts.onDelta && evt.text) { try { opts.onDelta(evt.text); } catch (e) {} }
-                } else if (evt.status === 'done') {
-                    donePayload = evt;
-                } else if (evt.status === 'error') {
-                    serverError = _blobbyChatError(evt.code || 'llm_error', evt.error || t('bl.llmIdle', { seconds: '?' }), evt);
-                }
-                // 'start' / 'keepalive' : simple activité — le watchdog est réarmé.
-            }
+            drainNdjsonBuffer(false);
             if (serverError) break;
         }
+        // Vidage FINAL du décodeur : un caractère accentué dont les octets
+        // étaient tous arrivés mais incomplets ne doit pas être perdu.
+        if (decoder && !serverError) {
+            try { buffer += decoder.decode(); } catch (e) { /* ignore */ }
+        }
+        drainNdjsonBuffer(true);
     } finally {
         disarm();
         detachExt();
@@ -1086,17 +1162,28 @@ function _blobbyChipHasUndo(chip) {
 
 // Texte affiché d'une puce : « ⚡ libellé », plus « ×N » SEULEMENT à partir de
 // 2 appels (format i18n `bl.actionCount` ; un appel isolé reste une puce normale).
-function _blobbyActionChipText(label, count) {
-    var base = '⚡ ' + label;
+// L'icône ⚡ du carré REPLIÉ est rendue par CSS (`.blobby-action-icon::before`)
+// et le span d'icône est VIDE : le `textContent` de la puce reste donc
+// EXACTEMENT celui d'avant (« ⚡ libellé[ ×N] », contrat des lots précédents),
+// que la pastille soit repliée ou dépliée.
+function _blobbyActionLabelText(label, count) {
+    var raw = (label === undefined || label === null) ? '' : String(label);
     var n = parseInt(count, 10);
+    var base = '⚡ ' + raw;
     if (!isFinite(n) || n < 2) return base;
     return t('bl.actionCount', { label: base, count: n });
+}
+
+function _blobbyActionChipText(label, count) {
+    return _blobbyActionLabelText(label, count);
 }
 
 // Applique libellé + compteur SANS recréer de nœud DOM (mise à jour LIVE) : seul
 // le <span> de libellé est re-rendu, un éventuel bouton « Annuler » reste intact.
 // dataset.actionLabel garde le libellé BRUT (sans ⚡ ni ×N) : base de comparaison
 // du regroupement et de la persistance.
+// Structure d'une pastille : <span .blobby-action-icon> (glyphe ⚡ par CSS,
+// span VIDE) <span .blobby-action-label> libellé</span> [<div .blobby-action-detail>] [Annuler]
 function _blobbyApplyActionLabel(chip, label, count) {
     var raw = (label === undefined || label === null) ? '' : String(label);
     var n = parseInt(count, 10);
@@ -1104,13 +1191,149 @@ function _blobbyApplyActionLabel(chip, label, count) {
     chip.dataset.actionLabel = raw;
     if (n >= 2) chip.dataset.actionCount = String(n);
     else delete chip.dataset.actionCount;
+    // Icône : span VIDE, le glyphe vient du CSS (::before). Un span vide n'ajoute
+    // donc AUCUN caractère au textContent de la puce (contrat des lots
+    // précédents préservé) et le carré reste visible quand le libellé est masqué.
+    var iconEl = chip.querySelector('.blobby-action-icon');
+    if (!iconEl) {
+        iconEl = document.createElement('span');
+        iconEl.className = 'blobby-action-icon';
+        iconEl.setAttribute('aria-hidden', 'true');
+        chip.insertBefore(iconEl, chip.firstChild);
+    }
     var labelEl = chip.querySelector('.blobby-action-label');
     if (!labelEl) {
         labelEl = document.createElement('span');
         labelEl.className = 'blobby-action-label';
-        chip.insertBefore(labelEl, chip.firstChild);
+        chip.insertBefore(labelEl, iconEl.nextSibling);
     }
-    labelEl.textContent = _blobbyActionChipText(raw, n);
+    labelEl.textContent = _blobbyActionLabelText(raw, n);
+    // Nom accessible : quand la pastille est repliée, le libellé est en
+    // `display: none` (donc HORS de l'arbre d'accessibilité) — sans aria-label,
+    // un lecteur d'écran annoncerait un bouton sans nom.
+    chip.setAttribute('aria-label', _blobbyActionChipText(raw, n));
+    // Infobulle : même repliée, la pastille ANNONCE la commande exécutée et
+    // rappelle le double-clic.
+    chip.title = raw + '\n' + t('bl.toolChip.tooltip');
+}
+
+// ── Pliage/dépliage d'une pastille d'outil (double-clic ou clavier) ────────
+// État de RÉFÉRENCE : l'attribut `data-expanded` posé sur la pastille elle-même
+// (aucune structure de données externe à resynchroniser, aucun re-render : le
+// contenu rendu par renderToolContent n'est créé qu'UNE fois, au premier
+// dépliage, et jamais recalculé ensuite). Le style compact (padding/interligne)
+// est posé EN LIGNE car la puce porte déjà ses styles en ligne à la création.
+var _blobbyToolDetailStore = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+
+// Arguments d'un tool_call sous forme de TEXTE lisible (chaîne attendue ; un
+// objet déjà parsé est re-sérialisé au lieu d'afficher « [object Object] »).
+function _blobbyArgsText(tc) {
+    var raw = null;
+    try { raw = BlobbyTools.toolCallArguments(tc); } catch (e) { raw = null; }
+    if (typeof raw === 'string') {
+        var s = raw.trim();
+        if (!s) return t('bl.toolChip.noArgs');
+        try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; }
+    }
+    if (raw && typeof raw === 'object') {
+        try { return JSON.stringify(raw, null, 2); } catch (e) { return String(raw); }
+    }
+    return t('bl.toolChip.noArgs');
+}
+
+// Tronque un texte d'outil pour l'AFFICHAGE du dépliage (le contenu envoyé au
+// LLM reste celui de renderToolContent, plafonné à TOOL_CONTENT_MAX = 8000).
+function _blobbyClipToolText(value, max) {
+    var s = (value === undefined || value === null) ? '' : String(value);
+    var limit = (typeof max === 'number' && max > 0) ? max : 2000;
+    if (s.length <= limit) return s;
+    return s.slice(0, limit) + '\n' + t('bl.toolChip.truncated');
+}
+
+function _blobbyRememberToolDetail(chip, detail) {
+    if (!chip || !detail || !_blobbyToolDetailStore) return;
+    try { _blobbyToolDetailStore.set(chip, { name: detail.name || '', args: detail.args || '', result: detail.result || '' }); }
+    catch (e) { /* jamais bloquant */ }
+}
+
+function _blobbySetActionExpanded(chip, expanded) {
+    if (!chip) return;
+    var on = !!expanded;
+    if (on) chip.setAttribute('data-expanded', '1');
+    else chip.removeAttribute('data-expanded');
+    chip.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on) {
+        chip.style.padding = '6px 10px';
+        chip.style.lineHeight = '1.4';
+    } else {
+        // Replié : un carré, pas de hauteur de ligne parasite.
+        chip.style.padding = '3px 6px';
+        chip.style.lineHeight = '1';
+    }
+}
+
+function _blobbyIsActionExpanded(chip) {
+    return !!(chip && chip.getAttribute && chip.getAttribute('data-expanded') === '1');
+}
+
+// Construit le DÉTAIL au premier dépliage seulement (aucun coût pendant le
+// stream, aucune création de nœud à chaque jeton). Tout passe par textContent :
+// arguments du modèle et sortie d'outil sont des données NON FIABLES, jamais
+// du HTML (aucun innerHTML ici → aucun risque d'injection au dépliage).
+function _blobbyRenderActionDetail(chip) {
+    if (!chip) return null;
+    var detail = chip.querySelector('.blobby-action-detail');
+    if (detail) return detail;
+    detail = document.createElement('div');
+    detail.className = 'blobby-action-detail';
+    var info = null;
+    try { info = _blobbyToolDetailStore ? _blobbyToolDetailStore.get(chip) : null; } catch (e) { info = null; }
+    var parts = [];
+    if (info && (info.args || info.result)) {
+        if (info.args) parts.push(t('bl.toolChip.args') + '\n' + info.args);
+        if (info.result) parts.push(t('bl.toolChip.result') + '\n' + info.result);
+    } else {
+        // Pastille d'un historique restauré : arguments/résultat non persistés.
+        // On le DIT, plutôt que d'afficher un détail vide et trompeur.
+        parts.push(t('bl.toolChip.noDetail'));
+    }
+    detail.textContent = parts.join('\n\n');
+    chip.appendChild(detail);
+    return detail;
+}
+
+function _blobbyToggleActionChip(chip) {
+    if (!chip) return;
+    var on = _blobbyIsActionExpanded(chip);
+    if (!on) _blobbyRenderActionDetail(chip);
+    _blobbySetActionExpanded(chip, !on);
+    return !on;
+}
+
+// Câblage d'une pastille : DOUBLE-CLIC (bascule, pas un one-shot) + CLAVIER
+// (Entrée / Espace quand la pastille a le focus, role=button + aria-expanded)
+// pour ne pas exclure les utilisateurs sans souris. Le bouton « Annuler »
+// imbriqué garde son propre clavier (les événements issus d'un enfant sont
+// ignorés ici).
+function _blobbyWireActionChip(chip) {
+    if (!chip || chip.dataset.chipWired === '1') return;
+    chip.dataset.chipWired = '1';
+    chip.setAttribute('role', 'button');
+    chip.setAttribute('tabindex', '0');
+    _blobbySetActionExpanded(chip, false); // DÉFAUT : replié
+    chip.addEventListener('dblclick', function (ev) {
+        if (!ev) return;
+        if (ev.target && ev.target !== chip) return; // clic sur le bouton Annuler
+        if (ev.preventDefault) ev.preventDefault();
+        _blobbyToggleActionChip(chip);
+    });
+    chip.addEventListener('keydown', function (ev) {
+        if (!ev || (ev.target && ev.target !== chip)) return; // clavier du bouton Annuler
+        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+            if (ev.preventDefault) ev.preventDefault();
+            _blobbyToggleActionChip(chip);
+        }
+    });
 }
 
 // Normalise le texte d'action PERSISTÉ : les historiques antérieurs au regroupement
@@ -1156,6 +1379,109 @@ function _blobbyAppendChatEl(container, el) {
     } else {
         container.appendChild(el);
     }
+}
+
+// ── Miroir du chat dans une FENÊTRE du navigateur (option retenue) ─────────
+// Demande : « un bouton pour afficher le chat dans une fenêtre popup ».
+//   (a) `window.open` + `document.write` d'une copie du DOM : FENÊTRE MORTE
+//       (aucun pont réseau, aucun flux, aucun JS applicatif) → écartée.
+//   (b) page autonome chargeant TOUTE l'appli de chat : il faudrait dupliquer
+//       le pont (auth Bearer, presets, stream NDJSON) et recréer un contexte
+//       ComfyUI absent dans la popup → coût et dette pour un simple affichage.
+//   (c) RETENUE : la popup est servie par le PACK (`GET /aih/blobby/mirror`,
+//       même origine que ComfyUI) et reçoit les messages par `BroadcastChannel`.
+//       Le chat reste piloté par l'onglet ComfyUI ; la popup est un MIROIR en
+//       LECTURE SEULE : aucune logique de chat n'est dupliquée, aucun second
+//       pont n'existe, et le canal est de même origine (pas de nouvelle
+//       surface réseau ; la barrière d'accès reste Caddy + Authentik, le pack
+//       n'ayant aucune authentification applicative).
+// LIMITES HONNÊTES : pas d'ENVOI de message depuis la popup ; si l'onglet
+// ComfyUI est fermé/rechargé, la popup n'est plus alimentée (le producteur
+// disparaît) ; un rechargement de la popup lui fait redemander l'instantané
+// courant à l'onglet (échange `hello`).
+var BLOBBY_MIRROR_CHANNEL = 'aih-blobby-chat-mirror';
+var _blobbyMirror = { win: null, ch: null };
+
+function _blobbyMirrorUrl() {
+    try {
+        if (typeof window === 'undefined' || !window.location || !window.location.origin) return '';
+        return String(window.location.origin).replace(/\/+$/, '') + '/aih/blobby/mirror';
+    } catch (e) { return ''; }
+}
+
+/** Texte publié vers le miroir : la pastille garde son icône, le reste tel quel. */
+function _blobbyMirrorText(role, text) {
+    if (role === 'action') return _blobbyActionChipText(text, 1);
+    return (text === undefined || text === null) ? '' : String(text);
+}
+
+/**
+ * Publie une ligne du fil vers la popup miroir. No-op TOTAL quand aucun miroir
+ * n'a été ouvert : aucun coût pendant le stream (pas d'allocation, pas de DOM).
+ */
+function _blobbyMirrorPublish(role, text) {
+    var ch = _blobbyMirror.ch;
+    if (!ch) return false;
+    try { ch.postMessage({ type: 'message', role: role, text: _blobbyMirrorText(role, text) }); }
+    catch (e) { return false; }
+    return true;
+}
+
+/** Envoie l'historique DÉJÀ affiché (la popup vient de se connecter). */
+function _blobbyMirrorSnapshot(container) {
+    var ch = _blobbyMirror.ch;
+    if (!ch) return 0;
+    var box = container || (typeof document !== 'undefined' ? document.getElementById('blobby-chat-msgs') : null);
+    if (!box || !box.querySelectorAll) return 0;
+    var items = [];
+    var els = box.querySelectorAll('.blobby-msg');
+    for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if (el.dataset && el.dataset.streaming === '1') continue; // bulle temporaire
+        var role = (el.dataset && el.dataset.role) || 'blobby';
+        var txt = (role === 'action')
+            ? _blobbyActionChipText(el.dataset.actionLabel || '', el.dataset.actionCount)
+            : String(el.textContent || '');
+        if (!txt) continue;
+        items.push({ role: role, text: txt });
+    }
+    try { ch.postMessage({ type: 'snapshot', items: items }); }
+    catch (e) { return 0; }
+    return items.length;
+}
+
+/**
+ * Ouvre (ou ramène) la fenêtre miroir. Retourne { ok, reason } — jamais de
+ * fenêtre morte : si le navigateur bloque la popup, on le DIT à l'utilisateur.
+ */
+function _blobbyOpenMirror(container) {
+    if (typeof window === 'undefined' || typeof window.open !== 'function'
+        || typeof BroadcastChannel === 'undefined') {
+        return { ok: false, reason: 'unsupported' };
+    }
+    var url = _blobbyMirrorUrl();
+    if (!url) return { ok: false, reason: 'unsupported' };
+    var win = null;
+    try { win = window.open(url, 'aih-blobby-chat-mirror', 'width=560,height=720'); }
+    catch (e) { win = null; }
+    if (!win) return { ok: false, reason: 'blocked' }; // bloqueur de fenêtres
+    _blobbyMirror.win = win;
+    if (!_blobbyMirror.ch) {
+        try {
+            var ch = new BroadcastChannel(BLOBBY_MIRROR_CHANNEL);
+            // `hello` : la popup signale qu'elle écoute → on lui envoie
+            // l'historique (BroadcastChannel ne rejoue rien pour un abonné
+            // tardif, d'où cet échange plutôt qu'un envoi à l'aveugle).
+            ch.onmessage = function (ev) {
+                var data = ev && ev.data;
+                if (!data || data.type !== 'hello') return;
+                _blobbyMirrorSnapshot(container || document.getElementById('blobby-chat-msgs'));
+            };
+            _blobbyMirror.ch = ch;
+        } catch (e) { _blobbyMirror.ch = null; }
+    }
+    try { if (win.focus) win.focus(); } catch (e) { /* ignore */ }
+    return { ok: true, win: win };
 }
 
 const Blobby = {
@@ -2780,6 +3106,29 @@ const Blobby = {
         modeBar.appendChild(dlWrap);
         modeBar.appendChild(dlDir);
 
+        // ── Bouton « afficher le chat dans une fenêtre du navigateur » ──────
+        // Ouvre la page MIROIR du pack (même origine) et lui pousse les messages
+        // par BroadcastChannel : la popup n'embarque AUCUNE logique de chat (pas
+        // de duplication du pont ni du flux). Si le navigateur bloque la popup,
+        // on l'écrit en clair dans le fil — jamais une fenêtre morte.
+        var mirrorBtn = document.createElement('button');
+        mirrorBtn.type = 'button';
+        mirrorBtn.id = 'blobby-chat-mirror';
+        mirrorBtn.className = 'blobby-chat-mirror';
+        mirrorBtn.textContent = t('bl.mirror.open');
+        mirrorBtn.title = t('bl.mirror.tooltip');
+        mirrorBtn.setAttribute('aria-label', t('bl.mirror.tooltip'));
+        mirrorBtn.onclick = function(ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            var opened = _blobbyOpenMirror(messages);
+            if (!opened.ok) {
+                _self._addChatMessage(messages, 'system', opened.reason === 'blocked'
+                    ? t('bl.mirror.blocked')
+                    : t('bl.mirror.unsupported'));
+            }
+        };
+        modeBar.appendChild(mirrorBtn);
+
         // Messages area
         var messages = document.createElement('div');
         messages.id = 'blobby-chat-msgs';
@@ -2821,6 +3170,10 @@ const Blobby = {
                 // marqueur de non-fusion même si sa pile undo est morte.
                 _blobbyApplyActionLabel(div, _blobbyActionRawLabel(msg.text), msg.count);
                 if (msg.undo) div.dataset.undo = '1';
+                // Même état qu'au live : REPLIÉE, dépliable au double-clic / clavier
+                // (arguments et résultat n'ont pas été persistés : le dépliage
+                // l'annonce au lieu d'afficher un bloc vide).
+                _blobbyWireActionChip(div);
             }
             _blobbyAppendChatEl(messages, div);
         });
@@ -3136,6 +3489,11 @@ const Blobby = {
             // regroupement ×N ne re-rend QUE ce span — jamais la puce ni un
             // bouton « Annuler » éventuel.
             _blobbyApplyActionLabel(div, text);
+            // Pastille REPLIÉE par défaut (demande utilisateur) : seule l'icône ⚡
+            // reste visible ; double-clic / Entrée / Espace déplie (arguments +
+            // résultat) puis replie — bascule, jamais un one-shot.
+            if (opts && opts.toolDetail) _blobbyRememberToolDetail(div, opts.toolDetail);
+            _blobbyWireActionChip(div);
             if (opts && opts.undoId) {
                 // Marqueur de non-fusion : une mutation reste annulable
                 // individuellement (jamais absorbée dans un ⚡ nom ×N).
@@ -3170,6 +3528,9 @@ const Blobby = {
         // Mettre a jour la barre de contexte (valeur + source reelles, jamais inventees)
         var ctxBar = document.getElementById('blobby-chat-ctx');
         if (ctxBar) _blobbyUpdateContextBar(container, ctxBar);
+        // Miroir éventuel dans une fenêtre du navigateur (no-op si fermé).
+        _blobbyMirrorPublish(role, text);
+        return div;
     },
 
     async _undoChatAction(container, btn, undoId) {
@@ -3572,6 +3933,11 @@ const Blobby = {
         var messages = this._buildToolModeMessages(p);
         // Affichage progressif partagé par tous les tours de la boucle d'outils.
         var renderStream = _blobbyMakeStreamRenderer(container);
+        // Texte ASSISTANT émis à côté d'un tool_calls (ex. « je vais chercher X »).
+        // Retenu ici et rendu EN PERSISTANCE juste avant la pastille du tour :
+        // c'est le correctif de la disparition des messages intermédiaires (cf.
+        // commentaire détaillé dans send() et onToolCall ci-dessous).
+        var pendingAssistantText = '';
 
         var result = await BlobbyTools.runToolLoop({
             messages: messages,
@@ -3588,6 +3954,25 @@ const Blobby = {
                     tools: p.tools,
                     tool_choice: 'auto'
                 }, { onDelta: renderStream, signal: _blobbyTurnSignal() });
+                // ── CAUSE du bug « messages intermédiaires disparus » ─────────
+                // 1. la bulle de streaming est TEMPORAIRE : `onDelta(null)` la
+                //    retire en fin de flux (_blobbyMakeStreamRenderer), donc le
+                //    texte d'un tour d'outil s'effaçait à la fin du tour ;
+                // 2. ce texte n'était JAMAIS ré-ajouté en persistance :
+                //    onToolCall ne rendait que la pastille, et runToolLoop ne
+                //    renvoie que le finalReply du DERNIER tour (le texte
+                //    intermédiaire ne servait qu'à l'écho provider).
+                // Correctif à la SOURCE : on retient le texte du tour courant
+                // ici, onToolCall le rend AVANT la pastille → ordre
+                // texte → pastille → texte → pastille → texte strictement
+                // préservé, aucun contenu écrasé, aucun historique occulte.
+                pendingAssistantText = '';
+                try {
+                    var turnCalls = BlobbyTools.extractToolCalls(data);
+                    var turnText = (data && data.output !== undefined && data.output !== null)
+                        ? String(data.output).trim() : '';
+                    if (turnCalls && turnCalls.length && turnText) pendingAssistantText = turnText;
+                } catch (e) { pendingAssistantText = ''; }
                 // Fenêtre de contexte renvoyée par llm-process : max_context
                 // (int OU null) + context_source — même mise à jour honnête
                 // de la barre que le chemin texte (jamais de repli chiffré).
@@ -3622,9 +4007,26 @@ const Blobby = {
                 return dispatchP;
             },
             onToolCall: function(res, tc) {
+                // Texte assistant du tour : rendu AVANT la première pastille de ce
+                // tour (une seule fois), par la voie normale (_addChatMessage →
+                // markdown échappé, jamais d'innerHTML du texte brut).
+                if (pendingAssistantText) {
+                    var assistantText = pendingAssistantText;
+                    pendingAssistantText = '';
+                    self._addChatMessage(container, 'blobby', assistantText);
+                }
                 var labelTxt = (res && res.action) ? res.action : String(BlobbyTools.toolCallName(tc));
                 var undoId = (res && res.ok && res.snapshotId) ? res.snapshotId : null;
-                self._addChatMessage(container, 'action', labelTxt, { undoId: undoId });
+                // Détail du dépliage (double-clic) : arguments demandés par le
+                // modèle + résultat rendu par renderToolContent (plafonné à
+                // TOOL_CONTENT_MAX = 8000, INCHANGÉ). Stocké à part et rendu au
+                // PREMIER dépliage seulement : zéro coût pendant le stream.
+                var toolDetail = {
+                    name: String(BlobbyTools.toolCallName(tc) || ''),
+                    args: _blobbyClipToolText(_blobbyArgsText(tc), 2000),
+                    result: _blobbyClipToolText(BlobbyTools.renderToolContent(res), 8000),
+                };
+                self._addChatMessage(container, 'action', labelTxt, { undoId: undoId, toolDetail: toolDetail });
                 // Refus shell (désactivé côté front OU serveur) : message
                 // compréhensible VISIBLE, jamais un échec silencieux.
                 if (res && res.ok === false && res.code === 'shell_forbidden') {

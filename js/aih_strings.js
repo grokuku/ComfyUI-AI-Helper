@@ -778,6 +778,20 @@ import "./aih_i18n.js";
         // Regroupement des appels identiques et consécutifs : compteur « ×N »
         // affiché SEULEMENT à partir de 2 appels (sinon puce normale sans compteur).
         "bl.actionCount": "{label} ×{count}",
+        // Pastilles d'outils REPLIÉES par défaut (demande utilisateur) : le
+        // carré ⚡ reste seul visible, le double-clic (ou Entrée / Espace)
+        // déplie puis replie. Aucun emoji dans ces libellés.
+        "bl.toolChip.tooltip": "Double-clic (ou Entrée quand la pastille a le focus) pour afficher la commande, ses arguments et son résultat ; re-double-clic pour replier.",
+        "bl.toolChip.args": "Arguments",
+        "bl.toolChip.noArgs": "aucun argument",
+        "bl.toolChip.result": "Résultat",
+        "bl.toolChip.noDetail": "Arguments et résultat non conservés pour cet appel (historique restauré). Double-clic pour replier.",
+        "bl.toolChip.truncated": "… (tronqué pour l'affichage)",
+        // Fenêtre miroir du chat (page du pack /aih/blobby/mirror, lecture seule).
+        "bl.mirror.open": "Fenêtre",
+        "bl.mirror.tooltip": "Afficher le chat dans une fenêtre séparée du navigateur (miroir en lecture seule : le chat reste piloté par cet onglet ComfyUI ; on ne peut pas y envoyer de message).",
+        "bl.mirror.blocked": "Fenêtre non ouverte : le navigateur a bloqué la popup. Autorise les popups pour ce site, puis réessaie.",
+        "bl.mirror.unsupported": "Fenêtre séparée indisponible : ce navigateur n'expose pas BroadcastChannel (miroir impossible).",
         "bl.undoAction": "↩ Annuler",
         "bl.undoTooltip": "Restaurer le workflow tel qu'il était avant cette action",
         "bl.undoDone": "✅ Workflow restauré (état avant : {action})",
@@ -2339,6 +2353,20 @@ import "./aih_i18n.js";
         "bl.interruptedNote": "⚠️ A tool already launched on the server may finish on its own (shell command capped at 15 s, ComfyUI execution).",
         // Identical consecutive calls grouping: "×N" counter shown only from 2 calls.
         "bl.actionCount": "{label} ×{count}",
+        // Tool chips COLLAPSED by default (user request): only the ⚡ square is
+        // visible; double-click (or Enter / Space) expands then collapses.
+        // No emoji in these labels.
+        "bl.toolChip.tooltip": "Double-click (or press Enter while the chip has focus) to show the command, its arguments and its result; double-click again to collapse.",
+        "bl.toolChip.args": "Arguments",
+        "bl.toolChip.noArgs": "no arguments",
+        "bl.toolChip.result": "Result",
+        "bl.toolChip.noDetail": "Arguments and result were not kept for this call (restored history). Double-click to collapse.",
+        "bl.toolChip.truncated": "… (truncated for display)",
+        // Chat mirror window (pack page /aih/blobby/mirror, read-only).
+        "bl.mirror.open": "Window",
+        "bl.mirror.tooltip": "Show the chat in a separate browser window (read-only mirror: the chat is still driven by this ComfyUI tab; no message can be sent from there).",
+        "bl.mirror.blocked": "Window not opened: the browser blocked the popup. Allow popups for this site, then try again.",
+        "bl.mirror.unsupported": "Separate window unavailable: this browser does not expose BroadcastChannel (mirroring impossible).",
         "bl.undoAction": "↩ Undo",
         "bl.undoTooltip": "Restore the workflow as it was before this action",
         "bl.undoDone": "✅ Workflow restored (state before: {action})",
