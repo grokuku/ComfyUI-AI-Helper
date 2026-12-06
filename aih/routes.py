@@ -761,12 +761,22 @@ BLOBBY_MIRROR_HTML = """<!doctype html>
   #msgs { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex;
           flex-direction: column; gap: 8px; }
   .m { padding: 6px 10px; border-radius: 8px; line-height: 1.4; max-width: 85%;
-       white-space: pre-wrap; word-break: break-word; }
+       white-space: pre-wrap; word-break: break-word; min-width: 0; }
   .m.user { background: #D8700D; color: #fff; align-self: flex-end; }
   .m.blobby { background: #2a2a2e; border: 1px solid #444; align-self: flex-start; }
   .m.system { background: transparent; color: #888; align-self: center; font-size: 11px; }
   .m.action { background: #1a3a1a; color: #86efac; border: 1px solid #166534;
              align-self: center; font-size: 11px; }
+  /* Conteneur d'un message DÉJÀ rendu (markdown ou pastille) : il ne porte
+     AUCUN style de bulle (le HTML reçu porte les siens en ligne), seulement
+     l'alignement et la largeur. */
+  .mw { display: flex; flex-direction: column; max-width: 85%; min-width: 0; }
+  .mw.blobby { align-self: flex-start; }
+  .mw.action { align-self: center; }
+  /* Le HTML des messages est rendu par le PANNEAU (styles en ligne) : la popup
+     n'ajoute que le nécessaire pour que cela tienne dans la fenêtre. */
+  .m pre, .m table { max-width: 100%; box-sizing: border-box; }
+  .m a { word-break: break-all; }
   #foot { padding: 6px 10px; border-top: 1px solid #333; color: #64748b;
           font-size: 11px; flex-shrink: 0; }
 </style>
@@ -803,13 +813,70 @@ BLOBBY_MIRROR_HTML = """<!doctype html>
   document.getElementById("foot").textContent = S.foot;
   state.textContent = S.waiting;
 
-  function add(role, text) {
-    if (!text) return;
+  // ── Rendu : le HTML arrive DÉJÀ rendu par le panneau ────────────────────
+  // Une seule implémentation du markdown existe (celle du panneau) : cette page
+  // ne contient AUCUN parseur, donc les deux modes d'affichage ne peuvent pas
+  // diverger. Le HTML reçu vient du rendu du panneau, qui échappe tout le
+  // texte (aucune balise du modèle ne survit) et ne génère que ses propres
+  // balises : l'insérer ici est sûr, et on ne le re-nettoie pas (le re-nettoyer
+  // serait un second rendu, donc une source de divergence).
+  // Le repli `textContent` reste utilisé pour tout le reste (rôles user/system,
+  // message sans HTML, message d'erreur local).
+  function add(role, text, html) {
+    var htmlStr = (typeof html === "string") ? html : "";
+    var raw = (text === undefined || text === null) ? "" : String(text);
+    if (!htmlStr && !raw) return;
+    var isBlobby = role !== "user" && role !== "system" && role !== "action";
     var d = document.createElement("div");
-    d.className = "m " + (role === "user" || role === "system" || role === "action" ? role : "blobby");
-    d.textContent = String(text); // jamais innerHTML : donnée non fiable
+    if (htmlStr && (role === "blobby" || role === "action")) {
+      // Bulle (blobby) : le conteneur porte le fond/le cadre, le markdown non.
+      // Pastille (action) : le HTML reçu EST la pastille (styles en ligne), le
+      // conteneur ne doit donc rien ajouter (aucun double cadre).
+      d.className = (role === "action") ? ("mw " + role) : ("m " + role);
+      d.innerHTML = htmlStr;
+      foldChips(d);
+    } else {
+      d.className = "m " + (isBlobby ? "blobby" : role);
+      d.textContent = raw; // texte brut : jamais interprété
+    }
     box.appendChild(d);
     box.scrollTop = box.scrollHeight;
+  }
+
+  // Pastilles d'outils : REPLIÉES par défaut (même état que le panneau) et
+  // dépliables d'un simple clic. On ne fait que basculer l'affichage de nœuds
+  // déjà rendus : aucun re-rendu, aucun accès à la logique de chat.
+  function chipParts(chip) {
+    return chip.querySelectorAll(".blobby-action-label, .blobby-action-detail, .blobby-action-icon");
+  }
+  function setChipExpanded(chip, on) {
+    var parts = chipParts(chip);
+    for (var i = 0; i < parts.length; i++) {
+      var isIcon = parts[i].className.indexOf("blobby-action-icon") >= 0;
+      // Déplié : libellé + détail visibles, glyphe masqué (comme dans le panneau).
+      parts[i].style.display = (on === isIcon) ? "none" : "";
+    }
+    if (on) chip.setAttribute("data-expanded", "1");
+    else chip.removeAttribute("data-expanded");
+    chip.setAttribute("aria-expanded", on ? "true" : "false");
+  }
+  function foldChips(root) {
+    var sel = '[role="button"][data-chip-wired="1"]';
+    var chips = [];
+    if (root.matches && root.matches(sel)) chips.push(root);
+    var found = root.querySelectorAll(sel);
+    for (var k = 0; k < found.length; k++) chips.push(found[k]);
+    for (var i = 0; i < chips.length; i++) {
+      var chip = chips[i];
+      setChipExpanded(chip, false); // replié par défaut, dans les DEUX modes
+      if (chip.dataset.chipFolded === "1") continue;
+      chip.dataset.chipFolded = "1";
+      chip.addEventListener("click", function (ev) {
+        var self = ev.currentTarget;
+        if (ev.target && ev.target.closest && ev.target.closest("button")) return;
+        setChipExpanded(self, self.getAttribute("data-expanded") !== "1");
+      });
+    }
   }
 
   if (typeof BroadcastChannel === "undefined") {
@@ -823,10 +890,10 @@ BLOBBY_MIRROR_HTML = """<!doctype html>
     if (data.type === "snapshot") {
       box.textContent = "";
       var items = data.items || [];
-      for (var i = 0; i < items.length; i++) add(items[i].role, items[i].text);
+      for (var i = 0; i < items.length; i++) add(items[i].role, items[i].text, items[i].html);
       state.textContent = S.connected;
     } else if (data.type === "message") {
-      add(data.role, data.text);
+      add(data.role, data.text, data.html);
       state.textContent = S.connected;
     }
   };

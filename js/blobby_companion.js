@@ -315,16 +315,13 @@ function _blobbyEnsureChatCSS() {
         '.blobby-action-row > .blobby-msg[data-role="action"] {',
         '  align-self: auto; margin: 0; min-width: 0; max-width: 100%;',
         '}',
-        // Bouton « fenêtre du navigateur » (miroir en LECTURE SEULE) : même
-        // famille visuelle que les cases, mais c'est un bouton (pas une case).
-        '.blobby-chat-mirror {',
-        '  display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;',
-        '  cursor: pointer; font-size: 11px; color: #94a3b8; white-space: nowrap;',
-        '  background: #1a1a1e; border: 1px solid #555; border-radius: 6px;',
-        '  padding: 2px 6px; font-family: inherit; flex-shrink: 0;',
-        '}',
-        '.blobby-chat-mirror:hover { color: #e2e8f0; border-color: var(--aih-accent, #D8700D); }',
-        '.blobby-chat-mirror:focus-visible { outline: 2px solid var(--aih-accent, #D8700D); outline-offset: 1px; }',
+        // Bouton « fenêtre du navigateur » (miroir en LECTURE SEULE) : il vit
+        // dans la BARRE DE TITRE, à côté des autres boutons du header (même
+        // motif que le Remote Comparer) — plus dans la barre de mode. Le style
+        // est donc celui d'un bouton d'icône : aucun cadre, seul le focus est
+        // visible (accessibilité clavier).
+        '.blobby-chat-mirror { flex-shrink: 0; line-height: 1; }',
+        '.blobby-chat-mirror:focus-visible { outline: 2px solid var(--aih-accent, #D8700D); outline-offset: 1px; border-radius: 4px; }',
         // ── PASTILLES D'OUTILS REPLIÉES PAR DÉFAUT ──────────────────────────
         // Demande utilisateur : « que les appels d'outils en vert soient
         // minimisés (juste les petits carrés verts) et qu'ils ne s'affichent en
@@ -712,13 +709,30 @@ async function _blobbyLlmStream(baseUrl, path, body, opts) {
 // Affichage progressif : bulle temporaire remplie au fil des deltas, retirée
 // en fin de tour (la réponse finale est rendue par _addChatMessage). Aucune
 // entrée d'historique n'est écrite pour cette bulle (pas de pollution).
+// Intervalle MINIMAL entre deux rendus markdown de la bulle de flux.
+// Sans cette borne, chaque jeton re-parsait tout le markdown accumulé : coût
+// quadratique et chat inutilisable sur une longue réponse. 120 ms = ~8 rendus/s,
+// largement au-dessus de la perception, et le rendu FINAL (message définitif,
+// hors bulle) reste fait une seule fois, complet.
+var BL_STREAM_RENDER_MIN_MS = 120;
+
 function _blobbyMakeStreamRenderer(container) {
     var el = null;
     var buf = '';
+    var lastPaint = 0;
+    var pending = null;
+    function paint() {
+        if (!el) return;
+        pending = null;
+        lastPaint = (typeof Date !== 'undefined' && Date.now) ? Date.now() : 0;
+        el.innerHTML = _blobbyMarkdownToHtml(buf);
+        container.scrollTop = container.scrollHeight;
+    }
     return function (piece) {
         if (piece === null) {
+            if (pending) { clearTimeout(pending); pending = null; }
             if (el && el.parentNode) el.parentNode.removeChild(el);
-            el = null; buf = '';
+            el = null; buf = ''; lastPaint = 0;
             return;
         }
         if (!el) {
@@ -734,9 +748,17 @@ function _blobbyMakeStreamRenderer(container) {
             });
             container.appendChild(el);
         }
-        buf += piece;
-        el.innerHTML = _blobbyMarkdownToHtml(buf);
-        container.scrollTop = container.scrollHeight;
+        buf += (piece === undefined || piece === null) ? '' : String(piece);
+        var now = (typeof Date !== 'undefined' && Date.now) ? Date.now() : 0;
+        var wait = BL_STREAM_RENDER_MIN_MS - (now - lastPaint);
+        if (wait <= 0) {
+            paint();          // premier jeton (lastPaint = 0) et cadence normale
+            return;
+        }
+        // Jetons trop rapprochés : UN SEUL rendu différé, coalescé (jamais une
+        // file de timers) — le dernier état du tampon est toujours rendu.
+        if (pending) return;
+        pending = setTimeout(function () { pending = null; paint(); }, wait);
     };
 }
 
@@ -1020,72 +1042,289 @@ try { _blobbyLocalMemories = JSON.parse(localStorage.getItem('blobbyLocalMemorie
 
 
 
-// ── Minimal Markdown parser for Blobby chat ─────────────────────
+// ── RENDU MARKDOWN du chat — UNE seule implémentation, panneau ET popup ──
+// Le panneau rend ici ; la popup miroir reçoit le HTML DÉJÀ rendu par
+// BroadcastChannel et ne re-rend RIEN (aucun second parseur, donc aucune
+// divergence possible entre les deux modes d'affichage).
+//
+// COUVERT : titres #→######, gras (**/__), italique (*/_), barré (~~),
+// `code inline`, blocs de code ```langage (classe language-*), listes à puces
+// (- * +) et numérotées (1. / 1)), liens [texte](url "titre"), citations (>),
+// tableaux (avec alignement :---/---:/:---:), séparateurs (--- / *** / ___),
+// sauts de ligne et paragraphes.
+// NON COUVERT (assumé, pas de dépendance ajoutée) : images (aucun <img> : pas
+// de requête tierce pilotée par un message), listes IMBRIQUÉES, liens de
+// référence [x][1], notes de bas de page, HTML brut (il est ÉCHAPPÉ, jamais
+// interprété), blocs de code indentés (4 espaces).
+//
+// SÉCURITÉ (non négociable — le texte vient d'un LLM, donc potentiellement
+// d'une page web hostile via read_page) :
+//   * TOUT le texte est échappé (& < > " ') AVANT la génération : aucune
+//     balise fournie par le modèle n'est conservée, `<script>` reste du texte ;
+//   * l'HTML produit ne contient que des balises écrites ICI ;
+//   * seuls les schémas http(s), mailto et tel (ou une ancre #) sont acceptés
+//     pour un lien — `javascript:`, `data:`, `vbscript:`, `file:` et les URL
+//     relatives sont rendues en TEXTE (pas d'ancre du tout) ;
+//   * tout lien porte target="_blank" rel="noopener noreferrer" ;
+//   * aucun attribut d'événement (on*) n'est jamais généré.
+// Les styles sont INLINE (aucune feuille de style à dupliquer dans la popup) :
+// les deux modes rendent donc identiquement par construction.
+var _BL_MD = {
+    p: 'margin:0 0 6px;',
+    quote: 'margin:6px 0;padding:2px 8px;border-left:3px solid #555;color:#cbd5e1;',
+    pre: 'margin:6px 0;padding:8px;background:#111;border:1px solid #333;border-radius:6px;overflow-x:auto;font-size:11px;',
+    code: 'background:#111;padding:1px 4px;border-radius:3px;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;',
+    preCode: 'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;',
+    a: 'color:var(--aih-accent, #D8700D);text-decoration:underline;',
+    ul: 'margin:4px 0 6px;padding-left:20px;',
+    ol: 'margin:4px 0 6px;padding-left:22px;',
+    li: 'margin:1px 0;',
+    table: 'border-collapse:collapse;width:100%;font-size:11px;margin:6px 0;',
+    th: 'border:1px solid #444;padding:4px 8px;background:#2a2a2e;color:#FF8F00;',
+    td: 'border:1px solid #444;padding:4px 8px;',
+    hr: 'border:0;border-top:1px solid #444;margin:8px 0;'
+};
+
+/** Échappement HTML de toute donnée non fiable (source unique du rendu). */
+function _blobbyEscapeHtml(value) {
+    return String(value === undefined || value === null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+// Schémas autorisés d'un lien. Tout le reste (javascript:, data:, vbscript:,
+// file:, URL relative, //hôte) est refusé → le libellé reste du TEXTE.
+function _blobbySafeUrl(url) {
+    var s = String(url === undefined || url === null ? '' : url).trim();
+    // Caractères de contrôle : `java\tscript:` ne doit pas passer.
+    s = s.replace(/[\u0000-\u001f\u007f]/g, '');
+    if (!s) return '';
+    if (/^(https?:\/\/|mailto:|tel:)/i.test(s)) return s;
+    if (s.charAt(0) === '#' && s.length > 1) return s;
+    return '';
+}
+
+// Styles de titre (taille décroissante) — calculés ici, pas de CSS externe.
+function _blobbyHeadingStyle(level) {
+    var sizes = [15, 14, 13, 12, 12, 12];
+    return 'margin:8px 0 4px;font-weight:700;color:#FF8F00;font-size:' + sizes[Math.min(level, 6) - 1] + 'px;';
+}
+
+/**
+ * Rend une ligne/segment en INLINE (gras, italique, code, liens, barré).
+ * Les constructions protégées (code, lien) sont remplacées par des jetons
+ * \u0000N\u0000 AVANT l'échappement, qui ne contient ni `*` ni `_` : les
+ * expressions d'emphase ne peuvent donc pas entrer dans une balise générée.
+ */
+function _blobbyMdInline(raw, depth) {
+    var level = depth || 0;
+    if (level > 3) return _blobbyEscapeHtml(raw); // borne anti-récursion
+    var slots = [];
+    function slot(html) {
+        slots.push(html);
+        return '\u0000' + (slots.length - 1) + '\u0000';
+    }
+    var text = String(raw === undefined || raw === null ? '' : raw);
+
+    // 1. `code inline` (jamais interprété à l'intérieur)
+    text = text.replace(/`([^`\n]+)`/g, function (m, code) {
+        return slot('<code style="' + _BL_MD.code + '">' + _blobbyEscapeHtml(code) + '</code>');
+    });
+
+    // 2. [texte](url "titre") — URL validée, libellé re-rendu (borné)
+    //    L'URL accepte UN niveau de parenthèses imbriquées (`javascript:alert(1)`,
+    //    URL Wikipédia « …_(homonymie) ») pour ne pas laisser de « ) » orphelin.
+    text = text.replace(/\[([^\]\n]*)\]\(\s*([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\s*(?:"([^"]*)")?\s*\)/g,
+        function (m, label, url, title) {
+        var safe = _blobbySafeUrl(url);
+        if (!safe) return slot(_blobbyMdInline(label, level + 1)); // URL refusée
+        var attrs = ' href="' + _blobbyEscapeHtml(safe) + '" target="_blank" rel="noopener noreferrer"';
+        if (title) attrs += ' title="' + _blobbyEscapeHtml(title) + '"';
+        return slot('<a' + attrs + ' style="' + _BL_MD.a + '">' + _blobbyMdInline(label, level + 1) + '</a>');
+    });
+
+    // 3. Échappement du texte restant (aucune balise du modèle ne survit)
+    var out = _blobbyEscapeHtml(text);
+
+    // 4. Emphase (sur du texte déjà échappé : `&lt;` ne gêne aucune règle)
+    out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+    out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    out = out.replace(/(^|[^\w_])_([^_\n]+)_(?![\w_])/g, '$1<em>$2</em>');
+    out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+
+    // 5. Restauration des jetons protégés
+    return out.replace(/\u0000(\d+)\u0000/g, function (m, idx) {
+        var html = slots[parseInt(idx, 10)];
+        return html === undefined ? '' : html;
+    });
+}
+
+// Une ligne commence-t-elle un BLOC (donc termine le paragraphe en cours) ?
+function _blobbyMdStartsBlock(line) {
+    if (!line || !line.trim()) return true;
+    if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) return true;
+    if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
+    if (/^\s{0,3}>/.test(line)) return true;
+    if (/^\s{0,3}([-*+]|\d+[.)])\s+/.test(line)) return true;
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) return true;
+    if (_blobbyMdIsTableSeparator(line)) return true;
+    return false;
+}
+
+// Ligne de séparation de tableau : | --- | :---: | … (au moins une barre)
+function _blobbyMdIsTableSeparator(line) {
+    var s = String(line || '').trim();
+    if (s.indexOf('-') < 0) return false;
+    return /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(s);
+}
+
+// Cellules d'une ligne de tableau (barres de tête/queue tolérées).
+function _blobbyMdSplitRow(line) {
+    var s = String(line || '').trim();
+    if (s.charAt(0) === '|') s = s.slice(1);
+    if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
+    var cells = s.split('|');
+    for (var i = 0; i < cells.length; i++) cells[i] = cells[i].trim();
+    return cells;
+}
+
+// Alignement d'une colonne d'après la ligne de séparation (-, :---, ---:, :---:).
+function _blobbyMdAlign(sepCell) {
+    var c = String(sepCell || '').trim();
+    var left = c.charAt(0) === ':';
+    var right = c.charAt(c.length - 1) === ':';
+    if (left && right) return 'center';
+    if (right) return 'right';
+    if (left) return 'left';
+    return '';
+}
+
+/**
+ * Markdown borné → HTML SÛR (balises générées ici uniquement).
+ * @param {string} md texte source (LLM ou page web : NON fiable)
+ * @returns {string} HTML échappé, prêt pour innerHTML en toute sécurité.
+ */
 function _blobbyMarkdownToHtml(md) {
-    if (!md) return '';
-    // Escape HTML first to prevent injection
-    var s = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    // Code blocks (```...```)
-    s = s.replace(/```[\w]*\n([\s\S]*?)```/g, function(m, code) {
-        return '<pre style="background:#111;padding:8px;border-radius:6px;overflow-x:auto;font-size:11px;border:1px solid #333;margin:4px 0;"><code>' + code.replace(/\n$/, '') + '</code></pre>';
-    });
-    // Inline code (`code`)
-    s = s.replace(/`([^`\n]+)`/g, '<code style="background:#111;padding:1px 4px;border-radius:3px;font-size:11px;">$1</code>');
-    // Bold (**text**)
-    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    // Italic (*text* — but not ** ** which are already processed)
-    // Avoid lookbehind (not supported in all browsers)
-    s = s.replace(/(^|[^*])\*([^*\n]+?)\*(?![*])/g, '$1<em>$2</em>');
-    // Headings (### text, ## text, # text)
-    s = s.replace(/^###\s+(.+)$/gm, '<h4 style="margin:6px 0 2px;font-size:13px;color:#FF8F00;">$1</h4>');
-    s = s.replace(/^##\s+(.+)$/gm, '<h3 style="margin:8px 0 3px;font-size:14px;color:#FF8F00;">$1</h3>');
-    s = s.replace(/^#\s+(.+)$/gm, '<h3 style="margin:8px 0 3px;font-size:15px;color:#FF8F00;">$1</h3>');
-    // Links [text](url)
-    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" style="color:var(--aih-accent, #D8700D);text-decoration:underline;">$1</a>');
-    // Unordered lists (- text or * text)
-    s = s.replace(/(?:^|\n)[-\*]\s+(.+)/g, function(m, line) {
-        return '\n<li style="margin-left:16px;list-style:disc;">' + line + '</li>';
-    });
-    // Ordered lists (1. text)
-    s = s.replace(/(?:^|\n)\d+\.\s+(.+)/g, function(m, line) {
-        return '\n<li style="margin-left:16px;list-style:decimal;">' + line + '</li>';
-    });
-    // Wrap consecutive <li> in <ul>
-    s = s.replace(/(<li[^>]*>.*?<\/li>(?:\n<li[^>]*>.*?<\/li>)*)/gs, function(m) {
-        return '<ul style="margin:4px 0;padding:0;">' + m.replace(/\n/g, '') + '</ul>';
-    });
-    // Tables (| col | col |\n| --- | --- |\n| cell | cell |)
-    s = s.replace(/((?:^|\n)\|[^\n]+\|(?:\n\|[^\n]+\|)+)/g, function(m, tableText) {
-        var rows = tableText.trim().split('\n');
-        if (rows.length < 2) return m;
-        // Check if row 1 is the separator (| --- | --- |)
-        var isSep = /^\|\s*[-:]+\s*(\|\s*[-:]+\s*)+\|?$/.test(rows[1].trim());
-        if (!isSep) return m;  // Not a table, leave as-is
-        var html = '<table style="border-collapse:collapse;width:100%;font-size:11px;margin:6px 0;">';
-        // Header row
-        var headers = rows[0].split('|').map(function(c){return c.trim();}).filter(function(c){return c!=='';});
-        html += '<thead><tr>';
-        headers.forEach(function(h) {
-            html += '<th style="border:1px solid #444;padding:4px 8px;background:#2a2a2e;color:#FF8F00;text-align:left;">' + h + '</th>';
-        });
-        html += '</tr></thead><tbody>';
-        // Data rows (skip header and separator)
-        for (var i = 2; i < rows.length; i++) {
-            var cells = rows[i].split('|').map(function(c){return c.trim();}).filter(function(c){return c!=='';});
-            html += '<tr>';
-            cells.forEach(function(c) {
-                html += '<td style="border:1px solid #444;padding:4px 8px;">' + c + '</td>';
-            });
-            html += '</tr>';
+    if (md === undefined || md === null) return '';
+    var src = String(md).replace(/\r\n?/g, '\n');
+    if (!src.trim()) return '';
+    var lines = src.split('\n');
+    var out = [];
+    var i = 0;
+
+    while (i < lines.length) {
+        var line = lines[i];
+
+        // ── Bloc de code (``` ou ~~~) : contenu littéral, jamais interprété ──
+        var fence = /^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+#.-]*)\s*$/.exec(line);
+        if (fence) {
+            var marker = fence[1].charAt(0);
+            var lang = String(fence[2] || '').replace(/[^A-Za-z0-9_+#.-]/g, '');
+            var code = [];
+            i++;
+            while (i < lines.length && !(new RegExp('^\\s{0,3}' + marker + '{3,}\\s*$')).test(lines[i])) {
+                code.push(lines[i]);
+                i++;
+            }
+            if (i < lines.length) i++; // ligne de fermeture consommée
+            out.push('<pre style="' + _BL_MD.pre + '"><code'
+                + (lang ? ' class="language-' + lang + '"' : '')
+                + ' style="' + _BL_MD.preCode + '">'
+                + _blobbyEscapeHtml(code.join('\n')) + '</code></pre>');
+            continue;
         }
-        html += '</tbody></table>';
-        return html;
-    });
-    // Line breaks (preserve newlines as br outside of pre blocks)
-    s = s.replace(/(<pre[\s\S]*?<\/pre>)|\n/g, function(m, pre) {
-        return pre || '<br>';
-    });
-    return s;
+
+        // ── Ligne vide ──
+        if (!line.trim()) { i++; continue; }
+
+        // ── Séparateur ──
+        if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+            out.push('<hr style="' + _BL_MD.hr + '">');
+            i++;
+            continue;
+        }
+
+        // ── Titre #…###### ──
+        var heading = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+        if (heading) {
+            var lvl = heading[1].length;
+            out.push('<h' + lvl + ' style="' + _blobbyHeadingStyle(lvl) + '">'
+                + _blobbyMdInline(heading[2]) + '</h' + lvl + '>');
+            i++;
+            continue;
+        }
+
+        // ── Citation > ──
+        if (/^\s{0,3}>/.test(line)) {
+            var quoted = [];
+            while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
+                quoted.push(_blobbyMdInline(lines[i].replace(/^\s{0,3}>\s?/, '')));
+                i++;
+            }
+            out.push('<blockquote style="' + _BL_MD.quote + '">' + quoted.join('<br>') + '</blockquote>');
+            continue;
+        }
+
+        // ── Tableau : en-tête + ligne de séparation + corps ──
+        if (line.indexOf('|') >= 0 && i + 1 < lines.length && _blobbyMdIsTableSeparator(lines[i + 1])) {
+            var headCells = _blobbyMdSplitRow(line);
+            var seps = _blobbyMdSplitRow(lines[i + 1]);
+            var aligns = [];
+            for (var c = 0; c < headCells.length; c++) aligns.push(_blobbyMdAlign(seps[c]));
+            var html = '<table style="' + _BL_MD.table + '"><thead><tr>';
+            for (var hc = 0; hc < headCells.length; hc++) {
+                html += '<th style="' + _BL_MD.th + 'text-align:' + (aligns[hc] || 'left')
+                    + ';">' + _blobbyMdInline(headCells[hc]) + '</th>';
+            }
+            html += '</tr></thead><tbody>';
+            i += 2;
+            while (i < lines.length && lines[i].indexOf('|') >= 0 && lines[i].trim()) {
+                var rowCells = _blobbyMdSplitRow(lines[i]);
+                html += '<tr>';
+                for (var rc = 0; rc < headCells.length; rc++) {
+                    html += '<td style="' + _BL_MD.td + (aligns[rc] ? 'text-align:' + aligns[rc] + ';' : '')
+                        + '">' + _blobbyMdInline(rowCells[rc] === undefined ? '' : rowCells[rc]) + '</td>';
+                }
+                html += '</tr>';
+                i++;
+            }
+            out.push(html + '</tbody></table>');
+            continue;
+        }
+
+        // ── Liste à puces / numérotée (un seul niveau : voir limite assumée) ──
+        var listItem = /^\s{0,3}([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+        if (listItem) {
+            var ordered = /\d/.test(listItem[1].charAt(0));
+            var tag = ordered ? 'ol' : 'ul';
+            var items = [];
+            while (i < lines.length) {
+                var it = /^\s{0,3}([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+                if (!it) break;
+                if (/\d/.test(it[1].charAt(0)) !== ordered) break;
+                items.push('<li style="' + _BL_MD.li + '">' + _blobbyMdInline(it[2]) + '</li>');
+                i++;
+            }
+            out.push('<' + tag + ' style="' + (ordered ? _BL_MD.ol : _BL_MD.ul) + '">'
+                + items.join('') + '</' + tag + '>');
+            continue;
+        }
+
+        // ── Paragraphe (les sauts de ligne internes deviennent <br>) ──
+        var para = [];
+        while (i < lines.length && !_blobbyMdStartsBlock(lines[i])) {
+            para.push(_blobbyMdInline(lines[i]));
+            i++;
+        }
+        if (!para.length) { i++; continue; } // ligne non reconnue : jamais perdue en boucle
+        out.push('<p style="' + _BL_MD.p + '">' + para.join('<br>') + '</p>');
+    }
+
+    return out.join('');
 }
 
 // ── Populate Blobby tab in AIH settings modal ──
@@ -1217,7 +1456,7 @@ function _blobbyApplyActionLabel(chip, label, count) {
     chip.title = raw + '\n' + t('bl.toolChip.tooltip');
 }
 
-// ── Pliage/dépliage d'une pastille d'outil (double-clic ou clavier) ────────
+// ── Pliage/dépliage d'une pastille d'outil (SIMPLE CLIC ou clavier) ────
 // État de RÉFÉRENCE : l'attribut `data-expanded` posé sur la pastille elle-même
 // (aucune structure de données externe à resynchroniser, aucun re-render : le
 // contenu rendu par renderToolContent n'est créé qu'UNE fois, au premier
@@ -1310,21 +1549,55 @@ function _blobbyToggleActionChip(chip) {
     return !on;
 }
 
-// Câblage d'une pastille : DOUBLE-CLIC (bascule, pas un one-shot) + CLAVIER
+// Câblage d'une pastille : SIMPLE CLIC (bascule, pas un one-shot) + CLAVIER
 // (Entrée / Espace quand la pastille a le focus, role=button + aria-expanded)
-// pour ne pas exclure les utilisateurs sans souris. Le bouton « Annuler »
-// imbriqué garde son propre clavier (les événements issus d'un enfant sont
-// ignorés ici).
+// pour ne pas exclure les utilisateurs sans souris.
+//
+// ⚠ CAUSE du « le dépliage/repliage ne marche pas » (bug réel, pas une
+// régression de test) : la garde d'origine était `if (ev.target !== chip)
+// return;`. Or repliée, la pastille n'expose QUE son span d'icône (le libellé
+// est en `display: none` par CSS) et le glyphe ⚡ est son `::before`. En usage
+// réel, `ev.target` est donc TOUJOURS le span descendant — jamais la puce — et
+// le gestionnaire sortait avant toute bascule. Le bug était invisible en test
+// parce que les événements y étaient envoyés sur la PUCE elle-même.
+// Correctif : on n'exclut plus que les contrôles INTERACTIFS imbriqués (le
+// bouton « Annuler »), pas les spans décoratifs.
+
+// Vrai si l'événement vient d'un contrôle imbriqué qui garde SON propre clic
+// (bouton « Annuler ») : la pastille ne doit alors PAS se plier/déplier.
+function _blobbyChipIgnoresEvent(chip, ev) {
+    if (!ev || !ev.target || ev.target === chip) return false;
+    var t = ev.target;
+    if (t.closest) {
+        var btn = t.closest('button');
+        if (btn && btn !== chip) return true;
+    }
+    return false;
+}
+
 function _blobbyWireActionChip(chip) {
     if (!chip || chip.dataset.chipWired === '1') return;
     chip.dataset.chipWired = '1';
     chip.setAttribute('role', 'button');
     chip.setAttribute('tabindex', '0');
     _blobbySetActionExpanded(chip, false); // DÉFAUT : replié
+    // Nombre de clics déjà traités : sert à distinguer un VRAI double-clic
+    // (toujours précédé de deux `click`) d'un `dblclick` synthétique (banc de
+    // test, dispatch programmatique), qui doit encore basculer.
+    chip.__blobbyClicks = 0;
+    chip.addEventListener('click', function (ev) {
+        if (_blobbyChipIgnoresEvent(chip, ev)) return;
+        chip.__blobbyClicks = (chip.__blobbyClicks || 0) + 1;
+        _blobbyToggleActionChip(chip);
+    });
+    // Double-clic : les DEUX clics ont déjà fait bascule sur bascule (retour à
+    // l'état initial). L'événement `dblclick` ne doit pas re-basculer une 3ᵉ
+    // fois — mais il reste traité s'il arrive SEUL (compatibilité du contrat
+    // de test précédent et dispatch programmatique).
     chip.addEventListener('dblclick', function (ev) {
-        if (!ev) return;
-        if (ev.target && ev.target !== chip) return; // clic sur le bouton Annuler
+        if (_blobbyChipIgnoresEvent(chip, ev)) return;
         if (ev.preventDefault) ev.preventDefault();
+        if ((chip.__blobbyClicks || 0) > 0) { chip.__blobbyClicks = 0; return; }
         _blobbyToggleActionChip(chip);
     });
     chip.addEventListener('keydown', function (ev) {
@@ -1409,21 +1682,63 @@ function _blobbyMirrorUrl() {
     } catch (e) { return ''; }
 }
 
-/** Texte publié vers le miroir : la pastille garde son icône, le reste tel quel. */
+/** Texte BRUT (accessibilité / secours) publié vers le miroir. */
 function _blobbyMirrorText(role, text) {
     if (role === 'action') return _blobbyActionChipText(text, 1);
     return (text === undefined || text === null) ? '' : String(text);
 }
 
+// ── HTML publié vers le miroir : le rendu est fait ICI, une seule fois ──
+// DÉCISION (justifiée) : on transmet le HTML DÉJÀ RENDU plutôt que le markdown
+// source. C'est le seul moyen d'avoir UNE implémentation pour les deux modes
+// d'affichage : la popup ne contient aucun parseur, donc rien ne peut
+// diverger. C'est sûr parce que l'HTML vient de `_blobbyMarkdownToHtml`, qui
+// échappe TOUT le texte avant de générer ses propres balises (aucune balise du
+// modèle ne survit) : la popup l'insère sans le re-parser ni le re-nettoyer.
+// Rôles user/system : texte seul (aucun HTML n'est produit).
+function _blobbyMirrorHtml(role, el) {
+    if (!el || (role !== 'blobby' && role !== 'action')) return '';
+    if (role === 'blobby') {
+        // innerHTML = sortie du renderer (déjà échappée à la source).
+        return String(el.innerHTML || '');
+    }
+    // Pastille d'outil : copie du nœud, forcée REPLIÉE (même état par défaut
+    // que le panneau) et avec le glyphe ⚡ en TEXTE (la popup n'a pas la
+    // feuille de style du chat, donc pas de `::before`). Aucune duplication de
+    // balisage : la copie vient du DOM réel.
+    var clone = null;
+    try { clone = el.cloneNode(true); } catch (e) { return ''; }
+    if (!clone || !clone.querySelector) return '';
+    clone.removeAttribute('data-expanded');
+    clone.setAttribute('aria-expanded', 'false');
+    var icon = clone.querySelector('.blobby-action-icon');
+    if (icon) icon.textContent = '\u26a1';
+    var folded = clone.querySelectorAll('.blobby-action-label, .blobby-action-detail, button[data-undo-btn]');
+    for (var i = 0; i < folded.length; i++) folded[i].style.display = 'none';
+    var undo = clone.querySelectorAll('button[data-undo-btn]');
+    for (var j = 0; j < undo.length; j++) clone.removeChild(undo[j]);
+    return String(clone.outerHTML || '');
+}
+
 /**
  * Publie une ligne du fil vers la popup miroir. No-op TOTAL quand aucun miroir
- * n'a été ouvert : aucun coût pendant le stream (pas d'allocation, pas de DOM).
+ * n'a été ouvert : aucun coût pendant le stream (pas de DOM, pas de rendu).
+ * @param {string} role rôle du message.
+ * @param {*} text texte source (pour le repli texte et l'accessibilité).
+ * @param {Element} [el] nœud réel du message (source du HTML déjà rendu).
  */
-function _blobbyMirrorPublish(role, text) {
+function _blobbyMirrorPublish(role, text, el) {
     var ch = _blobbyMirror.ch;
     if (!ch) return false;
-    try { ch.postMessage({ type: 'message', role: role, text: _blobbyMirrorText(role, text) }); }
-    catch (e) { return false; }
+    try {
+        // `html` = rendu DÉJÀ échappé ('' pour les rôles texte : la popup
+        // retombe alors sur `textContent`).
+        ch.postMessage({
+            type: 'message', role: role,
+            text: _blobbyMirrorText(role, text),
+            html: _blobbyMirrorHtml(role, el || null)
+        });
+    } catch (e) { return false; }
     return true;
 }
 
@@ -1443,9 +1758,12 @@ function _blobbyMirrorSnapshot(container) {
             ? _blobbyActionChipText(el.dataset.actionLabel || '', el.dataset.actionCount)
             : String(el.textContent || '');
         if (!txt) continue;
-        items.push({ role: role, text: txt });
+        var item = { role: role, text: txt };
+        var html = _blobbyMirrorHtml(role, el);
+        if (html) item.html = html;
+        items.push(item);
     }
-    try { ch.postMessage({ type: 'snapshot', items: items }); }
+try { ch.postMessage({ type: 'snapshot', items: items }); }
     catch (e) { return 0; }
     return items.length;
 }
@@ -3106,29 +3424,6 @@ const Blobby = {
         modeBar.appendChild(dlWrap);
         modeBar.appendChild(dlDir);
 
-        // ── Bouton « afficher le chat dans une fenêtre du navigateur » ──────
-        // Ouvre la page MIROIR du pack (même origine) et lui pousse les messages
-        // par BroadcastChannel : la popup n'embarque AUCUNE logique de chat (pas
-        // de duplication du pont ni du flux). Si le navigateur bloque la popup,
-        // on l'écrit en clair dans le fil — jamais une fenêtre morte.
-        var mirrorBtn = document.createElement('button');
-        mirrorBtn.type = 'button';
-        mirrorBtn.id = 'blobby-chat-mirror';
-        mirrorBtn.className = 'blobby-chat-mirror';
-        mirrorBtn.textContent = t('bl.mirror.open');
-        mirrorBtn.title = t('bl.mirror.tooltip');
-        mirrorBtn.setAttribute('aria-label', t('bl.mirror.tooltip'));
-        mirrorBtn.onclick = function(ev) {
-            if (ev && ev.stopPropagation) ev.stopPropagation();
-            var opened = _blobbyOpenMirror(messages);
-            if (!opened.ok) {
-                _self._addChatMessage(messages, 'system', opened.reason === 'blocked'
-                    ? t('bl.mirror.blocked')
-                    : t('bl.mirror.unsupported'));
-            }
-        };
-        modeBar.appendChild(mirrorBtn);
-
         // Messages area
         var messages = document.createElement('div');
         messages.id = 'blobby-chat-msgs';
@@ -3374,6 +3669,53 @@ const Blobby = {
             headerRight.insertBefore(btn, headerRight.firstChild);
         }
 
+        // ── Bouton « Fenêtre » : dans la BARRE DE TITRE (demande utilisateur) ──
+        // Motif copié du Remote Comparer (js/holaf_remote_comparer.js : un
+        // <button> dans le groupe de boutons de la barre de titre, icône SVG
+        // décorative, `title` porteur du nom accessible ET des limites,
+        // mousedown neutralisé pour ne pas démarrer un drag de fenêtre).
+        // Le SVG est écrit ICI (même choix que les boutons flottants du
+        // comparateur) et NON via la façade d'icônes : ce fichier figure dans la
+        // liste FORBIDDEN_CONSUMERS de js/test_helpers/icon_perimeter.mjs
+        // (emoji de protocole assertés par d'autres tests), et cette garde doit
+        // rester verte.
+        // Ouvre la page MIROIR du pack (même origine) et lui pousse les messages
+        // par BroadcastChannel : la popup n'embarque AUCUNE logique de chat (pas
+        // de duplication du pont ni du flux). Si le navigateur bloque la popup,
+        // on l'écrit en clair dans le fil — jamais une fenêtre morte.
+        var mirrorBtn = document.createElement('button');
+        mirrorBtn.type = 'button';
+        mirrorBtn.id = 'blobby-chat-mirror';
+        mirrorBtn.className = 'blobby-chat-mirror';
+        // Icône « ouvrir dans une fenêtre » (flèche sortante), décorative :
+        // le nom accessible est porté par `title`/`aria-label`.
+        mirrorBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none"'
+            + ' stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+            + ' aria-hidden="true" focusable="false"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
+            + '<polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+        // L'infobulle porte TOUJOURS les limites du miroir (aucun envoi depuis
+        // la popup, dépendance à l'onglet principal) : c'est le nom accessible.
+        mirrorBtn.title = t('bl.mirror.tooltip');
+        mirrorBtn.setAttribute('aria-label', t('bl.mirror.tooltip'));
+        Object.assign(mirrorBtn.style, {
+            background: 'none', border: 'none', color: '#888', cursor: 'pointer',
+            padding: '0 4px', display: 'inline-flex', alignItems: 'center',
+        });
+        mirrorBtn.onmouseenter = () => { mirrorBtn.style.color = '#fff'; };
+        mirrorBtn.onmouseleave = () => { mirrorBtn.style.color = '#888'; };
+        // Comme les boutons de la barre de titre : aucun début de drag.
+        mirrorBtn.onmousedown = (e) => e.stopPropagation();
+        mirrorBtn.onclick = function(ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            var opened = _blobbyOpenMirror(messages);
+            if (!opened.ok) {
+                _self._addChatMessage(messages, 'system', opened.reason === 'blocked'
+                    ? t('bl.mirror.blocked')
+                    : t('bl.mirror.unsupported'));
+            }
+        };
+        _appendHeaderBtn(mirrorBtn);
+
         // ── Barre de mode (étape 3) : le <select> vit dans le CORPS, en 1er
         // enfant sous le header (design validé) — aucun badge ni contrôle de
         // mode dans le header. Voir la construction de bodyWrapper ci-dessus.
@@ -3529,7 +3871,8 @@ const Blobby = {
         var ctxBar = document.getElementById('blobby-chat-ctx');
         if (ctxBar) _blobbyUpdateContextBar(container, ctxBar);
         // Miroir éventuel dans une fenêtre du navigateur (no-op si fermé).
-        _blobbyMirrorPublish(role, text);
+        // Le nœud est transmis pour que la popup reçoive le HTML DÉJÀ rendu.
+        _blobbyMirrorPublish(role, text, div);
         return div;
     },
 
@@ -4517,6 +4860,11 @@ window.BlobbyCompanion = {
 // retombait toujours sur le module). Sert aux tests, à l'étape 3 (dropdown de
 // mode) et au diagnostic console ; la façade ci-dessus reste l'API officielle.
 window.Blobby = Blobby;
+
+// Accès de TEST au rendu de flux (fonction privée du module) : il permet de
+// vérifier qu'une RAFALE de jetons ne déclenche pas une rafale de rendus
+// markdown (le chat deviendrait inutilisable). Aucune API produit ici.
+Blobby._makeStreamRendererForTest = _blobbyMakeStreamRenderer;
 
 // ─── Auto-init ───
 (function waitForApp() {

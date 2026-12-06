@@ -12,7 +12,11 @@
 // de chat = duplication du pont + de l'état.
 //
 // Contrat verrouillé ici :
-//   (a) le bouton EXISTE dans l'en-tête du panneau (barre de mode), cliquable ;
+//   (a) le bouton vit dans la BARRE DE TITRE (groupe `.aih-dialog-header-right`,
+//       le même conteneur de boutons que celui utilisé par le Remote Comparer
+//       dans sa propre fenêtre), et NON dans le corps / la barre de mode —
+//       demande utilisateur : « j'aurais préféré que ce soit dans la barre de
+//       titre (comme le remote comparer) » ;
 //   (b) un clic ouvre une fenêtre (stub `window.open`) sur la page du pack ;
 //   (c) la popup REÇOIT au moins un message : handshake `hello` → instantané
 //       (`snapshot`) puis chaque nouveau message (`message`) ;
@@ -110,19 +114,38 @@ Blobby._openChatModal();
 const chat = document.getElementById("blobby-chat-msgs");
 assert.ok(chat, "#blobby-chat-msgs présent");
 
-/* ══════════════ (a) Le bouton existe dans l'en-tête (barre de mode) ═════ */
-console.log("(a) Le bouton existe dans l'en-tête du panneau");
-const btn = document.getElementById("blobby-chat-mirror");
+/* ═════════ (a) Le bouton est dans la BARRE DE TITRE (position vérifiée) ══ */
+console.log("(a) Le bouton vit dans la barre de titre (groupe de boutons du header)");
+const btn = document.getElementById('blobby-chat-mirror');
 {
     assert.ok(btn, "bouton #blobby-chat-mirror présent");
-    const modeBar = document.querySelector(".blobby-chat-modebar");
-    assert.ok(modeBar && modeBar.contains(btn), "le bouton vit dans la barre d'en-tête du chat");
-    assert.ok(btn.textContent.trim().length > 0, "libellé présent (aucun emoji)");
-    assert.strictEqual(btn.getAttribute("type"), "button", "type=button (pas de soumission)");
-    assert.ok(btn.getAttribute("title"), "infobulle explicative (limites du miroir)");
-    assert.ok(btn.getAttribute("aria-label"), "nom accessible");
+    // POSITION, pas seulement existence : le bouton doit être un descendant du
+    // header de la fenêtre et de son groupe de boutons droit — le conteneur où
+    // le Remote Comparer pose SES boutons de barre de titre (même motif).
+    const modal = document.querySelector('.blobby-chat-modal');
+    assert.ok(modal, "fenêtre du chat présente");
+    const header = modal.querySelector('.aih-dialog-header');
+    const headerRight = modal.querySelector('.aih-dialog-header-right');
+    assert.ok(header, "barre de titre présente");
+    assert.ok(headerRight, "groupe de boutons de la barre de titre présent");
+    assert.ok(header.contains(btn), "le bouton est DANS la barre de titre");
+    assert.ok(headerRight.contains(btn), "il est dans le groupe de boutons du header (même conteneur que les autres)");
+    // ... et il n'est PLUS dans le corps (barre de mode) : c'est le déplacement demandé.
+    assert.strictEqual(modal.querySelector('.aih-dialog-body').contains(btn), false,
+        "le bouton n'est plus dans le corps de la fenêtre");
+    const modeBar = document.querySelector('.blobby-chat-modebar');
+    assert.ok(modeBar && !modeBar.contains(btn), "le bouton a QUITTÉ la barre de mode");
+    // Style du motif Remote Comparer : bouton d'ICÔNE (SVG décoratif) + infobulle.
+    assert.ok(btn.querySelector('svg'), "icône SVG dans le bouton (motif de la barre de titre)");
+    assert.strictEqual(btn.getAttribute('type'), 'button', "type=button (pas de soumission)");
+    const tip = btn.getAttribute('title') || '';
+    assert.ok(tip, "infobulle explicative");
+    // L'infobulle DIT LES LIMITES (pas d'envoi depuis la popup, dépend de l'onglet).
+    assert.ok(/lecture seule/i.test(tip), `limite « lecture seule » annoncée : ${tip}`);
+    assert.ok(/ComfyUI/.test(tip), 'limite « dépend de cet onglet » annoncée');
+    assert.strictEqual(btn.getAttribute('aria-label'), tip, "nom accessible = infobulle");
 }
-ok("(a) bouton « Fenêtre » dans l'en-tête, avec infobulle et nom accessible");
+ok("(a) bouton « Fenêtre » dans la barre de titre (position + icône + limites)");
 
 /* ══════════════ (b) Le clic ouvre une fenêtre vers la page du pack ═════ */
 console.log("(b) Un clic ouvre une fenêtre vers /aih/blobby/mirror");

@@ -13,7 +13,13 @@
 //       replie : c'est une BASCULE, pas un one-shot ;
 //   (c) `aria-expanded` suit l'état, `role="button"`, `tabindex="0"` ;
 //   (d) CLAVIER : Entrée et Espace basculent (accessibilité sans souris) ;
-//   (e) le SIMPLE clic ne déplie PAS (M3) ;
+//   (c bis) SIMPLE CLIC = bascule (demande utilisateur : « fais-le avec un
+//       simple clic, ça sera plus simple ») — y compris quand le clic tombe sur
+//       un ENFANT de la pastille, ce qui est TOUJOURS le cas en usage réel
+//       (replié, seul le span d'icône est visible : la garde `ev.target !==
+//       chip` de la version précédente sortait donc sans rien basculer — c'était
+//       la cause du « le dépliage ne marche pas »). Le clic sur le bouton
+//       « Annuler » imbriqué, lui, ne bascule PAS ;
 //   (f) l'état de pliage SURVIT à l'arrivée d'un nouvel appel d'outil (pas de
 //       re-render global, pas de perte d'état) ;
 //   (g) le contenu déplié reste `renderToolContent` (plafonné à 8000) et passe
@@ -180,16 +186,69 @@ let chip;
 }
 ok("(b) double-clic = bascule déplier/replier, détail construit une seule fois");
 
-/* ══════════════ (c) Simple clic : NE déplie pas (M3) ════════════════════ */
-console.log("(c) Simple clic : aucune bascule (seul le double-clic déplie)");
+/* ══════════════ (c) SIMPLE CLIC : bascule déplier / replier ═════════════ */
+console.log("(c) Simple clic : déplie puis replie (bascule)");
 chat.innerHTML = "";
 {
     const c = addToolChip();
-    c.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true }));
-    assert.ok(!c.hasAttribute("data-expanded"), "un simple clic ne déplie PAS");
-    assert.strictEqual(c.getAttribute("aria-expanded"), "false", "état inchangé");
+    const click = () => c.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true, cancelable: true }));
+    click();
+    assert.strictEqual(c.getAttribute("data-expanded"), "1", "un simple clic DÉPLIE");
+    assert.strictEqual(c.getAttribute("aria-expanded"), "true", "aria-expanded=true");
+    assert.ok(c.querySelector(".blobby-action-detail"), "le détail est construit au premier dépliage");
+    click();
+    assert.ok(!c.hasAttribute("data-expanded"), "un second simple clic REPLIE (bascule)");
+    assert.strictEqual(c.getAttribute("aria-expanded"), "false", "aria-expanded=false");
+    click();
+    assert.strictEqual(c.getAttribute("data-expanded"), "1", "3ᵉ clic : déplié de nouveau");
+    assert.strictEqual(c.querySelectorAll(".blobby-action-detail").length, 1,
+        "le détail n'est construit qu'une fois (aucun re-rendu)");
 }
-ok("(c) simple clic inerte : aucune ouverture accidentelle");
+ok("(c) simple clic = bascule déplier/replier, détail construit une seule fois");
+
+/* ══════════ (c bis) Cible RÉELLE du clic : un ENFANT de la pastille ═════ */
+console.log("(c bis) Clic sur un enfant (icône / libellé / détail) et sur Annuler");
+chat.innerHTML = "";
+{
+    // Replié, la pastille n'affiche QUE le span d'icône : c'est lui que la
+    // souris touche. La bascule doit fonctionner depuis cet enfant.
+    const c = addToolChip();
+    const icon = c.querySelector(".blobby-action-icon");
+    assert.ok(icon, "le span d'icône existe");
+    icon.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true, cancelable: true }));
+    assert.strictEqual(c.getAttribute("data-expanded"), "1",
+        "clic sur le carré (cible RÉELLE en usage) → déplié");
+    const label = c.querySelector(".blobby-action-label");
+    label.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true, cancelable: true }));
+    assert.ok(!c.hasAttribute("data-expanded"), "clic sur le libellé → replié");
+    const detail = c.querySelector(".blobby-action-detail");
+    detail.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true, cancelable: true }));
+    assert.strictEqual(c.getAttribute("data-expanded"), "1", "clic sur le détail → déplié");
+
+    // Bouton « Annuler » imbriqué : son clic ne doit PAS basculer la pastille.
+    const undo = document.createElement("button");
+    undo.setAttribute("data-undo-btn", "1");
+    c.appendChild(undo);
+    const before = c.getAttribute("data-expanded");
+    undo.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true, cancelable: true }));
+    assert.strictEqual(c.getAttribute("data-expanded"), before,
+        "le clic sur le bouton Annuler ne plie/déplie PAS la pastille");
+
+    // Un VRAI double-clic = deux `click` puis un `dblclick` : la pastille doit
+    // revenir à son état initial (le dblclick ne re-bascule pas une 3ᵉ fois).
+    chat.innerHTML = "";
+    const d = addToolChip();
+    d.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true }));
+    d.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true }));
+    d.dispatchEvent(new domWindow.MouseEvent("dblclick", { bubbles: true }));
+    assert.ok(!d.hasAttribute("data-expanded"),
+        "double-clic réel (2 clics + dblclick) → état initial conservé");
+
+    // L'infobulle annonce le SIMPLE clic (plus le double-clic).
+    assert.ok(/Clic/.test(d.title), `infobulle à jour : ${d.title}`);
+    assert.ok(!/Double-clic/i.test(d.title), "plus de mention de double-clic");
+}
+ok("(c bis) cible réelle du clic gérée, Annuler isolé, double-clic neutre, infobulle à jour");
 
 /* ══════════════ (d) CLAVIER : Entrée et Espace ══════════════════════════ */
 console.log("(d) Clavier : Entrée puis Espace basculent (accessibilité sans souris)");

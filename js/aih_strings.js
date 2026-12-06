@@ -781,11 +781,11 @@ import "./aih_i18n.js";
         // Pastilles d'outils REPLIÉES par défaut (demande utilisateur) : le
         // carré ⚡ reste seul visible, le double-clic (ou Entrée / Espace)
         // déplie puis replie. Aucun emoji dans ces libellés.
-        "bl.toolChip.tooltip": "Double-clic (ou Entrée quand la pastille a le focus) pour afficher la commande, ses arguments et son résultat ; re-double-clic pour replier.",
+        "bl.toolChip.tooltip": "Clic (ou Entrée / Espace quand la pastille a le focus) pour afficher la commande, ses arguments et son résultat ; un nouveau clic replie.",
         "bl.toolChip.args": "Arguments",
         "bl.toolChip.noArgs": "aucun argument",
         "bl.toolChip.result": "Résultat",
-        "bl.toolChip.noDetail": "Arguments et résultat non conservés pour cet appel (historique restauré). Double-clic pour replier.",
+        "bl.toolChip.noDetail": "Arguments et résultat non conservés pour cet appel (historique restauré). Un clic replie.",
         "bl.toolChip.truncated": "… (tronqué pour l'affichage)",
         // Fenêtre miroir du chat (page du pack /aih/blobby/mirror, lecture seule).
         "bl.mirror.open": "Fenêtre",
@@ -2356,11 +2356,11 @@ import "./aih_i18n.js";
         // Tool chips COLLAPSED by default (user request): only the ⚡ square is
         // visible; double-click (or Enter / Space) expands then collapses.
         // No emoji in these labels.
-        "bl.toolChip.tooltip": "Double-click (or press Enter while the chip has focus) to show the command, its arguments and its result; double-click again to collapse.",
+        "bl.toolChip.tooltip": "Click (or press Enter / Space while the chip has focus) to show the command, its arguments and its result; click again to collapse.",
         "bl.toolChip.args": "Arguments",
         "bl.toolChip.noArgs": "no arguments",
         "bl.toolChip.result": "Result",
-        "bl.toolChip.noDetail": "Arguments and result were not kept for this call (restored history). Double-click to collapse.",
+        "bl.toolChip.noDetail": "Arguments and result were not kept for this call (restored history). Click again to collapse.",
         "bl.toolChip.truncated": "… (truncated for display)",
         // Chat mirror window (pack page /aih/blobby/mirror, read-only).
         "bl.mirror.open": "Window",

@@ -27,8 +27,10 @@ Ce fichier verrouille :
   3. le canal est celui du panneau (``aih-blobby-chat-mirror``) et le handshake
      ``hello`` / ``snapshot`` / ``message`` est présent des deux côtés (testé
      aussi côté JS : js/test_blobby_chat_mirror.mjs) ;
-  4. tous les textes passent par ``textContent`` (aucun ``innerHTML``) : une
-     sortie de modèle ne peut pas injecter de HTML dans la popup ;
+  4. la popup n'a AUCUN parseur : le HTML des messages lui arrive DÉJÀ rendu
+     (et DÉJÀ échappé) par le panneau, via le canal ; tout le reste passe par
+     ``textContent``. L'insertion est donc confinée à un unique point, alimenté
+     exclusivement par un onglet de même origine, jamais par le réseau ;
   5. parité FR/EN stricte et AUCUN emoji dans les libellés ;
   6. aucun secret / aucune donnée utilisateur n'est servie par la page.
 """
@@ -128,16 +130,39 @@ def test_mirror_page_speaks_the_panel_protocol(aih_app):
     assert "type: 'message'" in src
 
 
-# ── 4. Aucun innerHTML : la sortie du modèle reste du TEXTE ──────────────
+# ── 4. Rendu : HTML déjà rendu par le panneau, aucun parseur dans la popup ──
 
 
-def test_mirror_page_never_uses_innerHTML(aih_app):
+def test_mirror_page_renders_shared_html_without_parsing(aih_app):
+    """Décision (justifiée) : le HTML DÉJÀ RENDU transite par le canal.
+
+    C'est la seule façon d'avoir UNE implémentation du markdown pour les deux
+    modes d'affichage (sinon panneau et popup divergent dès demain). C'est sûr
+    parce que le HTML vient du renderer du panneau, qui échappe TOUT le texte
+    (aucune balise du modèle ne survit) et ne génère que ses propres balises ;
+    la popup ne le re-parse pas et ne le re-nettoie pas (re-nettoyer = second
+    rendu = divergence). L'assertion porte donc sur les GARANTIES réelles :
+      * un seul point d'insertion HTML, alimenté par le canal (pas le réseau) ;
+      * insertion UNIQUEMENT du champ `html` d'un message, pour les rôles
+        blobby/action, et `textContent` pour tout le reste ;
+      * aucun parseur markdown, aucun `document.write`, aucune requête.
+    """
     _, _, body = _get(aih_app)
-    assert not re.search(r"innerHTML\s*=", body), (
-        "une sortie de modèle ne doit jamais être injectée en HTML (aucune affectation innerHTML)"
-    )
-    assert "textContent" in body
+    assert "textContent" in body, "le repli texte reste utilisé"
     assert "document.write" not in body, "option (a) écartée : jamais une copie de DOM"
+    # Aucun parseur markdown embarqué (une seule implémentation : le panneau).
+    for forbidden in ("marked", "markdownIt", "markdown-it", "DOMPurify"):
+        assert forbidden not in body, f"la popup ne doit pas embarquer de parseur : {forbidden}"
+    # Un SEUL point d'insertion HTML, et il consomme le champ `html` du message.
+    assert len(re.findall(r"innerHTML\s*=", body)) == 1, (
+        "une seule affectation HTML dans toute la page (insertion du rendu partagé)"
+    )
+    assert "htmlStr" in body and 'typeof html === "string"' in body, (
+        "l'insertion est gardée par un contrôle de type sur le champ reçu"
+    )
+    # Le canal est la SEULE source : aucun fetch/XHR, aucun script externe.
+    assert "fetch(" not in body and "XMLHttpRequest" not in body
+    assert "<script src=" not in body
 
 
 # ── 5. Parité FR/EN stricte, aucun emoji dans les libellés ────────────────
