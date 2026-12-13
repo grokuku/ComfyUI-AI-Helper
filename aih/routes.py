@@ -2990,6 +2990,20 @@ def start_sync_engine_if_available():
 # POINT D'ENTRÉE — appelé une fois par le __init__.py racine
 # ══════════════════════════════════════════════════════════════════════
 
+def _register_mcp_group(r):
+    """Passerelle MCP (transport + authentification + protocole JSON-RPC).
+
+    Toute la logique vit dans ``aih/mcp_gateway.py`` : ce point d'entrée ne fait
+    qu'enregistrer le groupe (POST /mcp, GET /mcp, GET /aih/mcp/status,
+    POST /aih/mcp/enabled, POST /aih/mcp/token) sur la table de routes du
+    PromptServer. ⚠️ Seule PREMIÈRE authentification applicative du pack :
+    jeton Bearer stocké dans ``blobby.json`` (``blobbyMcpToken``).
+    """
+    from aih import mcp_gateway
+
+    return mcp_gateway.enregistrer_routes(r)
+
+
 def register(server_routes):
     """Enregistre toutes les routes AIH sur l'objet routes du PromptServer.
 
@@ -3020,6 +3034,7 @@ def register(server_routes):
     _safe("repair", _register_repair_group, r)
     _safe("models", _register_models_group, r)
     _safe("model-knowledge", _register_model_knowledge_group, r)
+    _safe("mcp", _register_mcp_group, r)
     if _safe("local", _register_local_group, r):
         # Comportement d'origine de la source : le moteur de synchronisation
         # daemon du mode miroir démarre avec le chargement des routes local.

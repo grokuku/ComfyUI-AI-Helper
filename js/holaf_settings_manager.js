@@ -16,6 +16,9 @@
 import { app } from "./holaf_api_compat.js";
 import { HolafPanelManager } from "./holaf_panel_manager.js";
 import "./aih_strings.js";
+// Onglet « AIH · MCP » (passerelle MCP) : renderer autonome, consommé plus bas
+// exactement comme les onglets « Compte » / « Provider LLM » de aih_menu.js.
+import "./aih_mcp_settings.js";
 import {
     AIH_ACCENTS,
     applyThemeState,
@@ -46,6 +49,7 @@ const HolafSettingsManager = {
         { id: "general", label: "settings.general" },
         { id: "aih-account", label: "settings.aihAccount" },
         { id: "aih-providers", label: "settings.aihProviders" },
+        { id: "aih-mcp", label: "settings.mcpTab" },
     ],
 
     init() {
@@ -163,7 +167,38 @@ const HolafSettingsManager = {
             this.renderAihTab(container, "renderAccountTab", t("settings.accountTab"));
         } else if (this.activeTab === "aih-providers") {
             this.renderAihTab(container, "renderProviderTab", t("settings.providerTab"));
+        } else if (this.activeTab === "aih-mcp") {
+            this.renderMcpTab(container);
         }
+    },
+
+    /**
+     * Onglet « AIH · MCP » : délégué à window.AIHMcpSettings (js/aih_mcp_settings.js).
+     * Interrupteur dédié + jeton masqué/régénérable + compteur de clients :
+     * aucune logique dupliquée ici, un seul système de réglages.
+     */
+    renderMcpTab(container) {
+        container.innerHTML = "";
+        const renderFn = window.AIHMcpSettings?.renderTab;
+        if (typeof renderFn === "function") {
+            try {
+                renderFn(container);
+                return;
+            } catch (err) {
+                const errorP = document.createElement("p");
+                errorP.style.cssText = "color: var(--holaf-error-color, #F44336); font-size: 12px;";
+                errorP.textContent = t("settings.aihError", {
+                    label: t("settings.mcpTab"),
+                    error: err?.message || err,
+                });
+                container.appendChild(errorP);
+                return;
+            }
+        }
+        const infoP = document.createElement("p");
+        infoP.style.cssText = "color: var(--holaf-text-secondary, #888); font-size: 12px; line-height: 1.5;";
+        infoP.textContent = t("settings.aihNotLoaded", { label: t("settings.mcpTab") });
+        container.appendChild(infoP);
     },
 
     /**

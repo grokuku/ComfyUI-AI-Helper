@@ -148,6 +148,11 @@ function _parseConceptSyntax(text, defaultCount) {
             // restaure en cherchant sa valeur PAR CONTENU dans data.widgets_values.
             const origOnConfigure = nodeType.prototype.onConfigure;
             nodeType.prototype.onConfigure = function(data) {
+                // Trace : ce node vient d'un workflow (pas d'une création à la main),
+                // donc une valeur sérialisée peut être appliquée APRÈS ce hook. Tant
+                // qu'elle n'a pas été lue, écrire _elements_json l'écraserait
+                // (voir _aihElementsReady dans onNodeCreated).
+                this._aihSawConfigure = true;
                 const result = origOnConfigure ? origOnConfigure.call(this, data) : undefined;
                 if (data && data.widgets_values) {
                     for (var i = 0; i < data.widgets_values.length; i++) {
@@ -200,11 +205,24 @@ function _parseConceptSyntax(text, defaultCount) {
                 if (!node._aihElements) node._aihElements = [];
                 node._aihDirty = false;
                 node._aihLoadedPresetName = null;
-                // Flag de restauration : false tant que la vraie valeur du workflow
-                // n'a pas été lue depuis _elements_json. Évite que syncElementsWidget
-                // écrase la valeur sérialisée par {"elements":[]} au chargement.
-                // Ne PAS confondre avec node._aihRestore (la fonction hook, ligne ~1518).
+                // _aihRestored : la vraie valeur du workflow a été LUE (au moins un
+                // élément restauré). Ne protège que l'appel NON forcé (populatePresets).
+                // Ne PAS confondre avec node._aihRestore (la fonction hook, plus bas).
                 let _aihRestored = false;
+                // _aihElementsReady : « il n'y a plus rien à protéger ». Vrai dans les
+                // trois cas légitimes : (1) la config du workflow a été restaurée,
+                // (2) il n'y avait rien à restaurer (node neuve / config vide lue),
+                // (3) l'utilisateur a ajouté un élément. Tant qu'il est FAUX et que la
+                // liste est VIDE, écrire {"elements":[]} écraserait la config du
+                // workflow : c'est le garde-fou des 21 appels forcés (pickers), qui
+                // contournaient celui de _aihRestored. Doublé sur l'instance (node.*)
+                // pour rester utilisable hors de cette closure.
+                let _aihElementsReady = false;
+
+                function markElementsReady() {
+                    _aihElementsReady = true;
+                    node._aihElementsReady = true;
+                }
 
                 // ---- Sync les widgets sérialisés ----
                 function syncElementsWidget(force) {
@@ -214,6 +232,21 @@ function _parseConceptSyntax(text, defaultCount) {
                     const w = node.widgets?.find(x => x.name === "_elements_json");
                     if (!w) {
                         return;
+                    }
+                    // Garde-fou CENTRAL (couvre les 21 appels forcés) : une liste vide
+                    // n'est écrite que si l'état de restauration est réglé. Sinon on
+                    // écraserait la config du workflow par {"elements":[]} au premier
+                    // clic sur un picker (la frontend applique la valeur APRÈS
+                    // onNodeCreated). On retente une restauration, verrouillée
+                    // (aucune récursion : restoreFromWidgets → renderList → handlers).
+                    if (node._aihElements.length === 0) {
+                        if (!_aihElementsReady) {
+                            tryRestoreOnce();
+                            return;
+                        }
+                    } else if (!_aihElementsReady) {
+                        // Cas (3) : l'utilisateur a ajouté un élément → plus rien à protéger.
+                        markElementsReady();
                     }
                     w.value = JSON.stringify({
                         elements: node._aihElements.map(e => {
@@ -1699,14 +1732,23 @@ function _parseConceptSyntax(text, defaultCount) {
                             });
                             if (brainChanged) renderList();
                         }
-                        // Si aucun élément n'a été restauré (liste vide), on retourne false
-                        // pour que delayedRestore continue de retenter (la vraie valeur du
-                        // workflow peut arriver APRÈS, appliquée par la frontend).
-                        if (!data.elements || !Array.isArray(data.elements) || data.elements.length === 0) {
+                        // Aucune valeur sérialisée d'éléments exploitable : deux cas.
+                        //   - `elements` absent / pas un tableau → ce n'est pas un JSON
+                        //     d'éléments ("{}", valeur pas encore appliquée) : on ne
+                        //     conclut rien, delayedRestore continuera de retenter.
+                        //   - `elements: []` → la config du workflow a bien été LUE, la
+                        //     liste vide est légitime : les écritures redeviennent sûres
+                        //     (sinon une node chargée avec 0 élément resterait bloquée).
+                        if (!data.elements || !Array.isArray(data.elements)) {
+                            return false;
+                        }
+                        if (data.elements.length === 0) {
+                            markElementsReady();
                             return false;
                         }
                         // Restauration réussie : autoriser syncElementsWidget à écrire désormais.
                         _aihRestored = true;
+                        markElementsReady();
                         return true; // Succès
                     } catch (err) {
                         console.warn("[AIH] Impossible de restaurer les éléments :", err);
@@ -1714,22 +1756,66 @@ function _parseConceptSyntax(text, defaultCount) {
                     }
                 }
 
+                /**
+                 * Tente une restauration sous verrou de réentrance.
+                 * Indispensable : restoreFromWidgets() → renderList() → handlers →
+                 * syncElementsWidget() → (garde-fou) → tryRestoreOnce() = récursion.
+                 * Le verrou est sur l'instance (patron node._aihRestore) pour rester
+                 * valable quel que soit l'appelant (hooks d'extension, minuteurs).
+                 */
+                function tryRestoreOnce() {
+                    if (node._aihRestoring) {
+                        return false;   // restauration déjà en cours : ne pas réentrer
+                    }
+                    node._aihRestoring = true;
+                    try {
+                        return restoreFromWidgets(node);
+                    } finally {
+                        node._aihRestoring = false;
+                    }
+                }
+
                 // Stocker sur l'instance pour que les hooks d'extension puissent l'appeler
-                node._aihRestore = restoreFromWidgets.bind(null, node);
+                node._aihRestore = tryRestoreOnce;
 
                 // Fallback : tente de restaurer périodiquement (pour F5 et cas où les hooks ne marchent pas)
                 let restoreAttempts = 0;
                 function delayedRestore() {
-                    if (restoreFromWidgets(node)) {
+                    if (_aihElementsReady) {
+                        return;  // état réglé : ni minuteur ni tentative inutile
+                    }
+                    if (tryRestoreOnce()) {
                         return;
                     }
                     restoreAttempts++;
                     if (restoreAttempts < 20) {
                         setTimeout(delayedRestore, 300);
                     } else {
+                        // ~6 s sans rien à restaurer (node neuve, workflow sans config
+                        // éléments) : une liste vide est légitime, on autorise l'écriture.
+                        markElementsReady();
                     }
                 }
                 setTimeout(delayedRestore, 100);
+
+                // Cas (2) « node neuve » : onConfigure n'a jamais tourné et le widget
+                // porte encore sa valeur par défaut Python ("{}") → aucune valeur
+                // sérialisée n'arrivera, la liste vide est légitime et les pickers
+                // doivent pouvoir écrire tout de suite (pas après 6 s).
+                // Node issue d'un workflow : c'est delayedRestore qui tranche.
+                setTimeout(function () {
+                    if (_aihElementsReady || node._aihSawConfigure) {
+                        return;
+                    }
+                    const w = node.widgets?.find(x => x.name === "_elements_json");
+                    if (!w || w.value === "" || w.value === "{}") {
+                        markElementsReady();
+                        return;
+                    }
+                    // Une valeur sérialisée est déjà en place : ne rien autoriser ici,
+                    // c'est restoreFromWidgets (delayedRestore) qui décide.
+                    tryRestoreOnce();
+                }, 0);
 
                 // Stocker les refs
                 node._resultArea = result;
@@ -1783,9 +1869,10 @@ function _parseConceptSyntax(text, defaultCount) {
                 // Sync initial — on NE synchronise PAS _elements_json ici : au
                 // chargement la valeur sérialisée du workflow n'est pas encore
                 // appliquée (la frontend la pose APRÈS onNodeCreated). Écrire ici
-                // écraserait la vraie valeur par {"elements":[]}. Le flag
-                // _aihRestored garde syncElementsWidget inerte jusqu'à la
-                // restauration réussie (voir restoreFromWidgets).
+                // écraserait la vraie valeur par {"elements":[]}. Tant que
+                // _aihElementsReady est faux, syncElementsWidget refuse d'écrire une
+                // liste vide, y compris sur les appels forcés (voir syncElementsWidget
+                // et restoreFromWidgets).
                 syncApiConfigWidget();
 
                 return r;

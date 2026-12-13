@@ -278,8 +278,31 @@ def _holaf_allowed_hosts(request: web.Request) -> set:
     return allowed_hosts
 
 
+# Routes EXCLUES du middleware CSRF.
+# Pourquoi /mcp : un client MCP (Claude Desktop, IDE, agent) n'est pas un
+# navigateur — il n'envoie NI `Origin` NI `Referer`. Son authentification est un
+# jeton Bearer (`Authorization`), jamais un cookie de session : il n'existe donc
+# aucune surface CSRF à protéger. L'exclusion est EXPLICITE (et non un simple
+# effet de bord de l'absence d'Origin) pour que le contrat soit lisible et
+# testable : POST /mcp doit rester accepté même si un client ajoute un en-tête
+# `Origin` inattendu.
+HOLAF_CSRF_EXEMPT_PATHS = ('/mcp',)
+
+
+def _holaf_is_csrf_exempt(path: str) -> bool:
+    """True si le chemin (sans slash final) est exempté du middleware CSRF."""
+    if not path:
+        return False
+    normalized = path.rstrip('/') or '/'
+    return normalized in HOLAF_CSRF_EXEMPT_PATHS
+
+
 @web.middleware
 async def holaf_csrf_middleware(request: web.Request, handler):
+    # /mcp : passerelle MCP (auth par jeton Bearer, client non navigateur).
+    if _holaf_is_csrf_exempt(request.path):
+        return await handler(request)
+
     if request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
         return await handler(request)
 
