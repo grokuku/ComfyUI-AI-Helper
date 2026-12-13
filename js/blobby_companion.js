@@ -20,7 +20,7 @@ import { formatContextBar, applyContextBar } from "./aih_context_utils.js";
 // Registre d'outils + dispatcher + enforcement de mode + undo (étape 2).
 import BlobbyTools from "./blobby_tools.js";
 // Briques holaf « chat » — copies PINNÉES dans js/vendor/holaf/ (holaf-lib 0.1.0).
-// DEUX briques sont importées ici :
+// TROIS briques sont importées ici :
 //   * `holaf-chat-markdown.js` → `HolafChatMarkdown` : parseur INCRÉMENTAL
 //     (`createBlockParser`) + rendu HTML SÛR (`toHtml`, `renderBlocks`,
 //     `renderTail`, `escapeHtml`, `safeUrl`). Remplace le parseur maison qui
@@ -32,15 +32,40 @@ import BlobbyTools from "./blobby_tools.js";
 //     messages, les outils ET le watchdog d'inactivité par morceau (qui vit
 //     dans `_blobbyLlmStream`, cf. le bloc « Contrôle du TOUR de chat »).
 //     Elle fournit aussi `estimateTokens` (barre de contexte).
+//   * `holaf-chat-scroll.js` → `HolafChatScroll` : SUIVI DU BAS du fil. Le
+//     panneau ne force plus `scrollTop = scrollHeight` à chaque peinture : il
+//     signale une CROISSANCE (`update()`), et la brique ne ramène l'utilisateur
+//     que s'il était collé en bas — sinon elle laisse le fil où il est et
+//     affiche le bouton « aller en bas ». Sa feuille CSS est injectée dans le
+//     PANNEAU uniquement : le bouton vit HORS de `#blobby-chat-msgs` (la fenêtre
+//     déportée publie chaque enfant du fil), donc il n'est jamais publié au
+//     miroir et la parité panneau/popup reste intacte.
 // EFFET DE BORD À CONNAÎTRE : les briques du kit sont des fichiers DUAL — en
 // plus de leurs exports ESM, elles posent des GLOBALS sur la page HÔTE dès
-// l'import : `window.HolafChatMarkdown` et `window.HolafChatTurn`. C'est voulu
-// (scripts classiques de la page, fenêtre miroir) mais c'est une surface
-// publique SUPPLÉMENTAIRE du pack : passer par l'import, jamais par le global.
+// l'import : `window.HolafChatMarkdown`, `window.HolafChatTurn` et
+// `window.HolafChatScroll`. C'est voulu (scripts classiques de la page, fenêtre
+// miroir) mais c'est une surface publique SUPPLÉMENTAIRE du pack : passer par
+// l'import, jamais par le global.
 // `holaf-chat-message.js` (modèle de message, AUCUN consommateur) n'est PAS
 // vendorisé ici : la brique reste disponible dans holaf-lib pour la phase B.
 import { HolafChatMarkdown } from "./vendor/holaf/holaf-chat-markdown.js";
 import { HolafChatTurn } from "./vendor/holaf/holaf-chat-turn.js";
+import { HolafChatScroll } from "./vendor/holaf/holaf-chat-scroll.js";
+//   * `holaf-discussions.js` → `HolafDiscussions` : index LOCAL de discussions
+//     (plusieurs conversations). `blobbyData.discussions` est la source de
+//     vérité des conversations ; `blobbyData.chatHistory` reste le MIROIR de la
+//     discussion ACTIVE (double écriture : les harnais et toute lecture legacy
+//     continuent de fonctionner, et la sync /api/settings existante transporte
+//     les deux sans changement serveur). Rétention bornée (50 messages par
+//     discussion, 20 discussions) portée par la brique.
+import { HolafDiscussions } from "./vendor/holaf/holaf-discussions.js";
+// Notifications TRANSITOIRES (confirmation d'un réglage, échec d'ouverture
+// d'une fenêtre, annulation impossible) : elles n'ont aucune valeur
+// conversationnelle et polluaient l'historique persisté. Point d'entrée
+// UNIQUE du pack (`aih_toast_bridge.js`, qui branche la brique HolafToast et
+// son thème) : les événements du TOUR (interruption, refus d'outil, erreur
+// LLM) restent, eux, dans le fil.
+import { showToast } from "./aih_toast_bridge.js";
 
 // Helper i18n central : traduit via AIH.I18n (clé brute si absente).
 const t = (key, params) => {
@@ -160,8 +185,153 @@ function _blobbySaveCharacter(text) { _blobbySave('character', text); }
 function _blobbyLoadCharacter(def) { return _blobbyLoad('character', def); }
 function _blobbySaveChatHistory(data) { _blobbySave('chatHistory', data); }
 function _blobbyLoadChatHistory() { return _blobbyLoad('chatHistory', []); }
-function _blobbySaveChatState(data) { _blobbySave('chatState', data); }
-function _blobbyLoadChatState(def) { return _blobbyLoad('chatState', def); }
+
+// ── DISCUSSIONS (local, modèle Yuki) ────────────────────────────────────────
+// `blobbyData.discussions` = { activeId, items:[{id, title, createdAt,
+// updatedAt, pinned, messageCount, msgs:[{role, text,...}]}] }.
+// Décisions actées :
+//   - 100 % LOCAL : aucune route serveur ; la sync /api/settings existante
+//     transporte l'index et les messages (remplacement total du bloc).
+//   - `chatHistory` est GARDÉ en miroir de la discussion ACTIVE (double
+//     écriture) : les harnais qui écrivent/lisent blobbyData.chatHistory
+//     directement continuent de fonctionner, et un historique legacy est migré
+//     en place à la première lecture.
+//   - Rétention : 50 messages PAR discussion, 20 DISCUSSIONS (politique
+//     d'éviction de la brique : l'active est protégée, puis les non épinglées
+//     les plus vieilles partent).
+var BLOBBY_MAX_DISCUSSIONS = 20;
+
+// Charge l'index avec migration EN MÉMOIRE du legacy `chatHistory` : si
+// `discussions` est absent/vide et que chatHistory a des messages, une seule
+// discussion « historique » en est créée (titre dérivé du premier message
+// utilisateur — JAMAIS génératif). La migration n'est PAS persistée ici : elle
+// le sera à la première écriture (_blobbySaveDiscussions).
+function _blobbyLoadDiscussions() {
+    var raw = null;
+    try { raw = _blobbyLoad('discussions', null); } catch (e) { raw = null; }
+    var index = HolafDiscussions.deserialize(raw);
+    if (index.items.length) return index;
+    var legacy = _blobbyLoadChatHistory();
+    if (Array.isArray(legacy) && legacy.length) {
+        var firstUser = '';
+        for (var i = 0; i < legacy.length; i++) {
+            if (legacy[i] && legacy[i].role === 'user') { firstUser = legacy[i].text || ''; break; }
+        }
+        var title = HolafDiscussions.deriveTitle(firstUser) || t('bl.discussions.new');
+        var mig = HolafDiscussions.migrateLegacy({}, {
+            readMessages: function () { return legacy; },
+            title: title,
+        });
+        if (mig.migrated) return mig.index;
+    }
+    return index;
+}
+
+function _blobbySaveDiscussions(index) {
+    try {
+        HolafDiscussions.enforceLimits(index, { maxDiscussions: BLOBBY_MAX_DISCUSSIONS });
+        _blobbySave('discussions', HolafDiscussions.serialize(index));
+    } catch (e) {}
+}
+
+// Comparaison du miroir et de la discussion active (ordre et contenu inclus :
+// les deux sont des tableaux sérialisables ≤ 50 entrées).
+function _blobbyMsgsEqual(a, b) {
+    try { return JSON.stringify(a || []) === JSON.stringify(b || []); } catch (e) { return false; }
+}
+
+// Messages de la discussion ACTIVE : chemin de restauration UNIQUE du fil.
+// Politique de précédence :
+//   - index absent → migration legacy `chatHistory` (discussion « historique ») ;
+//   - index présent et miroir CONFORME → les messages de la discussion active ;
+//   - index présent mais `chatHistory` (clé PRÉSENTE au stockage) DIFFÈRE →
+//     écriture EXTERNE du miroir (harnais de test, édition manuelle, ancienne
+//     version) : `chatHistory` l'emporte sur la discussion active et l'index
+//     est resynchronisé (les autres discussions sont conservées).
+function _blobbyLoadActiveMsgs() {
+    var all = {};
+    try { all = _blobbyGetAll() || {}; } catch (e) { all = {}; }
+    var legacyKey = Object.prototype.hasOwnProperty.call(all, 'chatHistory');
+    var legacy = Array.isArray(all.chatHistory) ? all.chatHistory : [];
+    try {
+        var index = _blobbyLoadDiscussions();
+        var active = HolafDiscussions.getActive(index);
+        if (active && Array.isArray(active.msgs)) {
+            if (!legacyKey || _blobbyMsgsEqual(active.msgs, legacy)) return active.msgs.slice();
+            active.msgs = legacy.slice();
+            HolafDiscussions.touchDiscussion(index, active.id, { messageCount: legacy.length });
+            _blobbySaveDiscussions(index);
+            return legacy.slice();
+        }
+    } catch (e) {}
+    return legacy.slice();
+}
+
+// Vide la discussion COURANTE uniquement (chatHistory miroir + msgs de
+// l'active). Si aucune discussion active n'existe, une discussion vide est
+// créée pour que l'index reste cohérent.
+function _blobbyClearCurrentDiscussion() {
+    _blobbySaveChatHistory([]);
+    try {
+        var index = _blobbyLoadDiscussions();
+        var active = HolafDiscussions.getActive(index);
+        if (active) {
+            active.msgs = [];
+            HolafDiscussions.touchDiscussion(index, active.id, { messageCount: 0 });
+        } else {
+            var res = HolafDiscussions.addDiscussion(index, { title: t('bl.discussions.new'), msgs: [] });
+            HolafDiscussions.setActive(index, res.item.id);
+        }
+        _blobbySaveDiscussions(index);
+    } catch (e) {}
+}
+
+// Rend un tableau de messages persistés dans `container` (même chemin que la
+// restauration d'ouverture, cas action inclus). Utilisé par l'ouverture du chat
+// ET par la bascule de discussion.
+function _blobbyRenderHistory(container, history) {
+    if (!container) return;
+    var msgs = Array.isArray(history) ? history : [];
+    msgs.forEach(function (msg) {
+        if (!msg || typeof msg !== 'object') return;
+        var div = document.createElement('div');
+        div.className = 'blobby-msg';
+        div.dataset.role = msg.role;
+        Object.assign(div.style, {
+            padding: '6px 10px', borderRadius: '8px', fontSize: '12px',
+            lineHeight: '1.4', maxWidth: '85%', wordBreak: 'break-word',
+            whiteSpace: 'pre-wrap',
+        });
+        if (msg.role === 'user') {
+            div.style.background = 'var(--aih-accent, #D8700D)'; div.style.color = '#fff';
+            div.style.alignSelf = 'flex-end';
+            div.textContent = msg.text;
+        } else if (msg.role === 'blobby') {
+            div.style.background = '#2a2a2e'; div.style.color = '#e2e8f0';
+            div.style.alignSelf = 'flex-start'; div.style.border = '1px solid #444';
+            div.style.whiteSpace = 'normal';
+            div.innerHTML = msg.text;  // deja rendu en HTML au moment du save
+        } else if (msg.role === 'system') {
+            div.style.background = 'transparent'; div.style.color = '#888';
+            div.style.alignSelf = 'center'; div.style.fontSize = '11px';
+            div.textContent = msg.text;
+        } else if (msg.role === 'action') {
+            div.style.background = '#1a3a1a'; div.style.color = '#86efac';
+            div.style.alignSelf = 'center'; div.style.fontSize = '11px';
+            div.style.border = '1px solid #166534';
+            // Libellé BRUT + compteur persistés : re-rendu identique au live
+            // (idempotent) ; une mutation restaurée (msg.undo) garde son
+            // marqueur de non-fusion même si sa pile undo est morte.
+            _blobbyApplyActionLabel(div, _blobbyActionRawLabel(msg.text), msg.count);
+            if (msg.undo) div.dataset.undo = '1';
+            _blobbyWireActionChip(div);
+        }
+        _blobbyAppendChatEl(container, div);
+    });
+}
+// NOTE (purge) : `_blobbySaveChatState` / `_blobbyLoadChatState` ont été retirés —
+// zéro appelant dans tout le dépôt (aucune surface `window`, aucun test), la
+// persistance de la conversation passe par `chatHistory` ci-dessus.
 function _blobbySaveFps(fps) { _blobbySave('fps', fps); }
 function _blobbyLoadFps(def) { return _blobbyLoad('fps', def); }
 // ── Mode d'agent (étape 2) : 'read' (lecture seule, défaut) | 'active' ──
@@ -472,6 +642,80 @@ function _blobbyEnsureChatCSS() {
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
     return css;
+}
+
+// ── SUIVI DU DÉFILEMENT DU FIL (brique holaf `HolafChatScroll`) ───────────
+// UN contrôleur par chat ouvert (`{ container, ctrl }`), null hors chat monté.
+// Le panneau ne fait plus `scrollTop = scrollHeight` : il signale une CROISSANCE
+// et la brique décide (elle ne ramène l'utilisateur que s'il était collé en
+// bas). Le bouton « aller en bas » vit dans l'HÔTE de défilement, jamais DANS
+// `#blobby-chat-msgs` : la fenêtre déportée publie chaque enfant du fil, un
+// bouton s'y retrouverait sans sa feuille de style (parité cassée).
+var _blobbyChatScroll = null;
+
+/** Contrôleur de défilement si `container` est bien la zone de messages montée. */
+function _blobbyScrollControllerFor(container) {
+    return (_blobbyChatScroll && _blobbyChatScroll.container === container)
+        ? _blobbyChatScroll.ctrl
+        : null;
+}
+
+/** Croissance du fil : suit le bas SEULEMENT si l'utilisateur y était collé. */
+function _blobbyScrollFollow(container) {
+    var ctrl = _blobbyScrollControllerFor(container);
+    if (ctrl) return ctrl.update();
+    // Hors chat monté (renderer de flux utilisé seul, tests) : comportement
+    // historique, strictement inchangé.
+    if (container) container.scrollTop = container.scrollHeight;
+    return false;
+}
+
+/** Retour en bas EXPLICITE (ouverture du chat, envoi utilisateur) : ré-épingle. */
+function _blobbyScrollToBottom(container) {
+    var ctrl = _blobbyScrollControllerFor(container);
+    if (ctrl) return ctrl.scrollToBottom();
+    if (container) container.scrollTop = container.scrollHeight;
+    return false;
+}
+
+/** Démontage (fermeture / reconstruction du chat) : plus aucun écouteur orphelin. */
+function _blobbyScrollDestroy() {
+    var current = _blobbyChatScroll;
+    _blobbyChatScroll = null;
+    if (!current) return false;
+    try { current.ctrl.destroy(); } catch (e) { /* jamais bloquant */ }
+    return true;
+}
+
+// ── NOTIFICATIONS TRANSITOIRES (brique holaf `HolafToast` via son pont) ────
+// Ce qui n'appartient PAS à la conversation et ne doit PAS être persisté :
+//   * confirmation d'un réglage de la barre de mode (le contrôle ET la barre
+//     affichent déjà l'état : coche, couleur, infobulle, valeur persistée) ;
+//   * échec d'ouverture de la fenêtre déportée (l'action vient d'échouer, le
+//     panneau reste utilisable) ;
+//   * annulation d'action impossible (le workflow est intact et les boutons
+//     undo sont déjà rafraîchis).
+// Ces lignes revenaient après RECHARGEMENT alors qu'elles n'ont plus aucun sens
+// à ce moment-là, et le LLM ne les lit pas : elles ne servaient qu'une fois.
+// RESTENT dans le fil (règle inverse) : interruption, refus d'outil, erreur du
+// tour, avertissement « modèle sans outils », messages d'accueil et « tout
+// oublié » — l'utilisateur doit pouvoir les RELIRE après rechargement.
+function _blobbyNotify(container, message, type, duration) {
+    var text = (message === undefined || message === null) ? '' : String(message);
+    if (!text) return null;
+    var kind = (type === 'success' || type === 'warning' || type === 'error') ? type : 'info';
+    try {
+        return showToast({ message: text, type: kind, duration: duration });
+    } catch (e) {
+        // Brique indisponible (DOM absent, contexte dégradé) : on ne perd PAS
+        // l'information, on retombe sur le fil (comportement historique).
+        try {
+            if (container && typeof Blobby !== 'undefined' && Blobby._addChatMessage) {
+                Blobby._addChatMessage(container, 'system', text);
+            }
+        } catch (e2) { /* jamais bloquant */ }
+        return null;
+    }
 }
 
 // ── Skill management (Blobby's learned procedures) ──
@@ -903,7 +1147,9 @@ function _blobbyMakeStreamRenderer(container) {
         lastPaint = (typeof Date !== 'undefined' && Date.now) ? Date.now() : 0;
         drain();
         el.innerHTML = html();
-        container.scrollTop = container.scrollHeight;
+        // Signale une CROISSANCE : la brique ne ramène le fil en bas que si
+        // l'utilisateur y était collé (aucun déplacement de force s'il remonte).
+        _blobbyScrollFollow(container);
         // Fenêtre déportée : MÊME bulle, publiée au rythme déjà borné ci-dessus
         // (aucun rendu ni envoi par jeton — cf. BL_STREAM_RENDER_MIN_MS).
         _blobbyMirrorPublishStream(el.outerHTML);
@@ -3601,7 +3847,38 @@ const Blobby = {
             history.push({ role: el.dataset.role, text: el.innerHTML });
         });
         if (history.length > 50) history = history.slice(-50);
+        // Double écriture : `chatHistory` reste le MIROIR de la discussion
+        // active (compatibilité harnais + sync existante), et l'index des
+        // discussions est la source de vérité.
         _blobbySaveChatHistory(history);
+        this._blobbyCommitDiscussionMsgs(history);
+    },
+
+    // Persiste les messages du fil courant dans la discussion ACTIVE : la crée
+    // si nécessaire (titre dérivé du premier message utilisateur), puis
+    // resynchronise updatedAt/messageCount. Les 50 derniers messages sont
+    // déjà garantis par l'appelant.
+    _blobbyCommitDiscussionMsgs(history) {
+        try {
+            var msgs = Array.isArray(history) ? history.slice() : [];
+            var index = _blobbyLoadDiscussions();
+            var active = HolafDiscussions.getActive(index);
+            if (!active) {
+                var firstUser = '';
+                for (var i = 0; i < msgs.length; i++) {
+                    if (msgs[i] && msgs[i].role === 'user') { firstUser = msgs[i].text || ''; break; }
+                }
+                var res = HolafDiscussions.addDiscussion(index, {
+                    title: HolafDiscussions.deriveTitle(firstUser) || t('bl.discussions.new'),
+                    msgs: msgs,
+                });
+                HolafDiscussions.setActive(index, res.item.id);
+            } else {
+                active.msgs = msgs;
+                HolafDiscussions.touchDiscussion(index, active.id, { messageCount: msgs.length });
+            }
+            _blobbySaveDiscussions(index);
+        } catch (e) {}
     },
 
     _openChatModal() {
@@ -3747,10 +4024,17 @@ const Blobby = {
             var applied = _self.setShellAccess(shellCheck.checked);
             _syncShellBar();
             var mode = _self.getMode();
-            _self._addChatMessage(messages, 'system',
-                applied
-                    ? (mode === 'active' ? t('bl.shell.enabled') : t('bl.shell.needsActive'))
-                    : t('bl.shell.disabled'));
+            // TOAST (et non fil) : la barre affiche DÉJÀ l'état effectif de la
+            // case (coche + couleur + infobulle + valeur persistée). L'ancienne
+            // ligne système revenait après rechargement sans plus rien dire.
+            // L'avertissement garde 7 s (activer le shell est sensible).
+            if (applied && mode === 'active') {
+                _blobbyNotify(messages, t('bl.shell.enabled'), 'warning', 7000);
+            } else if (applied) {
+                _blobbyNotify(messages, t('bl.shell.needsActive'), 'warning', 7000);
+            } else {
+                _blobbyNotify(messages, t('bl.shell.disabled'), 'info');
+            }
         };
         _syncModeBar();
         modeBar.appendChild(modeBarLabel);
@@ -3787,8 +4071,9 @@ const Blobby = {
             // setWebRead est la SEULE fenêtre de changement : il valide et persiste.
             var applied = _self.setWebRead(webCheck.checked);
             _syncWebBar();
-            _self._addChatMessage(messages, 'system',
-                applied ? t('bl.web.enabled') : t('bl.web.disabled'));
+            // TOAST : confirmation d'un opt-in dont l'état est déjà porté par la
+            // case et sa couleur (aucune valeur conversationnelle).
+            _blobbyNotify(messages, applied ? t('bl.web.enabled') : t('bl.web.disabled'), 'info');
         };
         _syncWebBar();
         modeBar.appendChild(webWrap);
@@ -3823,8 +4108,8 @@ const Blobby = {
             // persiste (blobbyData) et publie vers le pack (blobby.json).
             var applied = _self.setModelKnowledge(knowledgeCheck.checked);
             _syncKnowledgeBar();
-            _self._addChatMessage(messages, 'system',
-                applied ? t('bl.knowledge.enabled') : t('bl.knowledge.disabled'));
+            // TOAST : simple confirmation de case (état déjà visible et persisté).
+            _blobbyNotify(messages, applied ? t('bl.knowledge.enabled') : t('bl.knowledge.disabled'), 'info');
         };
         _syncKnowledgeBar();
         modeBar.appendChild(knowledgeWrap);
@@ -3878,16 +4163,21 @@ const Blobby = {
             // persiste et publie vers le pack (blobby.json).
             var applied = _self.setWebDownload(dlCheck.checked);
             _syncDownloadBar();
-            _self._addChatMessage(messages, 'system',
-                applied
-                    ? t('bl.web.downloadEnabled', { dir: _self.getDownloadDir() })
-                    : t('bl.web.downloadDisabled'));
+            // TOAST : confirmation d'opt-in (l'écriture sur disque est réelle,
+            // d'où le ton d'avertissement à l'activation) — l'état est déjà
+            // affiché par la case et le sélecteur de destination.
+            if (applied) {
+                _blobbyNotify(messages, t('bl.web.downloadEnabled', { dir: _self.getDownloadDir() }), 'warning', 7000);
+            } else {
+                _blobbyNotify(messages, t('bl.web.downloadDisabled'), 'info');
+            }
         };
         dlDir.onchange = function(e) {
             e.stopPropagation();
             var applied = _self.setDownloadDir(dlDir.value);
             _syncDownloadBar();
-            _self._addChatMessage(messages, 'system', t('bl.web.downloadDir.changed', { dir: applied }));
+            // TOAST : le sélecteur affiche DÉJÀ la destination choisie.
+            _blobbyNotify(messages, t('bl.web.downloadDir.changed', { dir: applied }), 'info');
         };
         _syncDownloadBar();
         modeBar.appendChild(dlWrap);
@@ -3901,54 +4191,45 @@ const Blobby = {
             display: 'flex', flexDirection: 'column', gap: '8px',
         });
 
-        // Restaurer l'historique
-        var history = _blobbyLoadChatHistory();
-        history.forEach(function(msg) {
-            var div = document.createElement('div');
-            div.className = 'blobby-msg';
-            div.dataset.role = msg.role;
-            Object.assign(div.style, {
-                padding: '6px 10px', borderRadius: '8px', fontSize: '12px',
-                lineHeight: '1.4', maxWidth: '85%', wordBreak: 'break-word',
-                whiteSpace: 'pre-wrap',
-            });
-            if (msg.role === 'user') {
-                div.style.background = 'var(--aih-accent, #D8700D)'; div.style.color = '#fff';
-                div.style.alignSelf = 'flex-end';
-                div.textContent = msg.text;
-            } else if (msg.role === 'blobby') {
-                div.style.background = '#2a2a2e'; div.style.color = '#e2e8f0';
-                div.style.alignSelf = 'flex-start'; div.style.border = '1px solid #444';
-                div.style.whiteSpace = 'normal';
-                div.innerHTML = msg.text;  // deja rendu en HTML au moment du save
-            } else if (msg.role === 'system') {
-                div.style.background = 'transparent'; div.style.color = '#888';
-                div.style.alignSelf = 'center'; div.style.fontSize = '11px';
-                div.textContent = msg.text;
-            } else if (msg.role === 'action') {
-                div.style.background = '#1a3a1a'; div.style.color = '#86efac';
-                div.style.alignSelf = 'center'; div.style.fontSize = '11px';
-                div.style.border = '1px solid #166534';
-                // Libellé BRUT + compteur persistés : re-rendu identique au live
-                // (idempotent) ; une mutation restaurée (msg.undo) garde son
-                // marqueur de non-fusion même si sa pile undo est morte.
-                _blobbyApplyActionLabel(div, _blobbyActionRawLabel(msg.text), msg.count);
-                // (historique restauré : l'identifiant technique n'est pas persisté
-                // → le libellé court se replie sur le libellé, jamais sur du vide)
-                if (msg.undo) div.dataset.undo = '1';
-                // Même état qu'au live : REPLIÉE, dépliable au double-clic / clavier
-                // (arguments et résultat n'ont pas été persistés : le dépliage
-                // l'annonce au lieu d'afficher un bloc vide).
-                _blobbyWireActionChip(div);
-            }
-            _blobbyAppendChatEl(messages, div);
+        // HÔTE DE DÉFILEMENT (nouveau) : enveloppe de MÊME taille que la zone de
+        // messages et seule POSITIONNÉE (`position: relative`) — c'est le point
+        // d'ancrage du bouton « aller en bas ».
+        // Deux raisons de ne PAS mettre le bouton DANS `#blobby-chat-msgs` :
+        //   1) la fenêtre déportée publie CHAQUE enfant du fil (instantané) : un
+        //      bouton s'y retrouverait sans sa feuille de style (parité cassée) ;
+        //   2) il compte alors comme une ligne de conversation pour tout code
+        //      qui parcourt le fil (`_blobbyLoadChatHistory`, miroir, tests).
+        var scrollHost = document.createElement('div');
+        Object.assign(scrollHost.style, {
+            position: 'relative', display: 'flex', flexDirection: 'column',
+            flex: '1', minHeight: '0',
         });
+        scrollHost.appendChild(messages);
+
+        // Un seul contrôleur à la fois : une réouverture ne doit pas laisser un
+        // ancien jeu d'écouteurs derrière elle.
+        _blobbyScrollDestroy();
+        _blobbyChatScroll = {
+            container: messages,
+            ctrl: HolafChatScroll.createScrollController({
+                container: messages,
+                mount: scrollHost,
+                labels: { scrollToBottom: t('bl.scrollToBottom') },
+            }),
+        };
+
+        // Restaurer l'historique (discussion ACTIVE ; legacy `chatHistory` si
+        // l'index des discussions n'existe pas encore — migration à la volée).
+        var history = _blobbyLoadActiveMsgs();
+        _blobbyRenderHistory(messages, history);
 
         if (messages.children.length === 0) {
             // Message de bienvenue si aucun historique
             this._addChatMessage(messages, 'blobby', t("bl.welcome"));
         }
-        messages.scrollTop = messages.scrollHeight;
+        // Ouverture du chat : on se place en bas et on ÉPINGLE le fil (le suivi
+        // reprend ensuite la main à chaque croissance).
+        _blobbyScrollToBottom(messages);
 
         // Compteur de tokens : élément #blobby-chat-ctx, monté plus bas DANS la
         // barre d'activité (même ligne que l'indicateur), aligné à droite.
@@ -4082,9 +4363,21 @@ const Blobby = {
         activityBar.appendChild(ctxBar);
 
         bodyWrapper.appendChild(modeBar);
-        bodyWrapper.appendChild(messages);
+        bodyWrapper.appendChild(scrollHost);
         bodyWrapper.appendChild(activityBar);
         bodyWrapper.appendChild(inputArea);
+
+        // ── Liste des discussions : panneau rendu par la brique HolafDiscussions,
+        // SUPERPOSÉ dans bodyWrapper — FRÈRE du fil, JAMAIS enfant de
+        // #blobby-chat-msgs (la fenêtre déportée publie chaque enfant du fil ;
+        // un panneau publié sans sa feuille de style casserait la parité).
+        var discPanelHost = document.createElement('div');
+        Object.assign(discPanelHost.style, {
+            position: 'absolute', inset: '0', zIndex: '20', display: 'none',
+            background: 'rgba(18, 18, 22, 0.98)',
+        });
+        bodyWrapper.style.position = 'relative';
+        bodyWrapper.appendChild(discPanelHost);
 
         // ── Créer la modale via v2 (store unifié `aih:blobby-chat`) ──
         var m = window.aihOpenModalV2({
@@ -4108,6 +4401,9 @@ const Blobby = {
                 // (aucun flux/timer/listener orphelin) avant de perdre le conteneur.
                 if (_blobbyTurnActive()) _blobbyAbortTurn();
                 _blobbyChatSendBtn = null;
+                // Suivi du défilement : écouteurs + bouton retirés AVANT de perdre
+                // le conteneur (aucun listener orphelin sur un nœud détaché).
+                _blobbyScrollDestroy();
                 _blobbyMirrorEls.modeBar = null;
                 _blobbyMirrorEls.inputArea = null;
                 _blobbyMirrorEls.activity = null;
@@ -4191,12 +4487,183 @@ const Blobby = {
             if (ev && ev.stopPropagation) ev.stopPropagation();
             var opened = _blobbyOpenMirror(messages);
             if (!opened.ok) {
-                _self._addChatMessage(messages, 'system', opened.reason === 'blocked'
+                // TOAST : l'action vient d'échouer (popup bloquée / pas de
+                // BroadcastChannel), l'utilisateur a besoin de CE message
+                // maintenant ; il n'a aucune valeur conversationnelle et le
+                // panneau reste pleinement utilisable.
+                _blobbyNotify(messages, opened.reason === 'blocked'
                     ? t('bl.mirror.blocked')
-                    : t('bl.mirror.unsupported'));
+                    : t('bl.mirror.unsupported'), 'error', 9000);
             }
         };
         _appendHeaderBtn(mirrorBtn);
+
+        // ── Bouton « Discussions » (headerRight) : point d'entrée le moins
+        // invasif — aucun nouveau slot dans la barre de mode, aucun élément dans
+        // le fil (parité miroir intacte). Le panneau est monté au premier
+        // ouverture (discPanelHost, frère du fil, ci-dessus).
+        var discBtn = document.createElement('button');
+        discBtn.type = 'button';
+        discBtn.id = 'blobby-chat-discussions';
+        discBtn.className = 'blobby-chat-discussions';
+        discBtn.textContent = '🗂';
+        discBtn.title = t('bl.discussions.tooltip');
+        discBtn.setAttribute('aria-label', t('bl.discussions.tooltip'));
+        Object.assign(discBtn.style, { background: 'none', border: 'none', color: '#888', cursor: 'pointer', fontSize: '12px', padding: '0 4px' });
+        discBtn.onmouseenter = () => { discBtn.style.color = '#fff'; };
+        discBtn.onmouseleave = () => { discBtn.style.color = '#888'; };
+        discBtn.onmousedown = (e) => e.stopPropagation();
+        discBtn.onclick = (e) => { e.stopPropagation(); _blobbyToggleDiscussions(); };
+        _appendHeaderBtn(discBtn);
+
+        // ── Logique des discussions (scope _openChatModal : capture `messages`,
+        // `_updateCtxBar`, `discPanelHost`, `_self`).
+        //
+        // DÉCISION actée — bascule PENDANT un tour actif : REFUSÉE (toast).
+        // Abandonner le flux en cours compliquerait le teardown de
+        // _blobbyLlmStream (watchdog, timers, listeners) pour un bénéfice
+        // faible ; le refus est explicite et l'utilisateur garde la main.
+        var _discList = null;
+        function _blobbyDiscList() {
+            if (_discList) return _discList;
+            var container = document.createElement('div');
+            discPanelHost.appendChild(container);
+            _discList = HolafDiscussions.createDiscussionList({
+                container: container,
+                labels: {
+                    panelTitle: t('bl.discussions.title'),
+                    new: t('bl.discussions.new'),
+                    empty: t('bl.discussions.empty'),
+                    rename: t('bl.discussions.rename'),
+                    pin: t('bl.discussions.pin'),
+                    unpin: t('bl.discussions.unpin'),
+                    remove: t('bl.discussions.remove'),
+                    removeAll: t('bl.discussions.deleteAll'),
+                    messageCount: function (p) { return t('bl.discussions.messageCount', { count: p.count }); },
+                    activeTitle: t('bl.discussions.active'),
+                },
+                onSelect: _blobbySwitchDiscussion,
+                onNew: _blobbyNewDiscussion,
+                onRename: _blobbyRenameDiscussion,
+                onPin: _blobbyTogglePinDiscussion,
+                onDelete: _blobbyDeleteDiscussion,
+                onDeleteAll: _blobbyDeleteAllDiscussions,
+            });
+            return _discList;
+        }
+        // Re-rend le fil de la discussion active (miroir + compteur inclus).
+        function _blobbyRenderActiveDisc(index) {
+            var active = HolafDiscussions.getActive(index);
+            messages.innerHTML = '';
+            var msgs = (active && Array.isArray(active.msgs)) ? active.msgs : [];
+            _blobbyRenderHistory(messages, msgs);
+            // Nouvelle discussion vide : message de bienvenue (jamais de fil vide
+            // sans explication).
+            if (!msgs.length && typeof Blobby !== 'undefined' && Blobby._addChatMessage) {
+                Blobby._addChatMessage(messages, 'blobby', t('bl.welcome'));
+            }
+            _blobbyScrollToBottom(messages);
+            _updateCtxBar();
+            _blobbyMirrorSnapshot(messages);
+        }
+        function _blobbyDiscBusy() {
+            if (_blobbyTurnActive && _blobbyTurnActive()) {
+                _blobbyNotify(messages, t('bl.discussions.busy'), 'warning');
+                return true;
+            }
+            return false;
+        }
+        function _blobbySwitchDiscussion(id) {
+            if (_blobbyDiscBusy()) return;
+            // Persister le fil courant dans sa discussion AVANT de changer.
+            _self._saveChatHistory();
+            var index = _blobbyLoadDiscussions();
+            if (!HolafDiscussions.setActive(index, id)) return;
+            _blobbySaveDiscussions(index);
+            _blobbyRenderActiveDisc(index);
+            var list = _blobbyDiscList();
+            list.render(index);
+            discPanelHost.style.display = 'none';
+        }
+        function _blobbyNewDiscussion() {
+            if (_blobbyDiscBusy()) return;
+            _self._saveChatHistory();
+            var index = _blobbyLoadDiscussions();
+            var res = HolafDiscussions.addDiscussion(index, { title: t('bl.discussions.new'), msgs: [] });
+            HolafDiscussions.setActive(index, res.item.id);
+            _blobbySaveDiscussions(index);
+            _blobbyRenderActiveDisc(index);
+            var list = _blobbyDiscList();
+            list.render(index);
+            discPanelHost.style.display = 'none';
+        }
+        function _blobbyRenameDiscussion(id) {
+            var index = _blobbyLoadDiscussions();
+            var item = null;
+            for (var i = 0; i < index.items.length; i++) {
+                if (index.items[i].id === id) { item = index.items[i]; break; }
+            }
+            if (!item) return;
+            var A = window.AIH;
+            if (!A || typeof A.prompt !== 'function') return;
+            Promise.resolve(A.prompt(t('bl.discussions.renameTitle'), '', item.title)).then(function (val) {
+                if (val === null || val === undefined) return;
+                var idx2 = _blobbyLoadDiscussions();
+                var r = HolafDiscussions.renameDiscussion(idx2, id, val);
+                if (r.ok) _blobbySaveDiscussions(idx2);
+                else if (r.error === 'duplicate') {
+                    _blobbyNotify(messages, t('bl.discussions.renameDuplicate'), 'warning');
+                }
+                _blobbyDiscList().render(idx2);
+            });
+        }
+        function _blobbyTogglePinDiscussion(id) {
+            var index = _blobbyLoadDiscussions();
+            for (var i = 0; i < index.items.length; i++) {
+                if (index.items[i].id === id) { index.items[i].pinned = !index.items[i].pinned; break; }
+            }
+            _blobbySaveDiscussions(index);
+            _blobbyDiscList().render(index);
+        }
+        async function _blobbyDeleteDiscussion(id) {
+            if (_blobbyDiscBusy()) return;
+            var index = _blobbyLoadDiscussions();
+            var wasActive = index.activeId === id;
+            HolafDiscussions.removeDiscussion(index, id);
+            if (wasActive) {
+                // La discussion supprimée était affichée : basculer sur la plus
+                // récente, sinon créer une discussion vide (jamais de fil orphelin).
+                var ordered = HolafDiscussions.sortIndex(index);
+                if (ordered.length) HolafDiscussions.setActive(index, ordered[0].id);
+                else {
+                    var res = HolafDiscussions.addDiscussion(index, { title: t('bl.discussions.new'), msgs: [] });
+                    HolafDiscussions.setActive(index, res.item.id);
+                }
+            }
+            _blobbySaveDiscussions(index);
+            if (wasActive) _blobbyRenderActiveDisc(index);
+            _blobbyDiscList().render(index);
+        }
+        async function _blobbyDeleteAllDiscussions() {
+            if (_blobbyDiscBusy()) return;
+            // Confirmation DESTRUCTIVE (AIH.Dialog, même chemin que 🗑).
+            var ok = await _blobbyConfirmClearChat();
+            if (!ok) return;
+            var index = HolafDiscussions.createIndex();
+            var res = HolafDiscussions.addDiscussion(index, { title: t('bl.discussions.new'), msgs: [] });
+            HolafDiscussions.setActive(index, res.item.id);
+            _blobbySaveDiscussions(index);
+            _blobbySaveChatHistory([]);
+            _blobbyRenderActiveDisc(index);
+            _blobbyDiscList().render(index);
+        }
+        function _blobbyToggleDiscussions() {
+            var open = discPanelHost.style.display !== 'none';
+            if (open) { discPanelHost.style.display = 'none'; return; }
+            var list = _blobbyDiscList();
+            list.render(_blobbyLoadDiscussions());
+            discPanelHost.style.display = 'block';
+        }
 
         // ── Barre de mode (étape 3) : le <select> vit dans le CORPS, en 1er
         // enfant sous le header (design validé) — aucun badge ni contrôle de
@@ -4229,7 +4696,9 @@ const Blobby = {
             // jamais un getElementById global : avec une éventuelle modale
             // résiduelle, le 1er id du document serait le mauvais.
             if (messages) { messages.innerHTML = ''; }
-            _blobbySaveChatHistory([]);
+            // Ne vide que la DISCUSSION COURANTE (chatHistory miroir + msgs de
+            // l'active) : les autres discussions sont conservées.
+            _blobbyClearCurrentDiscussion();
             if (typeof Blobby !== 'undefined' && Blobby._addChatMessage) {
                 Blobby._addChatMessage(messages, 'blobby', t("bl.welcome"));
             }
@@ -4250,9 +4719,15 @@ const Blobby = {
             // écriture locale et AUCUN POST /api/blobby/memory/forget.
             var confirmed = await _blobbyConfirmForgetAll();
             if (!confirmed) return;
-            _blobbyForgetAll();
+            await _blobbyForgetAll();
             _blobbyMsgCounter = 0;
-            _self._addChatMessage(document.getElementById('blobby-chat-msgs'), 'system', t("bl.forgotAll"));
+            // « Oublier » vide la DISCUSSION COURANTE uniquement (décision
+            // utilisateur) : la mémoire du compagnon part, les autres
+            // discussions sont conservées.
+            var msgsEl = document.getElementById('blobby-chat-msgs');
+            if (msgsEl) msgsEl.innerHTML = '';
+            _blobbyClearCurrentDiscussion();
+            _self._addChatMessage(msgsEl, 'system', t("bl.forgotAll"));
         };
         _appendHeaderBtn(forgetBtn);
 
@@ -4359,7 +4834,10 @@ const Blobby = {
             }
         }
         var placed = _blobbyAppendChatEl(container, div);
-        container.scrollTop = container.scrollHeight;
+        // Défilement : un message de l'UTILISATEUR ramène en bas (il vient d'agir) ;
+        // tout autre ajout ne déplace le fil que si l'utilisateur y était collé.
+        if (role === 'user') _blobbyScrollToBottom(container);
+        else _blobbyScrollFollow(container);
         this._saveChatHistory();
         // Mettre a jour la barre de contexte (valeur + source reelles, jamais inventees)
         var ctxBar = document.getElementById('blobby-chat-ctx');
@@ -4376,9 +4854,14 @@ const Blobby = {
         var app = window.app || window.comfyAPI?.app?.app;
         var res = await BlobbyTools.undoSnapshot(undoId, { app: app, t: t });
         if (res && res.ok) {
+            // SUCCÈS : reste DANS le fil — c'est la trace d'une mutation
+            // réellement annulée (valeur conversationnelle et auditable).
             this._addChatMessage(container, 'system', t("bl.undoDone", { action: (res.data && res.data.action) || '?' }));
         } else {
-            this._addChatMessage(container, 'system', t("bl.undoFail", { error: (res && res.error) || '?' }));
+            // ÉCHEC : TOAST. Rien n'a changé dans le workflow, les boutons undo
+            // sont déjà rafraîchis juste après : garder la ligne dans le fil
+            // n'ajoutait qu'une ligne morte de plus à l'historique persisté.
+            _blobbyNotify(container, t("bl.undoFail", { error: (res && res.error) || '?' }), 'error', 8000);
         }
         // Après restauration, les actions postérieures deviennent incohérentes :
         // leurs boutons sont désactivés (id sorti de la pile).

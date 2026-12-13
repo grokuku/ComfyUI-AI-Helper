@@ -1,195 +1,209 @@
 /*
  * Copyright (C) 2026 Holaf
- * AIH — Fenêtre de contexte LLM : helpers PURS (aucun DOM, aucun accès réseau).
+ * AIH — Fenêtre de contexte LLM : ADAPTATEUR d'i18n.
  * ----------------------------------------------------------------------------
- * Source UNIQUE de vérité pour l'affichage de la fenêtre de contexte, partagée
- * par :
+ * La LOGIQUE vit désormais dans la brique holaf `holaf-chat-contextbar`
+ * (copie PINNÉE : js/vendor/holaf/holaf-chat-contextbar.js) : normalisation des
+ * sources, formats de nombres, seuils de couleur, description honnête
+ * (détecté / ≈ estimation / inconnu, JAMAIS de repli chiffré), badges et
+ * résumés. Ce fichier ne garde QUE ce qui appartient au pack : ses CLÉS de
+ * traduction et le contrat historique de ses appelants.
+ *
+ * Appelants (inchangés) :
  *   - l'onglet « AIH · Provider LLM » (js/aih_menu.js) : badge de source, champ
  *     manuel, message d'échec du bouton « Détecter », résumé dans la liste ;
  *   - la barre de contexte du chat Blobby (js/blobby_companion.js) : texte +
- *     coloration seuil.
+ *     coloration par seuil.
  *
- * Règle cardinale : JAMAIS de chiffre inventé. Sans valeur connue (> 0), la
- * fenêtre de contexte est « inconnue » et rendue « ? max » — aucun repli
- * numérique arbitraire (l'ancien repli chiffré en dur est banni).
- *
- * Le module ne dépend PAS de l'i18n : il renvoie des CLÉS de traduction ; les
- * consommateurs traduisent via le helper central t(). Les fonctions acceptant
- * `t` ne font que l'appeler (aucun effet de bord hors DOM ciblé).
+ * Les fonctions de texte reçoivent le helper `t(key, params)` de l'appelant
+ * (contrat d'origine) et le traduisent en libellés injectés pour la brique :
+ * la brique ne connaît aucune clé i18n, le pack reste seul propriétaire de ses
+ * traductions.
  */
 
-/** Sources de contexte reconnues (contrat backend gelé). */
-export const CONTEXT_SOURCES = ["manual", "auto", "family", "unknown"];
+import HolafChatContextBar, {
+    CONTEXT_SOURCES,
+    normalizeContextSource,
+    hasContextLength,
+    formatContextCount,
+    formatContextBar,
+    contextBarColor,
+    contextBarText as brickBarText,
+    applyContextBar as brickApplyContextBar,
+    contextBadgeSlot,
+    contextSummaryText as brickSummaryText,
+    contextDetectStatusText as brickDetectStatusText,
+} from "./vendor/holaf/holaf-chat-contextbar.js";
 
-/**
- * Normalise une source serveur. Toute valeur absente/inconnue → "unknown".
- * @param {*} source
- * @returns {"manual"|"auto"|"family"|"unknown"}
- */
-export function normalizeContextSource(source) {
-    const s = typeof source === "string" ? source.trim().toLowerCase() : "";
-    return CONTEXT_SOURCES.indexOf(s) !== -1 ? s : "unknown";
+/* ── Clés i18n du pack (source unique de la traduction) ──────────────────── */
+
+const BADGE_KEYS = {
+    manual: "menu.ctxBadgeManual",
+    auto: "menu.ctxBadgeAuto",
+    family: "menu.ctxBadgeFamily",
+    unknown: "menu.ctxBadgeUnknown",
+};
+
+const BADGE_TITLE_KEYS = {
+    manual: "menu.ctxBadgeManualTitle",
+    auto: "menu.ctxBadgeAutoTitle",
+    family: "menu.ctxBadgeFamilyTitle",
+    unknown: "menu.ctxBadgeUnknownTitle",
+};
+
+const SUMMARY_KEYS = {
+    manual: "menu.ctxSummaryManual",
+    auto: "menu.ctxSummaryAuto",
+    family: "menu.ctxSummaryFamily",
+    unknown: "menu.ctxSummaryUnknown",
+    unknownSource: "menu.ctxSummaryUnknownSource",
+};
+
+const DETECT_KEYS = {
+    unauthorized: "menu.ctxDetectUnauthorized",
+    unreachable: "menu.ctxDetectUnreachable",
+    not_found: "menu.ctxDetectNotFound",
+    blocked: "menu.ctxDetectBlocked",
+    failed: "menu.ctxDetectFailed",
+};
+
+/** Helper de traduction de secours (clé brute) quand l'appelant n'en fournit pas. */
+function translator(t) {
+    return typeof t === "function" ? t : (key) => key;
+}
+
+/** Table `slot → libellé` : chaque entrée est une fonction sans paramètre. */
+function labelTable(keys, t) {
+    const out = {};
+    for (const slot of Object.keys(keys)) out[slot] = () => t(keys[slot]);
+    return out;
 }
 
 /**
- * true si la valeur est un entier strictement positif exploitable.
- * Rejette null, undefined, "", NaN, 0, négatifs (et "0"/"-1" textuels).
- * @param {*} value
- * @returns {boolean}
+ * Libellés injectés dans la brique, construits à partir du `t` de l'appelant.
+ * @param {(key:string, params?:object)=>string} t
+ * @returns {object}
  */
-export function hasContextLength(value) {
-    if (value === null || value === undefined || value === "") return false;
-    const n = Number(value);
-    return Number.isFinite(n) && n > 0;
-}
-
-/**
- * Formate un entier avec séparateur de milliers (espace, indépendant de la
- * locale du navigateur pour un rendu déterministe) : 64000 → "64 000".
- * @param {*} value
- * @returns {string}
- */
-export function formatContextCount(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return "";
-    const digits = String(Math.abs(Math.trunc(n)));
-    const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-    return (n < 0 ? "-" : "") + grouped;
-}
-
-/**
- * Décrit honnêtement une barre de contexte.
- * @param {number} estTokens estimation de tokens du fil (~chars/4).
- * @param {*} maxContext  valeur de fenêtre (int|null|"" → inconnue).
- * @param {*} contextSource source serveur.
- * @returns {{tokens:number,max:number|null,source:string,known:boolean,
- *            estimated:boolean,unknown:boolean,ratio:number|null}}
- */
-export function formatContextBar(estTokens, maxContext, contextSource) {
-    const known = hasContextLength(maxContext);
-    const source = known ? normalizeContextSource(contextSource) : "unknown";
-    const max = known ? Number(maxContext) : null;
-    const tokensRaw = Number(estTokens);
-    const tokens = Number.isFinite(tokensRaw) && tokensRaw > 0 ? Math.round(tokensRaw) : 0;
+function labelsFrom(t) {
+    const tr = translator(t);
     return {
-        tokens,
-        max,
-        source,
-        known,
-        estimated: known && source === "family",
-        unknown: !known,
-        // ratio uniquement si valeur connue : sinon impossible (jamais inventé).
-        ratio: known && max > 0 ? tokens / max : null,
+        bar: (params) => tr("bl.ctxBar", params),
+        unknownTitle: () => tr("bl.ctxUnknownTitle"),
+        estimatedTitle: () => tr("bl.ctxEstimatedTitle"),
+        badge: labelTable(BADGE_KEYS, tr),
+        badgeTitle: labelTable(BADGE_TITLE_KEYS, tr),
+        summary: (() => {
+            const out = {};
+            for (const slot of Object.keys(SUMMARY_KEYS)) {
+                out[slot] = (params) => tr(SUMMARY_KEYS[slot], params);
+            }
+            return out;
+        })(),
+        detectStatus: labelTable(DETECT_KEYS, tr),
     };
 }
 
-/**
- * Couleur de seuil cohérente : rouge > 75 %, jaune > 50 %, sinon neutre.
- * Ratio inconnu (null/NaN) → neutre (jamais d'alerte rouge sur une valeur
- * inventée).
- * @param {number|null} ratio
- * @returns {string}
- */
-export function contextBarColor(ratio) {
-    if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return "#555";
-    return ratio > 0.75 ? "#f87171" : (ratio > 0.5 ? "#facc15" : "#555");
-}
+/* ── Ré-exports de la logique pure (aucune copie) ───────────────────────── */
+
+export {
+    CONTEXT_SOURCES,
+    normalizeContextSource,
+    hasContextLength,
+    formatContextCount,
+    formatContextBar,
+    contextBarColor,
+    contextBadgeSlot,
+};
+
+/* ── Textes (contrat historique : `t` passé par APPEL) ─────────────────── */
 
 /**
- * Texte de la barre : `~N tokens | 64 000 max`, `≈ 64 000` (estimation),
- * `?` (inconnu). Jamais de repli chiffré.
- * @param {{tokens:number,max:number|null,estimated:boolean,unknown:boolean}} info
+ * Texte de la barre de contexte.
+ * @param {object} info résultat de formatContextBar.
  * @param {(key:string, params?:object)=>string} t
  * @returns {string}
  */
 export function contextBarText(info, t) {
-    const maxLabel = info.unknown
-        ? "?"
-        : (info.estimated ? "≈ " + formatContextCount(info.max) : formatContextCount(info.max));
-    return t("bl.ctxBar", { tokens: info.tokens, max: maxLabel });
+    return brickBarText(info, labelsFrom(t));
 }
 
 /**
- * Applique le rendu (texte + couleur + tooltip + curseur) à un élément.
+ * Applique le rendu (texte + couleur + infobulle + curseur) à un élément.
  * @param {HTMLElement} el
  * @param {object} info résultat de formatContextBar.
  * @param {(key:string, params?:object)=>string} t
  */
 export function applyContextBar(el, info, t) {
-    if (!el) return;
-    el.textContent = contextBarText(info, t);
-    el.style.color = info.unknown ? "#555" : contextBarColor(info.ratio);
-    const actionable = info.unknown || info.estimated;
-    el.title = info.unknown
-        ? t("bl.ctxUnknownTitle")
-        : (info.estimated ? t("bl.ctxEstimatedTitle") : "");
-    el.style.cursor = actionable ? "pointer" : "default";
-}
-
-/** Clé i18n du badge de source (onglet Provider LLM). */
-export function contextBadgeKey(source) {
-    switch (normalizeContextSource(source)) {
-        case "manual": return "menu.ctxBadgeManual";
-        case "auto": return "menu.ctxBadgeAuto";
-        case "family": return "menu.ctxBadgeFamily";
-        default: return "menu.ctxBadgeUnknown";
-    }
-}
-
-/** Clé i18n du tooltip du badge de source. */
-export function contextBadgeTitleKey(source) {
-    switch (normalizeContextSource(source)) {
-        case "manual": return "menu.ctxBadgeManualTitle";
-        case "auto": return "menu.ctxBadgeAutoTitle";
-        case "family": return "menu.ctxBadgeFamilyTitle";
-        default: return "menu.ctxBadgeUnknownTitle";
-    }
-}
-
-/** Clé i18n du résumé de contexte dans la liste des presets. */
-export function contextSummaryKey(source) {
-    switch (normalizeContextSource(source)) {
-        case "manual": return "menu.ctxSummaryManual";
-        case "auto": return "menu.ctxSummaryAuto";
-        case "family": return "menu.ctxSummaryFamily";
-        default: return "menu.ctxSummaryUnknown";
-    }
+    return brickApplyContextBar(el, info, labelsFrom(t));
 }
 
 /**
- * Résumé traduit d'un preset : "64 000 tokens (manuel)", "≈ 64 000 tokens
- * (estimation)" ou "? contexte inconnu". Un contexte chiffré mais de source
- * inconnue est signalé comme tel (jamais assimilé à une source devinée).
+ * Résumé traduit d'un preset (« 64 000 tokens (manuel) », « ? contexte
+ * inconnu »). Une source inconnue est signalée, jamais devinée.
  * @param {*} maxContext
  * @param {*} contextSource
  * @param {(key:string, params?:object)=>string} t
  * @returns {string}
  */
 export function contextSummaryText(maxContext, contextSource, t) {
-    const info = formatContextBar(0, maxContext, contextSource);
-    if (info.unknown) return t("menu.ctxSummaryUnknown");
-    const value = formatContextCount(info.max);
-    switch (info.source) {
-        case "manual": return t("menu.ctxSummaryManual", { value });
-        case "auto": return t("menu.ctxSummaryAuto", { value });
-        case "family": return t("menu.ctxSummaryFamily", { value });
-        default: return t("menu.ctxSummaryUnknownSource", { value });
-    }
+    return brickSummaryText(maxContext, contextSource, labelsFrom(t));
 }
 
 /**
- * Clé i18n du message d'échec du bouton « Détecter » selon le `status` renvoyé
- * par POST /api/presets/<id>/detect-context. `null` pour "ok" (succès).
+ * Libellé du message d'échec du bouton « Détecter » (texte prêt à afficher).
+ * `null` pour un succès.
+ * @param {*} status
+ * @param {(key:string, params?:object)=>string} t
+ * @returns {string|null}
+ */
+export function contextDetectStatusText(status, t) {
+    return brickDetectStatusText(status, labelsFrom(t));
+}
+
+/* ── Clés i18n (l'appelant traduit lui-même : contrat historique) ────────── */
+
+/**
+ * Clé i18n du badge de source.
+ * @param {*} source
+ * @returns {string}
+ */
+export function contextBadgeKey(source) {
+    return BADGE_KEYS[contextBadgeSlot(source)];
+}
+
+/**
+ * Clé i18n de l'infobulle du badge de source.
+ * @param {*} source
+ * @returns {string}
+ */
+export function contextBadgeTitleKey(source) {
+    return BADGE_TITLE_KEYS[contextBadgeSlot(source)];
+}
+
+/**
+ * Clé i18n du résumé de contexte dans la liste des presets.
+ * @param {*} source
+ * @returns {string}
+ */
+export function contextSummaryKey(source) {
+    const slot = contextBadgeSlot(source);
+    return slot === "unknown" ? SUMMARY_KEYS.unknown : SUMMARY_KEYS[slot];
+}
+
+/**
+ * Clé i18n du message d'échec de détection selon le `status` serveur.
+ * `null` pour "ok" (succès) — l'appelant n'affiche alors aucun message.
  * @param {*} status
  * @returns {string|null}
  */
 export function contextDetectStatusKey(status) {
-    switch (String(status === null || status === undefined ? "" : status).trim().toLowerCase()) {
-        case "unauthorized": return "menu.ctxDetectUnauthorized";
-        case "unreachable": return "menu.ctxDetectUnreachable";
-        case "not_found": return "menu.ctxDetectNotFound";
-        case "blocked": return "menu.ctxDetectBlocked";
-        case "ok": return null;
-        default: return "menu.ctxDetectFailed";
-    }
+    const key = String(status === null || status === undefined ? "" : status).trim().toLowerCase();
+    if (key === "ok") return null;
+    // Statut inconnu : message d'échec générique (jamais une clé absente).
+    return Object.prototype.hasOwnProperty.call(DETECT_KEYS, key) && key !== "failed"
+        ? DETECT_KEYS[key]
+        : DETECT_KEYS.failed;
 }
+
+/** Brique sous-jacente (inspection/tests : une seule implémentation). */
+export { HolafChatContextBar };

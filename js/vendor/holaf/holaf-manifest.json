@@ -12,5 +12,8 @@
   "gallery": "0.1.0",
   "imageeditor": "0.1.0",
   "chatturn": "0.1.0",
-  "chatmarkdown": "0.1.0"
+  "chatmarkdown": "0.1.0",
+  "chatscroll": "0.1.0",
+  "chatcontextbar": "0.1.0",
+  "chatdiscussions": "0.1.0"
 }
