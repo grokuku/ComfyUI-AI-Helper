@@ -19,6 +19,25 @@ import { remoteGet, remotePost, remoteRequest, HolafFetch, normalizeServerUrl, i
 import { formatContextBar, applyContextBar } from "./aih_context_utils.js";
 // Registre d'outils + dispatcher + enforcement de mode + undo (étape 2).
 import BlobbyTools from "./blobby_tools.js";
+// Briques holaf « chat » — copies PINNÉES dans js/vendor/holaf/ (holaf-lib 0.1.0).
+// DEUX briques sont importées ici :
+//   * `holaf-chat-markdown.js` → `HolafChatMarkdown` : parseur INCRÉMENTAL
+//     (`createBlockParser`) + rendu HTML SÛR (`toHtml`, `renderBlocks`,
+//     `renderTail`, `escapeHtml`, `safeUrl`). Remplace le parseur maison qui
+//     recalculait le HTML entier à chaque jeton.
+//   * `holaf-chat-turn.js` → `HolafChatTurn` : machine à états du TOUR de chat.
+//     N'est utilisée QUE pour `estimateTokens(texte)` pour l'instant (barre de
+//     contexte) ; le reste (labels d'activité, états du tour) est prévu en
+//     PHASE B et n'est pas encore branché ici.
+// EFFET DE BORD À CONNAÎTRE : les briques du kit sont des fichiers DUAL — en
+// plus de leurs exports ESM, elles posent des GLOBALS sur la page HÔTE dès
+// l'import : `window.HolafChatMarkdown` et `window.HolafChatTurn`. C'est voulu
+// (scripts classiques de la page, fenêtre miroir) mais c'est une surface
+// publique SUPPLÉMENTAIRE du pack : passer par l'import, jamais par le global.
+// `holaf-chat-message.js` (modèle de message, AUCUN consommateur) n'est PAS
+// vendorisé ici : la brique reste disponible dans holaf-lib pour la phase B.
+import { HolafChatMarkdown } from "./vendor/holaf/holaf-chat-markdown.js";
+import { HolafChatTurn } from "./vendor/holaf/holaf-chat-turn.js";
 
 // Helper i18n central : traduit via AIH.I18n (clé brute si absente).
 const t = (key, params) => {
@@ -762,34 +781,159 @@ async function _blobbyLlmStream(baseUrl, path, body, opts) {
 // Affichage progressif : bulle temporaire remplie au fil des deltas, retirée
 // en fin de tour (la réponse finale est rendue par _addChatMessage). Aucune
 // entrée d'historique n'est écrite pour cette bulle (pas de pollution).
-// Intervalle MINIMAL entre deux rendus markdown de la bulle de flux.
-// Sans cette borne, chaque jeton re-parsait tout le markdown accumulé : coût
-// quadratique et chat inutilisable sur une longue réponse. 120 ms = ~8 rendus/s,
-// largement au-dessus de la perception, et le rendu FINAL (message définitif,
-// hors bulle) reste fait une seule fois, complet.
+// Intervalle MINIMAL entre deux rendus de la bulle de flux. La cadence n'est
+// plus une protection contre un re-parse quadratique (le parseur est
+// INCRÉMENTAL : un bloc émis n'est jamais ré-analysé) mais une simple borne
+// d'écriture DOM / de publication vers la fenêtre déportée. 120 ms = ~8
+// rendus/s, largement au-dessus de la perception ; le rendu FINAL (message
+// définitif, hors bulle) reste fait une seule fois, complet.
 var BL_STREAM_RENDER_MIN_MS = 120;
 
+// Borne de sécurité du rendu du RÉSIDU (cf. `html()` ci-dessous). Le résidu
+// est normalement de la taille du SEUL bloc en cours (quelques lignes) ; une
+// liste ou un bloc de code non refermé peut toutefois le faire grossir jusqu'à
+// la taille du message entier. Au-delà de ce seuil on renonce au rendu
+// markdown du résidu (retour au texte brut, O(n) garanti) : le coût d'un
+// rendu markdown du résidu étant proportionnel à sa longueur et re-payé à
+// chaque tic de `BL_STREAM_RENDER_MIN_MS`, un résidu pathologique de plusieurs
+// centaines de Ko ferait sinon du O(tail²) sur la durée du flux. 20 000
+// caractères ≈ un écran de code très dense : bien au-delà de la taille d'un
+// bloc ordinaire, bien en deçà du seuil de gêne perceptible.
+var BL_STREAM_TAIL_MARKDOWN_MAX_CHARS = 20000;
+
+// Rendu de flux INCRÉMENTAL (brique holaf `HolafChatMarkdown`) :
+//   * `push(delta)` ne renvoie QUE les blocs nouveaux et COMPLETS → ils sont
+//     accumulés et rendus UNE fois (jamais de re-parse, aucun doublon) ;
+//   * ce qui n'est pas encore résolu (bloc ouvert) reste dans `tail`. Il est
+//     rendu « COMME S'IL ÉTAIT FINAL » (`toHtml(tail)`), pas en texte brut :
+//     une liste, un bloc de code ou un paragraphe déjà lisible apparaît donc
+//     FORMATÉ pendant le flux, et non en texte plat jusqu'à la fin du bloc.
+//     Seul le résidu est re-parsé à chaque tic (tail borné au bloc en cours) :
+//     les blocs stables, eux, restent rendus une seule fois — c'est le gain
+//     du parseur incrémental, et c'est strictement mieux que l'ancien rendu
+//     qui re-parsait le message ENTIER à chaque tic ;
+//   * au-delà de `BL_STREAM_TAIL_MARKDOWN_MAX_CHARS`, garde-fou : retour au
+//     texte brut (`renderTail`) pour ne jamais payer un rendu quadratique ;
+//   * `flush()` en fin de flux résout le résidu : le HTML final est alors
+//     EXACTEMENT `toHtml(texteComplet)`, donc identique au message définitif ;
+//   * l'ENTRÉE du parseur est bornée comme la SORTIE : les deltas sont tamponnés
+//     (`buf`) et poussés par `drain()`, donc au plus une fois par
+//     `BL_STREAM_RENDER_MIN_MS` — plus une dernière poussée en fin de flux.
+//     Sans ce tampon, `push()` (qui re-scanne tout le résidu : O(tail)) coûtait
+//     O(tail) PAR DELTA alors que le rendu était déjà borné.
 function _blobbyMakeStreamRenderer(container) {
     var el = null;
-    var buf = '';
     var lastPaint = 0;
     var pending = null;
+    var parser = null;      // parseur incrémental (un par flux)
+    var blocks = [];        // blocs stables, dans l'ordre d'arrivée
+    var rendered = 0;       // blocs déjà inclus dans `stableHtml`
+    var stableHtml = '';    // HTML des blocs stables (chaque bloc rendu 1 fois)
+    var tail = '';          // résidu encore incomplet (bloc ouvert)
+    var buf = '';           // deltas reçus, PAS encore poussés dans le parseur
+
+    // Désarme le rendu différé. Appelée avant TOUTE peinture et à la fin de
+    // flux : un timer survivant peindrait une bulle déjà retirée (bulle fantôme
+    // dans le miroir) et garderait le renderer en vie après le tour.
+    function clearPending() {
+        if (pending) { clearTimeout(pending); pending = null; }
+    }
+
+    // Ajoute des blocs SANS jamais réémettre les précédents.
+    function addBlocks(list) {
+        if (!list || !list.length) return;
+        for (var i = 0; i < list.length; i++) blocks.push(list[i]);
+    }
+
+    // Pousse dans le parseur TOUT ce qui est tamponné, en UN SEUL appel. Seuls
+    // appelants : `paint()` (donc au plus un lot par tic de cadence) et la fin
+    // de flux. Concaténer les deltas ne change RIEN au résultat (le parseur
+    // recolle un « \r\n » coupé entre deux deltas ; son offset est monotone,
+    // donc les blocs émis sont les mêmes, dans le même ordre) : seule la
+    // FRÉQUENCE du re-scan du résidu change (O(tail) par lot au lieu de
+    // O(tail) par delta).
+    function drain() {
+        if (!parser || buf === '') return;
+        var piece = buf;
+        buf = '';
+        var step = parser.push(piece);
+        if (step) {
+            addBlocks(step.blocks);
+            tail = (typeof step.tail === 'string') ? step.tail : '';
+        }
+    }
+
+    // HTML du résidu : rendu markdown « comme si le tail était final » (une
+    // liste partielle s'affiche donc DÉJÀ comme une liste), avec repli sur le
+    // texte brut au-delà du seuil de sécurité — cf.
+    // `BL_STREAM_TAIL_MARKDOWN_MAX_CHARS`. Un échec du rendu ne doit jamais
+    // casser le flux : on retombe alors sur le texte brut, qui ne peut pas
+    // échouer.
+    function tailHtml() {
+        if (tail === '') return '';
+        if (tail.length > BL_STREAM_TAIL_MARKDOWN_MAX_CHARS) {
+            return HolafChatMarkdown.renderTail(tail);
+        }
+        try {
+            return HolafChatMarkdown.toHtml(tail);
+        } catch (e) {
+            return HolafChatMarkdown.renderTail(tail);
+        }
+    }
+
+    // HTML affiché = blocs stables accumulés + résidu. Le rendu des blocs est
+    // incrémental (seuls les NOUVEAUX blocs sont rendus) ; `renderBlocks` étant
+    // une concaténation pure, le résultat est identique à un rendu complet de
+    // `blocks`. Seul `tail` est re-rendu à chaque appel, et il est borné au
+    // bloc en cours — d'où le garde-fou de taille ci-dessus.
+    function html() {
+        if (rendered < blocks.length) {
+            stableHtml += HolafChatMarkdown.renderBlocks(blocks.slice(rendered));
+            rendered = blocks.length;
+        }
+        return stableHtml + tailHtml();
+    }
+
     function paint() {
-        if (!el) return;
-        pending = null;
+        clearPending();
+        if (!el) { buf = ''; return; }
         lastPaint = (typeof Date !== 'undefined' && Date.now) ? Date.now() : 0;
-        el.innerHTML = _blobbyMarkdownToHtml(buf);
+        drain();
+        el.innerHTML = html();
         container.scrollTop = container.scrollHeight;
         // Fenêtre déportée : MÊME bulle, publiée au rythme déjà borné ci-dessus
         // (aucun rendu ni envoi par jeton — cf. BL_STREAM_RENDER_MIN_MS).
         _blobbyMirrorPublishStream(el.outerHTML);
     }
+
+    // Fin de flux / abandon : purge le timer, remet le rendu à zéro (aucun état
+    // résiduel d'un tour d'outil au suivant) et retire la bulle des deux fenêtres.
+    function teardown() {
+        clearPending();
+        parser = null; blocks = []; rendered = 0; stableHtml = ''; tail = ''; buf = '';
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+        el = null; lastPaint = 0;
+        _blobbyMirrorPublishStream(''); // retire la bulle de flux des deux fenêtres
+    }
+
     return function (piece) {
         if (piece === null) {
-            if (pending) { clearTimeout(pending); pending = null; }
-            if (el && el.parentNode) el.parentNode.removeChild(el);
-            el = null; buf = ''; lastPaint = 0;
-            _blobbyMirrorPublishStream(''); // retire la bulle de flux des deux fenêtres
+            // Fin de flux (normale ou ABANDON) : on ne PEINT PLUS le message
+            // complet avant `teardown()`. Le message définitif est rendu UNE
+            // fois par `_addChatMessage` : peindre ici produisait un rendu
+            // complet jeté aussitôt et faisait apparaître puis disparaître une
+            // bulle fantôme dans la fenêtre miroir. Le tampon restant est
+            // quand même poussé et le résidu résolu (aucun jeton perdu, état du
+            // parseur exact) — mais rien n'est peint.
+            // Aperçu partiel en cas d'ABANDON : NON conservé (choix explicite).
+            // La bulle de flux est TEMPORAIRE par contrat (jamais écrite dans
+            // l'historique) et l'abandon affiche son propre message
+            // (`_blobbyInterruptedText`) ; si un aperçu partiel devait un jour
+            // être gardé, c'est ICI et seulement ici qu'il faudrait peindre
+            // (après `drain()` et `flush()`).
+            drain();
+            if (parser) parser.flush();
+            teardown();
             return;
         }
         if (!el) {
@@ -805,7 +949,15 @@ function _blobbyMakeStreamRenderer(container) {
             });
             container.appendChild(el);
         }
-        buf += (piece === undefined || piece === null) ? '' : String(piece);
+        if (!parser) parser = HolafChatMarkdown.createBlockParser();
+        // I1 — TAMPON : le delta est seulement ACCUMULÉ. Le parseur ne le verra
+        // qu'à la prochaine peinture (`drain()`), donc au plus une fois par
+        // `BL_STREAM_RENDER_MIN_MS` : `push()` re-scanne tout le résidu
+        // (O(tail)), et un push par delta coûtait O(tail) PAR DELTA — mesuré
+        // 876 ms cumulés sur un bloc jamais refermé de 39 Ko (3900 deltas de
+        // 10 c), contre 77 ms avec un lot de 12 et 37 ms avec un lot de 24. Le
+        // rendu, lui, était déjà borné : l'entrée l'est maintenant aussi.
+        buf += (piece === undefined ? '' : String(piece));
         var now = (typeof Date !== 'undefined' && Date.now) ? Date.now() : 0;
         var wait = BL_STREAM_RENDER_MIN_MS - (now - lastPaint);
         if (wait <= 0) {
@@ -813,7 +965,7 @@ function _blobbyMakeStreamRenderer(container) {
             return;
         }
         // Jetons trop rapprochés : UN SEUL rendu différé, coalescé (jamais une
-        // file de timers) — le dernier état du tampon est toujours rendu.
+        // file de timers) — le dernier état accumulé est toujours rendu.
         if (pending) return;
         pending = setTimeout(function () { pending = null; paint(); }, wait);
     };
@@ -971,13 +1123,18 @@ function _blobbyAbortTurn() {
 // Estimation du fil côté navigateur (~4 caractères/token). Indicative : elle
 // n'a de sens QUE comparée à une vraie fenêtre de contexte ; si celle-ci est
 // inconnue, la barre affiche « ? max » — jamais de repli chiffré inventé.
+// La COLLECTE du texte reste ici (nœuds `.blobby-msg` du fil) ; le CALCUL est
+// celui de la brique holaf (`HolafChatTurn.estimateTokens`, ~4 c/token), pour
+// que panneau, popup et les autres chats comptent de la même façon.
 function _blobbyEstimateTokens(container) {
     if (!container) return 0;
-    var totalChars = 0;
+    var parts = [];
     container.querySelectorAll('.blobby-msg').forEach(function(el) {
-        totalChars += (el.textContent || '').length;
+        parts.push(el.textContent || '');
     });
-    return Math.round(totalChars / 4);
+    // Concaténation SANS séparateur : la somme des longueurs est identique au
+    // comptage historique (aucun décalage de valeur dans la barre).
+    return HolafChatTurn.estimateTokens(parts.join(''));
 }
 
 // Met à jour la barre à partir de dataset.maxCtx / dataset.ctxSource (valeur et
@@ -1099,294 +1256,50 @@ function _blobbyConfirmForgetAll() {
 
 try { _blobbyLocalMemories = JSON.parse(localStorage.getItem('blobbyLocalMemories')) || []; } catch {}
 
-
-
-
-
-
 // ── RENDU MARKDOWN du chat — UNE seule implémentation, panneau ET popup ──
-// Le panneau rend ici ; la popup miroir reçoit le HTML DÉJÀ rendu par
-// BroadcastChannel et ne re-rend RIEN (aucun second parseur, donc aucune
-// divergence possible entre les deux modes d'affichage).
+// Le parseur maison (≈ 280 lignes : `_blobbyMdInline`, `_blobbyMdStartsBlock`,
+// tableaux, `_BL_MD`…) a été REMPLACÉ par la brique vendorisée
+// `js/vendor/holaf/holaf-chat-markdown.js` (holaf-lib 0.1.0) : même couverture
+// (titres #→######, gras **/__, italique */_, barré ~~, `code inline`, blocs
+// ```langage avec classe language-*, listes à puces et numérotées, liens
+// [texte](url "titre"), citations >, tableaux alignés :---/---:/:---:,
+// séparateurs, sauts de ligne et paragraphes) et MÊMES limites assumées
+// (images non rendues — aucun <img>, pas de requête tierce pilotée par un
+// message —, listes imbriquées, liens de référence, HTML brut, blocs indentés).
 //
-// COUVERT : titres #→######, gras (**/__), italique (*/_), barré (~~),
-// `code inline`, blocs de code ```langage (classe language-*), listes à puces
-// (- * +) et numérotées (1. / 1)), liens [texte](url "titre"), citations (>),
-// tableaux (avec alignement :---/---:/:---:), séparateurs (--- / *** / ___),
-// sauts de ligne et paragraphes.
-// NON COUVERT (assumé, pas de dépendance ajoutée) : images (aucun <img> : pas
-// de requête tierce pilotée par un message), listes IMBRIQUÉES, liens de
-// référence [x][1], notes de bas de page, HTML brut (il est ÉCHAPPÉ, jamais
-// interprété), blocs de code indentés (4 espaces).
+// Pourquoi : la popup miroir reçoit du HTML DÉJÀ rendu (elle n'embarque aucun
+// parseur, donc aucune divergence possible), et ce même parseur est désormais
+// PARTAGÉ avec les autres hôtes holaf (Pi-Web, Yuki) — un seul code à maintenir.
 //
 // SÉCURITÉ (non négociable — le texte vient d'un LLM, donc potentiellement
-// d'une page web hostile via read_page) :
-//   * TOUT le texte est échappé (& < > " ') AVANT la génération : aucune
-//     balise fournie par le modèle n'est conservée, `<script>` reste du texte ;
-//   * l'HTML produit ne contient que des balises écrites ICI ;
-//   * seuls les schémas http(s), mailto et tel (ou une ancre #) sont acceptés
-//     pour un lien — `javascript:`, `data:`, `vbscript:`, `file:` et les URL
-//     relatives sont rendues en TEXTE (pas d'ancre du tout) ;
-//   * tout lien porte target="_blank" rel="noopener noreferrer" ;
-//   * aucun attribut d'événement (on*) n'est jamais généré.
-// Les styles sont INLINE (aucune feuille de style à dupliquer dans la popup) :
-// les deux modes rendent donc identiquement par construction.
-var _BL_MD = {
-    p: 'margin:0 0 6px;',
-    quote: 'margin:6px 0;padding:2px 8px;border-left:3px solid #555;color:#cbd5e1;',
-    pre: 'margin:6px 0;padding:8px;background:#111;border:1px solid #333;border-radius:6px;overflow-x:auto;font-size:11px;',
-    code: 'background:#111;padding:1px 4px;border-radius:3px;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;',
-    preCode: 'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;',
-    a: 'color:var(--aih-accent, #D8700D);text-decoration:underline;',
-    ul: 'margin:4px 0 6px;padding-left:20px;',
-    ol: 'margin:4px 0 6px;padding-left:22px;',
-    li: 'margin:1px 0;',
-    table: 'border-collapse:collapse;width:100%;font-size:11px;margin:6px 0;',
-    th: 'border:1px solid #444;padding:4px 8px;background:#2a2a2e;color:#FF8F00;',
-    td: 'border:1px solid #444;padding:4px 8px;',
-    hr: 'border:0;border-top:1px solid #444;margin:8px 0;'
-};
-
-/** Échappement HTML de toute donnée non fiable (source unique du rendu). */
-function _blobbyEscapeHtml(value) {
-    return String(value === undefined || value === null ? '' : value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-}
-
-// Schémas autorisés d'un lien. Tout le reste (javascript:, data:, vbscript:,
-// file:, URL relative, //hôte) est refusé → le libellé reste du TEXTE.
-function _blobbySafeUrl(url) {
-    var s = String(url === undefined || url === null ? '' : url).trim();
-    // Caractères de contrôle : `java\tscript:` ne doit pas passer.
-    s = s.replace(/[\u0000-\u001f\u007f]/g, '');
-    if (!s) return '';
-    if (/^(https?:\/\/|mailto:|tel:)/i.test(s)) return s;
-    if (s.charAt(0) === '#' && s.length > 1) return s;
-    return '';
-}
-
-// Styles de titre (taille décroissante) — calculés ici, pas de CSS externe.
-function _blobbyHeadingStyle(level) {
-    var sizes = [15, 14, 13, 12, 12, 12];
-    return 'margin:8px 0 4px;font-weight:700;color:#FF8F00;font-size:' + sizes[Math.min(level, 6) - 1] + 'px;';
-}
+// d'une page web hostile via read_page) : elle est NORMATIVE dans la brique et
+// inchangée ici — TOUT le texte est échappé (& < > " '), l'HTML produit ne
+// contient que des balises écrites par la brique, seuls http(s), mailto, tel et
+// une ancre # sont acceptés dans un href (`javascript:`, `data:`, `vbscript:`,
+// `file:`, `//hôte` et les URL relatives restent du TEXTE), tout lien porte
+// target="_blank" rel="noopener noreferrer", aucun attribut d'événement n'est
+// généré, et les styles sont INLINE (aucune feuille à publier vers la popup).
+//
+// Point d'entrée UNIQUE du module pour le rendu markdown. L'échappement
+// (`HolafChatMarkdown.escapeHtml`) et la validation d'URL
+// (`HolafChatMarkdown.safeUrl`) sont fournis par la brique et appelés PAR ELLE
+// pendant le rendu : ce fichier n'a plus de façade locale les recopiant. Les
+// deux façades de délégation (`_blobbyEscapeHtml`, `_blobbySafeUrl`) n'avaient
+// plus AUCUN appelant depuis le remplacement du parseur maison et n'étaient
+// atteignables ni par `window.BlobbyCompanion` ni par `window.Blobby` : elles
+// ont été SUPPRIMÉES (dette inutile) plutôt que testées. Ne PAS réintroduire de
+// réimplémentation locale : leur effet (échappement & < > " ', schémas
+// http(s)/mailto/tel/# acceptés, javascript:/data:/file://hôte refusés) est
+// couvert de bout en bout par js/test_blobby_chat_markdown.mjs (b) et par la
+// suite de holaf-lib.
 
 /**
- * Rend une ligne/segment en INLINE (gras, italique, code, liens, barré).
- * Les constructions protégées (code, lien) sont remplacées par des jetons
- * \u0000N\u0000 AVANT l'échappement, qui ne contient ni `*` ni `_` : les
- * expressions d'emphase ne peuvent donc pas entrer dans une balise générée.
- */
-function _blobbyMdInline(raw, depth) {
-    var level = depth || 0;
-    if (level > 3) return _blobbyEscapeHtml(raw); // borne anti-récursion
-    var slots = [];
-    function slot(html) {
-        slots.push(html);
-        return '\u0000' + (slots.length - 1) + '\u0000';
-    }
-    var text = String(raw === undefined || raw === null ? '' : raw);
-
-    // 1. `code inline` (jamais interprété à l'intérieur)
-    text = text.replace(/`([^`\n]+)`/g, function (m, code) {
-        return slot('<code style="' + _BL_MD.code + '">' + _blobbyEscapeHtml(code) + '</code>');
-    });
-
-    // 2. [texte](url "titre") — URL validée, libellé re-rendu (borné)
-    //    L'URL accepte UN niveau de parenthèses imbriquées (`javascript:alert(1)`,
-    //    URL Wikipédia « …_(homonymie) ») pour ne pas laisser de « ) » orphelin.
-    text = text.replace(/\[([^\]\n]*)\]\(\s*([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\s*(?:"([^"]*)")?\s*\)/g,
-        function (m, label, url, title) {
-        var safe = _blobbySafeUrl(url);
-        if (!safe) return slot(_blobbyMdInline(label, level + 1)); // URL refusée
-        var attrs = ' href="' + _blobbyEscapeHtml(safe) + '" target="_blank" rel="noopener noreferrer"';
-        if (title) attrs += ' title="' + _blobbyEscapeHtml(title) + '"';
-        return slot('<a' + attrs + ' style="' + _BL_MD.a + '">' + _blobbyMdInline(label, level + 1) + '</a>');
-    });
-
-    // 3. Échappement du texte restant (aucune balise du modèle ne survit)
-    var out = _blobbyEscapeHtml(text);
-
-    // 4. Emphase (sur du texte déjà échappé : `&lt;` ne gêne aucune règle)
-    out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
-    out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-    out = out.replace(/(^|[^\w_])_([^_\n]+)_(?![\w_])/g, '$1<em>$2</em>');
-    out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
-
-    // 5. Restauration des jetons protégés
-    return out.replace(/\u0000(\d+)\u0000/g, function (m, idx) {
-        var html = slots[parseInt(idx, 10)];
-        return html === undefined ? '' : html;
-    });
-}
-
-// Une ligne commence-t-elle un BLOC (donc termine le paragraphe en cours) ?
-function _blobbyMdStartsBlock(line) {
-    if (!line || !line.trim()) return true;
-    if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) return true;
-    if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
-    if (/^\s{0,3}>/.test(line)) return true;
-    if (/^\s{0,3}([-*+]|\d+[.)])\s+/.test(line)) return true;
-    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) return true;
-    if (_blobbyMdIsTableSeparator(line)) return true;
-    return false;
-}
-
-// Ligne de séparation de tableau : | --- | :---: | … (au moins une barre)
-function _blobbyMdIsTableSeparator(line) {
-    var s = String(line || '').trim();
-    if (s.indexOf('-') < 0) return false;
-    return /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(s);
-}
-
-// Cellules d'une ligne de tableau (barres de tête/queue tolérées).
-function _blobbyMdSplitRow(line) {
-    var s = String(line || '').trim();
-    if (s.charAt(0) === '|') s = s.slice(1);
-    if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
-    var cells = s.split('|');
-    for (var i = 0; i < cells.length; i++) cells[i] = cells[i].trim();
-    return cells;
-}
-
-// Alignement d'une colonne d'après la ligne de séparation (-, :---, ---:, :---:).
-function _blobbyMdAlign(sepCell) {
-    var c = String(sepCell || '').trim();
-    var left = c.charAt(0) === ':';
-    var right = c.charAt(c.length - 1) === ':';
-    if (left && right) return 'center';
-    if (right) return 'right';
-    if (left) return 'left';
-    return '';
-}
-
-/**
- * Markdown borné → HTML SÛR (balises générées ici uniquement).
+ * Markdown borné → HTML SÛR (balises générées par la brique uniquement).
  * @param {string} md texte source (LLM ou page web : NON fiable)
  * @returns {string} HTML échappé, prêt pour innerHTML en toute sécurité.
  */
 function _blobbyMarkdownToHtml(md) {
-    if (md === undefined || md === null) return '';
-    var src = String(md).replace(/\r\n?/g, '\n');
-    if (!src.trim()) return '';
-    var lines = src.split('\n');
-    var out = [];
-    var i = 0;
-
-    while (i < lines.length) {
-        var line = lines[i];
-
-        // ── Bloc de code (``` ou ~~~) : contenu littéral, jamais interprété ──
-        var fence = /^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+#.-]*)\s*$/.exec(line);
-        if (fence) {
-            var marker = fence[1].charAt(0);
-            var lang = String(fence[2] || '').replace(/[^A-Za-z0-9_+#.-]/g, '');
-            var code = [];
-            i++;
-            while (i < lines.length && !(new RegExp('^\\s{0,3}' + marker + '{3,}\\s*$')).test(lines[i])) {
-                code.push(lines[i]);
-                i++;
-            }
-            if (i < lines.length) i++; // ligne de fermeture consommée
-            out.push('<pre style="' + _BL_MD.pre + '"><code'
-                + (lang ? ' class="language-' + lang + '"' : '')
-                + ' style="' + _BL_MD.preCode + '">'
-                + _blobbyEscapeHtml(code.join('\n')) + '</code></pre>');
-            continue;
-        }
-
-        // ── Ligne vide ──
-        if (!line.trim()) { i++; continue; }
-
-        // ── Séparateur ──
-        if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
-            out.push('<hr style="' + _BL_MD.hr + '">');
-            i++;
-            continue;
-        }
-
-        // ── Titre #…###### ──
-        var heading = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
-        if (heading) {
-            var lvl = heading[1].length;
-            out.push('<h' + lvl + ' style="' + _blobbyHeadingStyle(lvl) + '">'
-                + _blobbyMdInline(heading[2]) + '</h' + lvl + '>');
-            i++;
-            continue;
-        }
-
-        // ── Citation > ──
-        if (/^\s{0,3}>/.test(line)) {
-            var quoted = [];
-            while (i < lines.length && /^\s{0,3}>/.test(lines[i])) {
-                quoted.push(_blobbyMdInline(lines[i].replace(/^\s{0,3}>\s?/, '')));
-                i++;
-            }
-            out.push('<blockquote style="' + _BL_MD.quote + '">' + quoted.join('<br>') + '</blockquote>');
-            continue;
-        }
-
-        // ── Tableau : en-tête + ligne de séparation + corps ──
-        if (line.indexOf('|') >= 0 && i + 1 < lines.length && _blobbyMdIsTableSeparator(lines[i + 1])) {
-            var headCells = _blobbyMdSplitRow(line);
-            var seps = _blobbyMdSplitRow(lines[i + 1]);
-            var aligns = [];
-            for (var c = 0; c < headCells.length; c++) aligns.push(_blobbyMdAlign(seps[c]));
-            var html = '<table style="' + _BL_MD.table + '"><thead><tr>';
-            for (var hc = 0; hc < headCells.length; hc++) {
-                html += '<th style="' + _BL_MD.th + 'text-align:' + (aligns[hc] || 'left')
-                    + ';">' + _blobbyMdInline(headCells[hc]) + '</th>';
-            }
-            html += '</tr></thead><tbody>';
-            i += 2;
-            while (i < lines.length && lines[i].indexOf('|') >= 0 && lines[i].trim()) {
-                var rowCells = _blobbyMdSplitRow(lines[i]);
-                html += '<tr>';
-                for (var rc = 0; rc < headCells.length; rc++) {
-                    html += '<td style="' + _BL_MD.td + (aligns[rc] ? 'text-align:' + aligns[rc] + ';' : '')
-                        + '">' + _blobbyMdInline(rowCells[rc] === undefined ? '' : rowCells[rc]) + '</td>';
-                }
-                html += '</tr>';
-                i++;
-            }
-            out.push(html + '</tbody></table>');
-            continue;
-        }
-
-        // ── Liste à puces / numérotée (un seul niveau : voir limite assumée) ──
-        var listItem = /^\s{0,3}([-*+]|\d+[.)])\s+(.*)$/.exec(line);
-        if (listItem) {
-            var ordered = /\d/.test(listItem[1].charAt(0));
-            var tag = ordered ? 'ol' : 'ul';
-            var items = [];
-            while (i < lines.length) {
-                var it = /^\s{0,3}([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
-                if (!it) break;
-                if (/\d/.test(it[1].charAt(0)) !== ordered) break;
-                items.push('<li style="' + _BL_MD.li + '">' + _blobbyMdInline(it[2]) + '</li>');
-                i++;
-            }
-            out.push('<' + tag + ' style="' + (ordered ? _BL_MD.ol : _BL_MD.ul) + '">'
-                + items.join('') + '</' + tag + '>');
-            continue;
-        }
-
-        // ── Paragraphe (les sauts de ligne internes deviennent <br>) ──
-        var para = [];
-        while (i < lines.length && !_blobbyMdStartsBlock(lines[i])) {
-            para.push(_blobbyMdInline(lines[i]));
-            i++;
-        }
-        if (!para.length) { i++; continue; } // ligne non reconnue : jamais perdue en boucle
-        out.push('<p style="' + _BL_MD.p + '">' + para.join('<br>') + '</p>');
-    }
-
-    return out.join('');
+    return HolafChatMarkdown.toHtml(md);
 }
 
 // ── Populate Blobby tab in AIH settings modal ──
