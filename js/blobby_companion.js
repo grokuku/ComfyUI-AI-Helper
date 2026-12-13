@@ -25,10 +25,13 @@ import BlobbyTools from "./blobby_tools.js";
 //     (`createBlockParser`) + rendu HTML SÛR (`toHtml`, `renderBlocks`,
 //     `renderTail`, `escapeHtml`, `safeUrl`). Remplace le parseur maison qui
 //     recalculait le HTML entier à chaque jeton.
-//   * `holaf-chat-turn.js` → `HolafChatTurn` : machine à états du TOUR de chat.
-//     N'est utilisée QUE pour `estimateTokens(texte)` pour l'instant (barre de
-//     contexte) ; le reste (labels d'activité, états du tour) est prévu en
-//     PHASE B et n'est pas encore branché ici.
+//   * `holaf-chat-turn.js` → `HolafChatTurn` : machine à états du TOUR de chat
+//     (idle → streaming → stalled/retrying → aborted/error/settled + son
+//     AbortController). Elle PILOTE le cycle de vie du tour (ouverture,
+//     abandon, clôture, libellés d'activité) ; l'hôte garde le DOM, les
+//     messages, les outils ET le watchdog d'inactivité par morceau (qui vit
+//     dans `_blobbyLlmStream`, cf. le bloc « Contrôle du TOUR de chat »).
+//     Elle fournit aussi `estimateTokens` (barre de contexte).
 // EFFET DE BORD À CONNAÎTRE : les briques du kit sont des fichiers DUAL — en
 // plus de leurs exports ESM, elles posent des GLOBALS sur la page HÔTE dès
 // l'import : `window.HolafChatMarkdown` et `window.HolafChatTurn`. C'est voulu
@@ -976,12 +979,39 @@ function _blobbyMakeStreamRenderer(container) {
 // exécution d'outil(s), tours d'outils successifs. Tant qu'un tour est actif :
 //   - l'indicateur d'activité animé est VISIBLE (jamais un résidu après la fin) ;
 //   - le bouton d'envoi devient ⏹ Stop et permet d'ABANDONNER le tour.
-// L'état est GLOBAL au module et unique : un seul tour à la fois.
-var _blobbyTurn = null;          // { container, controller, aborted, ended, toolActive }
+// Un seul tour à la fois (état GLOBAL au module).
+//
+// Le CYCLE DE VIE du tour est tenu par la brique holaf `HolafChatTurn`
+// (machine à états idle → streaming → stalled/retrying → aborted/error/
+// settled, avec son AbortController). Ce qui RESTE ici, et POURQUOI :
+//   * `_blobbyTurn` = l'HÔTE du tour : conteneur d'affichage + `toolActive`
+//     (la brique ne connaît ni le DOM, ni les messages, ni les outils) ;
+//   * le WATCHDOG D'INACTIVITÉ vit dans `_blobbyLlmStream`, PAS dans la brique
+//     (d'où `autoAbortOnIdle: false`). NE PAS le rapatrier dans la brique :
+//     (1) c'est LUI qui distingue un ABANDON utilisateur (`turn_aborted`) d'un
+//         SILENCE (`stream_idle`) et qui porte le message `bl.llmIdle` —
+//         l'inverser confondrait les deux causes à l'écran ;
+//     (2) il est réarmé par CHAQUE octet reçu (keepalives compris) alors que
+//         la brique ne voit que les deltas de CONTENU : elle signalerait un
+//         faux « stalled » sur un flux keepalivé sans jeton ;
+//     (3) son câblage `arm()` / `reader.read()` / `disarm()` est un contrat de
+//         non-régression figé (js/test_blobby_chat_idle_timeout.mjs).
+//     La brique garde son watchdog pour l'AFFICHAGE seul (`stalled`), jamais
+//     pour couper un flux.
+var _blobbyTurn = null;          // HÔTE : { container, toolActive, outcome, error }
+var _blobbyTurnHandle = null;    // brique du tour courant (recréée à CHAQUE tour)
 var _blobbyChatSendBtn = null;   // bouton d'envoi de la modale ouverte (null hors modale)
 
+// États de la brique où le tour est TERMINÉ (tout le reste = tour vivant).
+var _BLOBBY_TURN_ENDED_STATES = { idle: 1, settled: 1, error: 1 };
+
+// État courant de la brique ('idle' hors tour).
+function _blobbyTurnState() {
+    return _blobbyTurnHandle ? _blobbyTurnHandle.getState().state : 'idle';
+}
+
 function _blobbyTurnActive() {
-    return !!(_blobbyTurn && !_blobbyTurn.ended);
+    return !!(_blobbyTurn && _blobbyTurnHandle && !_BLOBBY_TURN_ENDED_STATES[_blobbyTurnState()]);
 }
 
 // Erreur d'abandon : CODE dédié, jamais confondu avec stream_idle ou http_error.
@@ -990,23 +1020,31 @@ function _blobbyAbortError() {
 }
 
 // Vrai si le tour courant a été abandonné : garde AVANT chaque étape (aucun
-// tour d'outil suivant n'est lancé après un abandon).
+// tour d'outil suivant n'est lancé après un abandon). DEUX clauses : l'état
+// `aborted` de la brique ET le signal — un tour dont le signal est avorté l'est
+// même si l'état a déjà bougé (ex. `stalled` avant l'abandon).
 function _blobbyTurnAborted() {
-    if (!_blobbyTurn) return false;
-    if (_blobbyTurn.aborted) return true;
-    var c = _blobbyTurn.controller;
-    return !!(c && c.signal && c.signal.aborted);
+    if (!_blobbyTurn || !_blobbyTurnHandle) return false;
+    if (_blobbyTurnState() === 'aborted') return true;
+    var signal = _blobbyTurnHandle.getSignal();
+    return !!(signal && signal.aborted === true);
 }
 
 // Signal d'abandon passé au streaming et à la boucle d'outils (undefined hors tour).
 function _blobbyTurnSignal() {
-    return _blobbyTurnActive() && _blobbyTurn.controller ? _blobbyTurn.controller.signal : undefined;
+    if (!_blobbyTurnActive()) return undefined;
+    return _blobbyTurnHandle.getSignal();
 }
 
 // Message d'interruption, distinct du message d'inactivité (bl.llmIdle). Si un
-// outil était en vol AU MOMENT de l'abandon, on prévient qu'il peut finir seul.
+// outil était en vol AU MOMENT de l'abandon, on prévient qu'il peut finir seul
+// (`abortedDuringTool` est mémorisé par la brique sur `abort({ duringTool })`).
 function _blobbyInterruptedText() {
-    var note = (_blobbyTurn && _blobbyTurn.abortedDuringTool) ? (' ' + t('bl.interruptedNote')) : '';
+    var duringTool = false;
+    if (_blobbyTurnHandle) {
+        try { duringTool = !!_blobbyTurnHandle.getState().abortedDuringTool; } catch (e) { duringTool = false; }
+    }
+    var note = duringTool ? (' ' + t('bl.interruptedNote')) : '';
     return t('bl.interrupted') + note;
 }
 
@@ -1040,31 +1078,55 @@ function _blobbyActivityEl(container, create) {
 
 // Affiche (text != null) ou masque (text == null) l'indicateur d'activité.
 // Masquage TOUJOURS effectué en fin de tour — aucun indicateur fantôme.
+//
+// DÉDOUBLONNAGE PAR TEXTE (indispensable) : `_blobbyDeltaSink` alimente la
+// brique à CHAQUE delta et son onChange repasse ici à chaque jeton. Or
+// `labels.thinking` et `labels.generating` résolvent le MÊME libellé : sans ce
+// filtre on réécrivait la même chaîne (textContent + classList + style) et on
+// republiait la fenêtre déportée (cloneNode + outerHTML + postMessage) pour
+// chaque jeton du flux. On ne rend QUE si la valeur change ; un état identique
+// sort AVANT toute écriture DOM et avant `_blobbyMirrorPublishState`.
+// Le filtre est bien par TEXTE (jamais par événement) : après un libellé
+// PARAMÉTRÉ posé par l'hôte (`bl.toolRunning{name}`), la transition suivante
+// porte un autre texte et réécrit donc le libellé comme avant.
 function _blobbySetActivity(container, text) {
     var el = _blobbyActivityEl(container, text != null);
     if (!el) return;
     var label = el.querySelector('.blobby-activity-label');
-    if (text == null) {
-        // La barre RESTE affichée au repos : elle porte le compteur de tokens à
-        // droite. Seuls les points + libellé d'activité se masquent (cf. CSS
-        // .on) ; le compteur, lui, reste lisible (visuellement ET a11y).
-        el.classList.remove('on');
-        el.style.display = 'flex';
-        if (label) { label.textContent = ''; label.setAttribute('aria-hidden', 'true'); }
-    } else {
-        if (label) { label.textContent = text; label.removeAttribute('aria-hidden'); }
-        el.classList.add('on');
-        el.style.display = 'flex';
+    // La barre RESTE affichée au repos : elle porte le compteur de tokens à
+    // droite. Seuls les points + libellé d'activité se masquent (cf. CSS .on) ;
+    // le compteur, lui, reste lisible (visuellement ET a11y).
+    el.style.display = 'flex';
+    var nextOn = (text != null);
+    var nextText = nextOn ? String(text) : '';
+    var nextHidden = nextOn ? null : 'true';
+    var prevOn = el.classList.contains('on');
+    var prevText = label ? (label.textContent || '') : '';
+    var prevHidden = label ? label.getAttribute('aria-hidden') : null;
+    if (prevOn === nextOn && prevText === nextText && prevHidden === nextHidden) return;
+    if (label) {
+        if (prevText !== nextText) label.textContent = nextText;
+        if (nextHidden === null) label.removeAttribute('aria-hidden');
+        else label.setAttribute('aria-hidden', nextHidden);
     }
+    el.classList.toggle('on', nextOn);
     // Fenêtre déportée (no-op si fermée) : même barre, même libellé.
     _blobbyMirrorPublishState();
 }
 
 // Synchronise le bouton d'envoi : ➤ quand rien ne tourne, ⏹ Stop pendant un tour.
+// L'état DÉJÀ RENDU est mémorisé sur le bouton (`dataset.turnState`) : appelé à
+// chaque delta par l'onChange du tour, il ne réécrit plus le bouton ni ne
+// republie la fenêtre déportée tant que ➤/⏹ n'a pas changé (même famille de
+// régression de coût que le dédoublonnage de `_blobbySetActivity`).
 function _blobbySyncSendBtn() {
     var btn = _blobbyChatSendBtn;
     if (!btn) return;
     var active = _blobbyTurnActive();
+    var rendered = active ? 'on' : 'off';
+    var current = btn.dataset ? btn.dataset.turnState : null;
+    if (current === rendered) return;
+    if (btn.dataset) btn.dataset.turnState = rendered;
     btn.textContent = active ? t('bl.stop') : '➤';
     btn.title = active ? t('bl.stopTitle') : t('bl.sendTitle');
     btn.setAttribute('aria-label', btn.title);
@@ -1075,31 +1137,147 @@ function _blobbySyncSendBtn() {
     _blobbyMirrorPublishState();
 }
 
-// Ouvre un tour : arme l'indicateur + le bouton ⏹ Stop et fournit l'AbortController.
-function _blobbyTurnBegin(container) {
-    // Un tour résiduel (jamais terminé proprement) est nettoyé d'abord : aucun
-    // indicateur ni timer fantôme ne survit d'un envoi à l'autre.
-    if (_blobbyTurn) _blobbyTurnEnd();
-    var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    _blobbyTurn = {
-        container: container || null,
-        controller: controller,
-        aborted: false,
-        ended: false,
-        toolActive: false,
-    };
-    _blobbySetActivity(container, t('bl.thinking'));
-    _blobbySyncSendBtn();
-    return _blobbyTurn;
+// Résout un libellé de la brique : une FONCTION est appelée ICI (au moment de
+// la transition) — la langue courante est donc respectée en session. Attention :
+// la brique 0.1.0 ne résout QUE `labels.retry` ; pour `thinking`, `generating`,
+// `aborting` et `stalled` elle rend la fonction TELLE QUELLE dans
+// `activityLabel`. C'est donc à l'hôte de l'évaluer (et de ne jamais laisser
+// `String(function…)` atterrir dans la barre d'activité).
+// Un libellé résolu VIDE vaut `null` (barre masquée) : sinon `classList.on`
+// s'allumerait avec un libellé vide — points animés sans aucun texte.
+function _blobbyLabelText(value) {
+    if (typeof value !== 'function') {
+        if (value === undefined || value === null) return null;
+        return (String(value) === '') ? null : value;
+    }
+    try {
+        var text = value();
+        if (text === undefined || text === null) return null;
+        return (String(text) === '') ? null : text;
+    } catch (e) {
+        return null;
+    }
 }
 
-// Ferme le tour : masque TOUJOURS l'indicateur et restaure le bouton d'envoi.
+// Applique une transition de la brique au panneau : libellé d'activité + bouton.
+// Seul `activityLabel` est rendu — c'est ce qu'une TRANSITION pose. Les
+// libellés PARAMÉTRÉS posés directement par l'hôte (`bl.analyzing{turn}`,
+// `bl.executing{count}`, `bl.toolRunning{name}`) ne passent jamais par ici :
+// ils restent des appels directs à `_blobbySetActivity` (la brique ne connaît
+// ni les tours d'outils ni les compteurs) et ne sont donc pas écrasés.
+// `null` (done/fail) EFFACE le libellé : c'est la garantie anti-fantôme.
+//
+// SEULE EXCEPTION : l'événement `stalled`. Le watchdog de la brique ne voit
+// que les deltas de CONTENU, alors que le flux réel est réarmé par CHAQUE octet
+// (keepalives du backend, ~1 toutes les 5 s) : afficher son libellé d'inactivité
+// annoncerait « le modèle ne renvoie plus rien » pendant qu'il répond — et son
+// watchdog ne voit pas les keepalives, donc son seuil ne mesure PAS la même
+// chose que celui de `_blobbyLlmStream`. L'autorité d'inactivité reste
+// `_blobbyLlmStream` : c'est lui qui coupe et qui affiche son message
+// `bl.llmIdle` avec le seuil RÉEL. La barre garde donc la phase en cours ;
+// `labels.stalled` reste câblé sur le seuil RÉGLÉ (contrat de la brique,
+// jamais rendu ici).
+function _blobbyTurnOnChange(turn, snapshot, prev, event) {
+    if (!turn || turn !== _blobbyTurn) return; // handle périmé : aucun effet
+    if (event !== 'stalled') {
+        _blobbySetActivity(turn.container, _blobbyLabelText(snapshot.activityLabel));
+    }
+    _blobbySyncSendBtn();
+}
+
+// Mémorise l'ÉCHEC du tour côté hôte : la clôture appellera `fail({code, message})`.
+function _blobbyTurnMarkError(e) {
+    if (!_blobbyTurn) return;
+    _blobbyTurn.outcome = 'error';
+    _blobbyTurn.error = {
+        code: (e && e.code) || 'turn_error',
+        message: _blobbyErrText(e) || (e && e.message) || '',
+    };
+}
+
+// Mémorise une INTERRUPTION volontaire : la clôture appellera `done()` (un
+// abandon n'est pas une erreur et ne doit pas laisser de libellé « Abandon… »).
+function _blobbyTurnMarkAborted() {
+    if (!_blobbyTurn) return;
+    _blobbyTurn.outcome = 'aborted';
+}
+
+// Ouvre un tour : la brique passe en `streaming` (AbortController neuf,
+// watchdog de la brique armé) et son onChange arme l'indicateur + le bouton ⏹.
+function _blobbyTurnBegin(container) {
+    // Un tour résiduel (jamais terminé proprement) est nettoyé d'abord : aucun
+    // indicateur, timer ni controller fantôme ne survit d'un envoi à l'autre.
+    if (_blobbyTurn) _blobbyTurnEnd();
+    var turn = {
+        container: container || null,
+        toolActive: false,   // vrai TANT QU'un outil tourne (message d'abandon adapté)
+        outcome: 'ok',       // 'ok' | 'aborted' | 'error' → choisit done() ou fail()
+        error: null,         // { code, message } quand outcome === 'error'
+    };
+    // Handle RECRÉÉ À CHAQUE TOUR : `idleMs` est lu ICI, donc un changement de
+    // `window.AIH_BLOBBY_IDLE_TIMEOUT_MS` (réglage utilisateur, scénario de
+    // test) est pris en compte au tour suivant, jamais figé à l'import.
+    var handle = HolafChatTurn.createTurn({
+        idleMs: _blobbyIdleTimeoutMs(),
+        autoAbortOnIdle: false, // P1 — cf. en-tête du bloc : le watchdog reste dans _blobbyLlmStream
+        // Libellés = FONCTIONS évaluées À LA TRANSITION (jamais une chaîne
+        // capturée à l'import : la langue courante est respectée en session).
+        labels: {
+            thinking: function () { return t('bl.thinking'); },
+            // Même texte que `thinking` : le tour passe de l'attente au flux sans
+            // clignotement, et AUCUNE clé i18n nouvelle n'est nécessaire.
+            generating: function () { return t('bl.thinking'); },
+            aborting: function () { return t('bl.aborting'); },
+            // Jamais rendu par l'hôte (l'événement `stalled` est filtré, cf.
+            // `_blobbyTurnOnChange`) : le seuil affiché suit quand même le
+            // RÉGLAGE (`AIH_BLOBBY_IDLE_TIMEOUT_MS`), pas la constante par défaut.
+            stalled: function () { return t('bl.llmIdle', { seconds: Math.round(_blobbyIdleTimeoutMs() / 1000) }); },
+            // `retry` reste au défaut ANGLAIS de la brique : l'hôte n'appelle
+            // jamais `retryStart()` (aucune reprise automatique côté panneau),
+            // c'est donc un contrat câblé mais NON COUVERT par les tests — le
+            // traduire ici donnerait une fausse impression de couverture.
+        },
+        onChange: function (snapshot, prev, event) { _blobbyTurnOnChange(turn, snapshot, prev, event); },
+    });
+    _blobbyTurn = turn;
+    _blobbyTurnHandle = handle;
+    // begin() → état `streaming` : l'onChange pose le libellé « réflexion » et
+    // met le bouton en ⏹ Stop (aucun appel direct nécessaire ici).
+    handle.begin();
+    return turn;
+}
+
+// Ferme le tour : clôt la brique (done/fail) PUIS masque TOUJOURS l'indicateur
+// et restaure le bouton d'envoi. Aucun argument : le verdict est porté par
+// l'hôte (`outcome`), calculé pendant le tour.
 function _blobbyTurnEnd() {
     var turn = _blobbyTurn;
     if (!turn) return turn;
-    turn.ended = true;
-    _blobbySetActivity(turn.container, null);
+    var handle = _blobbyTurnHandle;
+    // Verdict AVANT de lâcher le handle (les lecteurs d'état en dépendent).
+    // Une interruption est un succès de clôture : `done()`, jamais `fail()`.
+    var outcome = turn.outcome === 'error'
+        ? 'error'
+        : ((turn.outcome === 'aborted' || _blobbyTurnAborted()) ? 'aborted' : 'ok');
+    // L'hôte lâche la main AVANT de clore : l'onChange de clôture ne doit plus
+    // toucher au panneau (le nettoyage est fait explicitement ci-dessous, y
+    // compris si la brique refuse la transition).
     _blobbyTurn = null;
+    _blobbyTurnHandle = null;
+    if (handle) {
+        if (outcome === 'error') {
+            handle.fail({
+                code: (turn.error && turn.error.code) || 'turn_error',
+                message: (turn.error && turn.error.message) || '',
+            });
+        } else {
+            handle.done();
+        }
+        // Purge watchdog + controller SANS notification : plus aucun timer
+        // orphelin ni delta tardif ne peut rouvrir le tour.
+        handle.dispose();
+    }
+    _blobbySetActivity(turn.container, null);
     _blobbySyncSendBtn();
     return turn;
 }
@@ -1109,14 +1287,33 @@ function _blobbyTurnEnd() {
 // fin → inoffensif : jamais de ré-abandon ni d'erreur).
 function _blobbyAbortTurn() {
     if (!_blobbyTurnActive()) return false;
-    if (_blobbyTurn.aborted) return false;
-    _blobbyTurn.aborted = true;
-    // Mémorise si un outil (non annulable) était EN VOL à l'instant de
-    // l'abandon : le message d'état prévient qu'il peut finir côté serveur.
-    _blobbyTurn.abortedDuringTool = !!_blobbyTurn.toolActive;
-    _blobbySetActivity(_blobbyTurn.container, t('bl.aborting'));
-    try { if (_blobbyTurn.controller) _blobbyTurn.controller.abort(); } catch (e) { /* ignore */ }
-    return true;
+    // `duringTool` est calculé ICI : la brique ne connaît pas les outils. Il est
+    // mémorisé dans l'état du tour et choisit le message d'interruption.
+    var duringTool = !!(_blobbyTurn && _blobbyTurn.toolActive);
+    // Le libellé « abandon en cours » (labels.aborting) est posé par la brique,
+    // qui avorte AUSSI son AbortController (le flux et la boucle s'arrêtent).
+    var aborted = _blobbyTurnHandle ? _blobbyTurnHandle.abort({ duringTool: duringTool }) : false;
+    return aborted === true;
+}
+
+// Enveloppe UNIQUE d'affichage du flux : pousse le morceau à la brique
+// (réarmement de son watchdog + phase « génération ») PUIS au renderer du
+// panneau. `onDelta(null)` = FIN DE FLUX : jamais poussé (la brique ne connaît
+// que des morceaux de texte et ne doit pas rouvrir un tour clos).
+//
+// GARDE D'IDENTITÉ : le handle est CAPTURÉ à la création du sink, et un delta
+// n'alimente la brique que si ce handle est TOUJOURS celui du tour courant — un
+// delta tardif du tour N (flux relâché après coup) ne peut donc pas réarmer
+// ni faire avancer le tour N+1. Un morceau vide est ignoré : rien à pousser,
+// aucun commit de rendu pour rien.
+function _blobbyDeltaSink(renderStream) {
+    var handle = _blobbyTurnHandle;
+    return function (piece) {
+        if (typeof piece === 'string' && piece !== '' && handle && handle === _blobbyTurnHandle) {
+            handle.feed(piece);
+        }
+        return renderStream(piece);
+    };
 }
 
 // ── Barre de contexte : estimation locale + rendu honnête ────────────────
@@ -4220,13 +4417,25 @@ const Blobby = {
     _turnActive() { return _blobbyTurnActive(); },
     _abortTurn() { return _blobbyAbortTurn(); },
 
-    // Enveloppe de tour : arme l'indicateur d'activité + le bouton ⏹ Stop,
-    // puis nettoie TOUJOURS en sortie (succès, erreur, abandon) via finally —
-    // aucun indicateur fantôme, aucun timer/écouteur orphelin.
+    // Enveloppe de tour : la brique ouvre le tour (état `streaming`, libellé
+    // d'activité, bouton ⏹ Stop) et il est TOUJOURS clôturé en sortie —
+    // succès (`done`), erreur (`fail`), abandon (`done`) — via finally : aucun
+    // libellé fantôme, aucun timer/écouteur orphelin. Le VERDICT est posé par
+    // `_runChatTurn` (`_blobbyTurnMarkError` / `_blobbyTurnMarkAborted`), d'où
+    // l'appel SANS argument à `_blobbyTurnEnd()`.
     async _handleChatMessage(container, userText) {
-        _blobbyTurnBegin(container);
         try {
+            // Ouverture DANS le try : si `begin()` levait (brique absente, contrat
+            // rompu), le finally clôturerait quand même un éventuel handle
+            // orphelin — l'indicateur et le bouton ➤/⏹ ne peuvent pas rester
+            // bloqués sur un tour jamais ouvert.
+            _blobbyTurnBegin(container);
             await this._runChatTurn(container, userText);
+        } catch (e) {
+            // _runChatTurn ne lève pas aujourd'hui (il rend ses erreurs au fil) :
+            // si cela arrivait, le tour se clôt en `error`, jamais en succès.
+            _blobbyTurnMarkError(e);
+            throw e;
         } finally {
             this._removeThinking(container);
             _blobbyTurnEnd();
@@ -4359,10 +4568,12 @@ const Blobby = {
                 } else if (toolRun.aborted) {
                     // ABANDON VOLONTAIRE pendant le tour d'outils : état clair,
                     // distinct de l'inactivité, aucun faux succès écrit.
+                    _blobbyTurnMarkAborted();
                     this._addChatMessage(container, 'system', _blobbyInterruptedText());
                     return;
                 } else {
                     var toolErr = toolRun.sendError;
+                    _blobbyTurnMarkError(toolErr);
                     this._removeThinking(container);
                     this._addChatMessage(container, 'blobby', t("bl.sorry", { error: (toolErr && toolErr.data && toolErr.data.error) || (toolErr && toolErr.message) || t("bl.errorStatus", { status: toolErr && toolErr.status }) }));
                     return;
@@ -4386,6 +4597,7 @@ const Blobby = {
             for (var turn = 0; !toolRan && turn < 100; turn++) {  // 100 = sécurité, jamais atteint en pratique
                 // Abandon entre deux tours d'outils : AUCUN tour suivant lancé.
                 if (_blobbyTurnAborted()) {
+                    _blobbyTurnMarkAborted();
                     this._addChatMessage(container, 'system', _blobbyInterruptedText());
                     return;
                 }
@@ -4401,12 +4613,14 @@ const Blobby = {
                     data = await _blobbyLlmStream(baseUrl, '/api/keywords/llm-process/stream', {
                         preset_id: parseInt(presetId),
                         instruction: currentInstruction
-                    }, { onDelta: renderStream, signal: _blobbyTurnSignal() });
+                    }, { onDelta: _blobbyDeltaSink(renderStream), signal: _blobbyTurnSignal() });
                 } catch (e) {
                     if ((e && e.code === 'turn_aborted') || _blobbyTurnAborted()) {
+                        _blobbyTurnMarkAborted();
                         this._addChatMessage(container, 'system', _blobbyInterruptedText());
                         return;
                     }
+                    _blobbyTurnMarkError(e);
                     this._removeThinking(container);
                     this._addChatMessage(container, 'blobby', t("bl.sorry", { error: _blobbyErrText(e) || t("bl.errorStatus", { status: e && e.status }) }));
                     return;
@@ -4473,6 +4687,7 @@ const Blobby = {
                     // Abandon pendant l'exécution : on ne relance PAS de tour LLM
                     // (la commande déjà lancée peut finir côté serveur — bornée à 15 s).
                     if (_blobbyTurnAborted()) {
+                        _blobbyTurnMarkAborted();
                         this._addChatMessage(container, 'system', _blobbyInterruptedText());
                         return;
                     }
@@ -4549,9 +4764,11 @@ const Blobby = {
             // Abandon volontaire : état « interrompu » clair — jamais un faux
             // message d'erreur (la coupure n'est pas un incident).
             if ((e && e.code === 'turn_aborted') || _blobbyTurnAborted()) {
+                _blobbyTurnMarkAborted();
                 this._addChatMessage(container, 'system', _blobbyInterruptedText());
                 return;
             }
+            _blobbyTurnMarkError(e);
             this._removeThinking(container);
             this._addChatMessage(container, 'system', t("bl.error") + ' ' + (e.message || ''));
         }
@@ -4595,7 +4812,7 @@ const Blobby = {
                     messages: convo,
                     tools: p.tools,
                     tool_choice: 'auto'
-                }, { onDelta: renderStream, signal: _blobbyTurnSignal() });
+                }, { onDelta: _blobbyDeltaSink(renderStream), signal: _blobbyTurnSignal() });
                 // ── CAUSE du bug « messages intermédiaires disparus » ─────────
                 // 1. la bulle de streaming est TEMPORAIRE : `onDelta(null)` la
                 //    retire en fin de flux (_blobbyMakeStreamRenderer), donc le
@@ -4630,6 +4847,14 @@ const Blobby = {
                 return data;
             },
             dispatch: function(name, args) {
+                // ABANDON : garde AVANT toute exécution. Le clic ⏹ peut tomber
+                // pile entre deux tours de la boucle : sans cette garde, un
+                // run_shell ou une MUTATION partirait encore après l'abandon (le
+                // `send()` suivant refuse bien de démarrer, mais l'outil déjà
+                // dispatché, lui, s'exécuterait). Le refus repart au LLM comme
+                // résultat d'outil (`turn_aborted`), et le `send()` du tour
+                // suivant lève : la boucle se clôt en « interrompu ».
+                if (_blobbyTurnAborted()) return { ok: false, code: 'turn_aborted', error: t('bl.interrupted') };
                 // Indicateur d'activité : outil en cours d'exécution ; `toolActive`
                 // est vrai TANT QUE l'outil tourne (message d'abandon adapté).
                 _blobbySetActivity(container, t("bl.toolRunning", { name: name }));

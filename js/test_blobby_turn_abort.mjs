@@ -18,7 +18,9 @@
 //   (G) l'abandon pendant l'exécution d'un outil NON annulable signale qu'il
 //       peut finir côté serveur ;
 //   (H) i18n FR/EN (parité stricte des nouvelles clés) ;
-//   (I) INVARIANTS STATIQUES : finalisation du tour, indicateur hors défilement.
+//   (I) INVARIANTS STATIQUES : finalisation du tour, indicateur hors défilement,
+//       autoAbortOnIdle:false (la brique ne coupe JAMAIS le flux) et filtre de
+//       l'événement `stalled` (jamais de faux « llmIdle » pendant le flux).
 //
 // Contrôles négatifs PAR MUTATION : voir /projects/.aih_tmp/blobby_turn_abort/
 // mutate.sh (retirer l'annulation → rouge ; retirer le nettoyage de l'indicateur
@@ -396,6 +398,23 @@ console.log("(I) Invariants statiques : finalisation, indicateur hors défilemen
     assert.ok(/bodyWrapper\.appendChild\(activityBar\)/.test(src), "barre d'activité ajoutée au corps (hors messages)");
     // La boucle d'outils vérifie l'abandon avant chaque send.
     assert.ok(/_blobbyTurnAborted\(\)\)\s*throw\s*_blobbyAbortError\(\)/.test(src), "send() refuse de démarrer un tour après abandon");
+    // ── LES DEUX INVARIANTS LES PLUS FRAGILES (aucun test dynamique ne les
+    // couvre : ils se voient uniquement sur un flux RÉEL long/keepalivé) ──
+    // 1) `autoAbortOnIdle: false` — la brique ne doit JAMAIS avorter le signal
+    //    sur inactivité. Le watchdog de la brique ne voit que les deltas de
+    //    CONTENU, alors que le backend garde la connexion vivante (keepalive
+    //    ~5 s) : avec `true`, tout flux de plus de 45 s SANS nouveau jeton
+    //    (raisonnement d'un modèle, run_shell long) serait coupé, avec le seuil
+    //    de la brique en plus du seuil réel. L'autorité d'inactivité reste
+    //    _blobbyLlmStream (réarmé par chaque octet).
+    assert.ok(/autoAbortOnIdle\s*:\s*false/.test(src),
+        "autoAbortOnIdle:false est REQUIS : sans lui la brique aborte le signal sur inactivité et coupe les flux keepalivés de 45 s (le watchdog de _blobbyLlmStream doit rester seul juge)");
+    // 2) Filtre de l'événement `stalled` dans l'onChange du tour — sans lui la
+    //    barre afficherait « llmIdle » (= « le modèle ne renvoie plus rien »)
+    //    pendant que le flux RÉPOND, et avec le seuil de la brique au lieu du
+    //    seuil configuré.
+    assert.ok(/event\s*!==\s*'stalled'/.test(src),
+        "event !== 'stalled' est REQUIS : sans ce filtre la barre affiche bl.llmIdle pendant que le flux répond (le watchdog de la brique ne voit pas les keepalives)");
     // Plus de message système de « thinking » défilant (remplacé par la barre).
     assert.ok(!/_addChatMessage\(container,\s*'system',\s*t\("bl\.thinking"\)\)/.test(src),
         "plus de faux message système « thinking » (indicateur dédié)");
