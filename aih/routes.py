@@ -727,26 +727,38 @@ _BLOBBY_DOWNLOAD_STATUS = {
 }
 
 
-# ── Miroir du chat Blobby dans une fenêtre du navigateur ────────────────
-# Page AUTONOME et MINIMALE (aucun asset, aucune dépendance, script en ligne)
-# ouverte par `window.open` depuis le panneau de chat : elle ne fait qu'AFFICHER
-# les messages que l'onglet ComfyUI lui pousse par `BroadcastChannel` (même
-# origine). Rien de la logique de chat n'est dupliqué ici : pas de pont réseau,
-# pas de stream, pas de tool-calling — c'est un MIROIR en LECTURE SEULE.
+# ── FENÊTRE DÉPORTÉE DU CHAT BLOBBY ──────────────────────────────────────
+# Page servie par le pack (MÊME ORIGINE que ComfyUI) et ouverte par
+# ``window.open`` depuis le panneau : c'est une UI de chat COMPLÈTE (saisie,
+# pastilles d'outils, markdown, cases shell/web/téléchargement/connaissance),
+# mais c'est l'onglet ComfyUI qui EXÉCUTE — il garde ``window.app``/LiteGraph
+# (indispensable aux outils), le pont réseau, le flux NDJSON, la boucle
+# d'outils et l'historique. Les deux fenêtres échangent par ``BroadcastChannel``.
 #
-# Sécurité : le pack n'a AUCUNE authentification applicative (la barrière est
-# le reverse-proxy Caddy + Authentik devant ComfyUI). Cette page n'ouvre aucun
-# nouveau trou : elle ne lit aucun fichier, ne rend aucun secret et ne reçoit
-# rien du réseau (son contenu vient d'un onglet de MÊME ORIGINE, inséré via
-# `textContent` — jamais `innerHTML` : une sortie de modèle ne peut pas injecter
-# de HTML ici). Aucun message n'est archivé côté serveur.
+# PARTAGE STRICT (aucune duplication) :
+#   * CSS     : la popup n'a AUCUNE règle ``.blobby-*`` (seulement la trame de
+#               page). La feuille du chat lui est envoyée par le canal
+#               (``_blobbyChatCssText``, source unique côté panneau) ;
+#   * renderer: la popup n'a AUCUN parseur markdown ; elle reçoit le HTML DÉJÀ
+#               rendu (et DÉJÀ échappé) par le panneau ;
+#   * logique : la popup n'exécute aucun outil, aucun appel réseau, aucun envoi
+#               direct — elle transmet des gestes (``send``/``flag``/``undo``).
+#
+# SÉCURITÉ : le pack n'a AUCUNE authentification applicative (barrière Caddy +
+# Authentik). Cette page ne sert AUCUNE donnée (contenu statique) : elle ne lit
+# aucun fichier, ne rend aucun secret, n'ouvre aucune route. Tout ce qu'elle
+# affiche vient d'un onglet de MÊME ORIGINE, inséré via un ``<template>``
+# (inerte : aucun script exécuté). Rien n'est archivé côté serveur.
 BLOBBY_MIRROR_HTML = """<!doctype html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Blobby — miroir</title>
+<title>Blobby — chat</title>
 <style>
+  /* TRAME DE PAGE UNIQUEMENT : aucune règle du chat ici. La feuille du chat
+     (pastilles, bulles, lignes d'action) arrive par le canal — c'est la MÊME
+     que celle du panneau, donc les deux fenêtres rendent identiquement. */
   html, body { height: 100%; margin: 0; }
   body {
     background: #1a1a1e; color: #e2e8f0; display: flex; flex-direction: column;
@@ -758,149 +770,308 @@ BLOBBY_MIRROR_HTML = """<!doctype html>
   }
   #bar .title { font-weight: 600; color: #94a3b8; font-size: 12px; }
   #state { margin-left: auto; font-size: 11px; color: #f59e0b; white-space: nowrap; }
-  #msgs { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex;
-          flex-direction: column; gap: 8px; }
-  .m { padding: 6px 10px; border-radius: 8px; line-height: 1.4; max-width: 85%;
-       white-space: pre-wrap; word-break: break-word; min-width: 0; }
-  .m.user { background: #D8700D; color: #fff; align-self: flex-end; }
-  .m.blobby { background: #2a2a2e; border: 1px solid #444; align-self: flex-start; }
-  .m.system { background: transparent; color: #888; align-self: center; font-size: 11px; }
-  .m.action { background: #1a3a1a; color: #86efac; border: 1px solid #166534;
-             align-self: center; font-size: 11px; }
-  /* Conteneur d'un message DÉJÀ rendu (markdown ou pastille) : il ne porte
-     AUCUN style de bulle (le HTML reçu porte les siens en ligne), seulement
-     l'alignement et la largeur. */
-  .mw { display: flex; flex-direction: column; max-width: 85%; min-width: 0; }
-  .mw.blobby { align-self: flex-start; }
-  .mw.action { align-self: center; }
-  /* Le HTML des messages est rendu par le PANNEAU (styles en ligne) : la popup
-     n'ajoute que le nécessaire pour que cela tienne dans la fenêtre. */
-  .m pre, .m table { max-width: 100%; box-sizing: border-box; }
-  .m a { word-break: break-all; }
+  #chat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #msgs { flex: 1; overflow-y: auto; }
   #foot { padding: 6px 10px; border-top: 1px solid #333; color: #64748b;
           font-size: 11px; flex-shrink: 0; }
 </style>
 </head>
 <body>
 <div id="bar"><span class="title">Blobby</span><span id="state"></span></div>
-<div id="msgs"></div>
+<div id="chat">
+  <div id="modeBar"></div>
+  <div id="msgs"></div>
+  <div id="activity"></div>
+  <div id="inputArea"></div>
+</div>
 <div id="foot"></div>
 <script>
 (function () {
   "use strict";
-  // Parité FR/EN stricte, aucun emoji (la page est autonome : pas de dictionnaire
-  // partagé à charger, donc deux entrées jumelles ici).
+  // Parité FR/EN stricte, aucun emoji. La page est autonome : elle porte ses
+  // propres libellés de TRAME ; les libellés du chat (bouton d'envoi, cases,
+  // compteur) arrivent du panneau, déjà traduits — une seule source.
   var I18N = {
     fr: {
-      waiting: "En attente du chat...",
-      connected: "Miroir connecté (lecture seule)",
-      unsupported: "Ce navigateur ne permet pas le miroir (BroadcastChannel absent).",
-      foot: "Miroir en lecture seule : les messages viennent de l'onglet ComfyUI. Fermer cette fenêtre ou l'onglet principal arrête le miroir."
+      waiting: "En attente de l'onglet ComfyUI…",
+      connected: "Connecté à l'onglet ComfyUI",
+      detached: "Chat fermé dans ComfyUI",
+      unsupported: "Ce navigateur ne permet pas la fenêtre déportée (BroadcastChannel absent).",
+      foot: "Connecté à l'onglet ComfyUI : même chat, même saisie. Fermer cet onglet ou l'onglet ComfyUI arrête la session.",
+      footDetached: "Session arrêtée : le chat a été fermé dans ComfyUI. Rouvrez-le là-bas pour reprendre.",
+      title: "Blobby — chat"
     },
     en: {
-      waiting: "Waiting for the chat...",
-      connected: "Mirror connected (read only)",
-      unsupported: "This browser cannot mirror (no BroadcastChannel).",
-      foot: "Read-only mirror: messages come from the ComfyUI tab. Closing this window or the main tab stops the mirror."
+      waiting: "Waiting for the ComfyUI tab…",
+      connected: "Connected to the ComfyUI tab",
+      detached: "Chat closed in ComfyUI",
+      unsupported: "This browser cannot open the detached window (no BroadcastChannel).",
+      foot: "Connected to the ComfyUI tab: same chat, same input. Closing this window or the ComfyUI tab ends the session.",
+      footDetached: "Session ended: the chat was closed in ComfyUI. Reopen it there to resume.",
+      title: "Blobby — chat"
     }
   };
+  // Langue : celle du NAVIGATEUR au départ, puis celle du PANNEAU dès que le
+  // premier instantané arrive (`applyLang`) — même interface, même langue que
+  // dans ComfyUI, sans dupliquer les dictionnaires du chat.
   var lang = (String(navigator.language || "fr").toLowerCase().indexOf("en") === 0) ? "en" : "fr";
   var S = I18N[lang];
-  document.documentElement.lang = lang;
-  document.title = "Blobby — " + (lang === "en" ? "mirror" : "miroir");
-  var box = document.getElementById("msgs");
-  var state = document.getElementById("state");
-  document.getElementById("foot").textContent = S.foot;
-  state.textContent = S.waiting;
+  var phase = "waiting";
 
-  // ── Rendu : le HTML arrive DÉJÀ rendu par le panneau ────────────────────
-  // Une seule implémentation du markdown existe (celle du panneau) : cette page
-  // ne contient AUCUN parseur, donc les deux modes d'affichage ne peuvent pas
-  // diverger. Le HTML reçu vient du rendu du panneau, qui échappe tout le
-  // texte (aucune balise du modèle ne survit) et ne génère que ses propres
-  // balises : l'insérer ici est sûr, et on ne le re-nettoie pas (le re-nettoyer
-  // serait un second rendu, donc une source de divergence).
-  // Le repli `textContent` reste utilisé pour tout le reste (rôles user/system,
-  // message sans HTML, message d'erreur local).
-  function add(role, text, html) {
-    var htmlStr = (typeof html === "string") ? html : "";
-    var raw = (text === undefined || text === null) ? "" : String(text);
-    if (!htmlStr && !raw) return;
-    var isBlobby = role !== "user" && role !== "system" && role !== "action";
-    var d = document.createElement("div");
-    if (htmlStr && (role === "blobby" || role === "action")) {
-      // Bulle (blobby) : le conteneur porte le fond/le cadre, le markdown non.
-      // Pastille (action) : le HTML reçu EST la pastille (styles en ligne), le
-      // conteneur ne doit donc rien ajouter (aucun double cadre).
-      d.className = (role === "action") ? ("mw " + role) : ("m " + role);
-      d.innerHTML = htmlStr;
-      foldChips(d);
-    } else {
-      d.className = "m " + (isBlobby ? "blobby" : role);
-      d.textContent = raw; // texte brut : jamais interprété
+  var doc = document;
+  var box = doc.getElementById("msgs");
+  var modeBox = doc.getElementById("modeBar");
+  var activityBox = doc.getElementById("activity");
+  var inputBox = doc.getElementById("inputArea");
+  var stateEl = doc.getElementById("state");
+  var footEl = doc.getElementById("foot");
+  chrome();
+
+  var ch = null;
+  function post(msg) { try { if (ch) ch.postMessage(msg); } catch (e) { /* canal ferme */ } }
+
+  // Chrome de la page (titre, état, bandeau) : UN seul endroit, donc la langue
+  // du panneau suffit à tout retraduire d'un coup.
+  function chrome() {
+    document.documentElement.lang = lang;
+    document.title = S.title;
+    stateEl.textContent = S[phase] || S.waiting;
+    stateEl.style.color = (phase === "connected") ? "#4ade80" : (phase === "waiting" ? "#f59e0b" : "#f87171");
+    footEl.textContent = (phase === "detached") ? S.footDetached : (phase === "unsupported" ? "" : S.foot);
+  }
+  function setPhase(next) { phase = next; chrome(); }
+  function connected() { setPhase("connected"); }
+  function detached() { setPhase("detached"); }
+  // Langue imposée par le panneau (fr|en) : on ne suit pas la locale du système.
+  function applyLang(code) {
+    var next = String(code || "").toLowerCase();
+    if (next !== "fr" && next !== "en") return;
+    lang = next;
+    S = I18N[lang];
+    chrome();
+  }
+
+  // ── Insertion du rendu PARTAGÉ ─────────────────────────────────────────
+  // Le HTML vient du renderer du panneau (texte échappé, balises générées par
+  // lui seul). On le parse dans un <template> : INERTE, aucun script ne
+  // s'exécute. Aucun parseur markdown, aucune requête, aucun fetch ici.
+  function nodeFrom(html) {
+    if (typeof html !== "string" || !html) return null;
+    var tpl = doc.createElement("template");
+    tpl.innerHTML = html;
+    return tpl.content ? tpl.content.firstElementChild : null;
+  }
+
+  // Feuille du chat : MÊME texte que celui injecté dans le panneau.
+  function applySheet(css) {
+    var el = doc.getElementById("blobby-chat-css");
+    if (!el) {
+      el = doc.createElement("style");
+      el.id = "blobby-chat-css";
+      (doc.head || doc.documentElement).appendChild(el);
     }
-    box.appendChild(d);
+    if (typeof css === "string" && css && el.textContent !== css) el.textContent = css;
+  }
+
+  // Placement d'une ligne : le PANNEAU décide si la pastille ouvre une rangée
+  // (`row`), rejoint la rangée courante (`chip`) ou reste une ligne (`plain`).
+  // Aucune règle de regroupement n'est recopiée ici.
+  function place(html, role, append, text) {
+    var node = nodeFrom(html);
+    if (!node) {
+      // Repli DÉFENSIF : message sans HTML (protocole partiel) → texte brut.
+      // Jamais interprété (textContent), donc jamais une seconde source de rendu
+      // pour un message normal (celui-ci porte toujours son HTML déjà rendu).
+      var raw = (typeof text === "string") ? text : "";
+      if (!raw) return null;
+      node = doc.createElement("div");
+      node.className = "blobby-msg";
+      node.setAttribute("data-role", role || "blobby");
+      node.textContent = raw;
+    }
+    if (role === "action") {
+      var row = null;
+      if (append === "chip") {
+        var last = box.lastElementChild;
+        if (last && last.classList && last.classList.contains("blobby-action-row")) row = last;
+      }
+      if (!row) {
+        row = doc.createElement("div");
+        row.className = "blobby-action-row";
+        box.appendChild(row);
+      }
+      row.appendChild(node);
+    } else {
+      box.appendChild(node);
+    }
+    box.scrollTop = box.scrollHeight;
+    return node;
+  }
+
+  function swap(host, html) {
+    if (!host) return;
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var node = nodeFrom(html);
+    if (node) host.appendChild(node);
+  }
+
+  function replaceLastChip(html) {
+    var chips = box.querySelectorAll('.blobby-msg[data-role="action"]');
+    var last = chips.length ? chips[chips.length - 1] : null;
+    var node = nodeFrom(html);
+    if (!node) return;
+    if (last && last.parentNode) last.parentNode.replaceChild(node, last);
+    else place(html, "action", "chip");
     box.scrollTop = box.scrollHeight;
   }
 
-  // Pastilles d'outils : REPLIÉES par défaut (même état que le panneau) et
-  // dépliables d'un simple clic. On ne fait que basculer l'affichage de nœuds
-  // déjà rendus : aucun re-rendu, aucun accès à la logique de chat.
-  function chipParts(chip) {
-    return chip.querySelectorAll(".blobby-action-label, .blobby-action-detail, .blobby-action-icon");
-  }
-  function setChipExpanded(chip, on) {
-    var parts = chipParts(chip);
-    for (var i = 0; i < parts.length; i++) {
-      var isIcon = parts[i].className.indexOf("blobby-action-icon") >= 0;
-      // Déplié : libellé + détail visibles, glyphe masqué (comme dans le panneau).
-      parts[i].style.display = (on === isIcon) ? "none" : "";
+  // Bulle de flux : le panneau la publie au rythme DÉJÀ borné (120 ms), jamais
+  // par jeton. Elle est retirée par un envoi vide.
+  function setStream(html) {
+    var el = doc.getElementById("blobby-chat-stream");
+    if (!html) {
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+      return;
     }
+    var node = nodeFrom(html);
+    if (!node) return;
+    node.id = "blobby-chat-stream";
+    if (el && el.parentNode) el.parentNode.replaceChild(node, el);
+    else box.appendChild(node);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  // État du tour : libellé du bouton (➤ / ⏹, traduit par le panneau) + barre
+  // d'activité + compteur de contexte, tous copiés du panneau.
+  function setRunState(data) {
+    var btn = inputBox.querySelector("button");
+    if (btn) {
+      if (data.sendLabel) btn.textContent = data.sendLabel;
+      if (data.sendTitle) {
+        btn.title = data.sendTitle;
+        btn.setAttribute("aria-label", data.sendTitle);
+      }
+      btn.classList.toggle("blobby-chat-stop", !!data.busy);
+      btn.style.background = data.busy ? "#b91c1c" : "var(--aih-accent, #D8700D)";
+    }
+    if (data.activity !== undefined) swap(activityBox, data.activity);
+  }
+
+  function setForm(data) {
+    if (data.modeBar !== undefined) swap(modeBox, data.modeBar);
+    if (data.inputArea !== undefined) swap(inputBox, data.inputArea);
+    if (data.activity !== undefined) swap(activityBox, data.activity);
+  }
+
+  function renderSnapshot(data) {
+    applyLang(data.lang);
+    applySheet(data.css);
+    if (data.containerStyle) box.style.cssText = String(data.containerStyle);
+    setForm({ modeBar: data.modeBar, inputArea: data.inputArea, activity: data.activity });
+    setRunState({ busy: data.busy, sendLabel: data.sendLabel, sendTitle: data.sendTitle });
+    while (box.firstChild) box.removeChild(box.firstChild);
+    var items = data.items || [];
+    for (var i = 0; i < items.length; i++) {
+      // Chaque entrée est le nœud du panneau (rangée de pastilles ou ligne) :
+      // on l'ajoute tel quel, déjà rendu et déjà placé.
+      var node = nodeFrom(items[i].html);
+      if (node) box.appendChild(node);
+    }
+    box.scrollTop = box.scrollHeight;
+    connected();
+  }
+
+  // ── Saisie : mêmes gestes que dans le panneau (Entrée envoie) ──────────
+  function submit(input) {
+    var text = input ? String(input.value || "").trim() : "";
+    if (!text) return;
+    input.value = "";
+    // On n'affiche RIEN localement : le panneau ajoute la bulle et la republie
+    // (une seule source de vérité, donc aucun doublon possible).
+    post({ type: "send", text: text });
+  }
+
+  inputBox.addEventListener("keydown", function (ev) {
+    var el = ev.target;
+    if (!el || el.tagName !== "INPUT") return;
+    if (ev.key !== "Enter") return;
+    if (ev.preventDefault) ev.preventDefault();
+    submit(el);
+  });
+  inputBox.addEventListener("click", function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+    if (!btn) return;
+    submit(inputBox.querySelector("input"));
+  });
+
+  // Cases / sélecteur de mode : on ne décide RIEN ici, on renvoie le geste.
+  modeBox.addEventListener("change", function (ev) {
+    var el = ev.target;
+    if (!el || !el.getAttribute) return;
+    var flag = el.getAttribute("data-bl-flag");
+    if (!flag) return;
+    post({ type: "flag", flag: flag, value: (el.type === "checkbox") ? !!el.checked : String(el.value) });
+  });
+
+  // Pastilles : repli/dépliage = un ATTRIBUT (le CSS partagé fait le rendu) et
+  // le bouton « Annuler » est relayé au panneau (la pile undo vit là-bas).
+  function toggleChip(chip) {
+    if (!chip) return;
+    var on = chip.getAttribute("data-expanded") !== "1";
     if (on) chip.setAttribute("data-expanded", "1");
     else chip.removeAttribute("data-expanded");
     chip.setAttribute("aria-expanded", on ? "true" : "false");
   }
-  function foldChips(root) {
-    var sel = '[role="button"][data-chip-wired="1"]';
-    var chips = [];
-    if (root.matches && root.matches(sel)) chips.push(root);
-    var found = root.querySelectorAll(sel);
-    for (var k = 0; k < found.length; k++) chips.push(found[k]);
-    for (var i = 0; i < chips.length; i++) {
-      var chip = chips[i];
-      setChipExpanded(chip, false); // replié par défaut, dans les DEUX modes
-      if (chip.dataset.chipFolded === "1") continue;
-      chip.dataset.chipFolded = "1";
-      chip.addEventListener("click", function (ev) {
-        var self = ev.currentTarget;
-        if (ev.target && ev.target.closest && ev.target.closest("button")) return;
-        setChipExpanded(self, self.getAttribute("data-expanded") !== "1");
-      });
+  box.addEventListener("click", function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    var undo = t.closest("button[data-undo-id]");
+    if (undo) {
+      post({ type: "undo", id: undo.getAttribute("data-undo-id") });
+      return;
     }
-  }
+    if (t.closest("button")) return;
+    toggleChip(t.closest('.blobby-msg[data-role="action"]'));
+  });
+  box.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar") return;
+    var t = ev.target;
+    if (!t || t.getAttribute("role") !== "button") return;
+    if (ev.preventDefault) ev.preventDefault();
+    toggleChip(t);
+  });
 
   if (typeof BroadcastChannel === "undefined") {
-    state.textContent = S.unsupported;
+    setPhase("unsupported");
     return;
   }
-  var ch = new BroadcastChannel("aih-blobby-chat-mirror");
+  ch = new BroadcastChannel("aih-blobby-chat-mirror");
   ch.onmessage = function (ev) {
     var data = ev && ev.data;
-    if (!data) return;
-    if (data.type === "snapshot") {
-      box.textContent = "";
-      var items = data.items || [];
-      for (var i = 0; i < items.length; i++) add(items[i].role, items[i].text, items[i].html);
-      state.textContent = S.connected;
-    } else if (data.type === "message") {
-      add(data.role, data.text, data.html);
-      state.textContent = S.connected;
+    if (!data || typeof data !== "object") return;
+    switch (data.type) {
+      case "snapshot": renderSnapshot(data); break;
+      case "message":
+        place(data.html, data.role, data.append, data.text);
+        connected();
+        break;
+      case "replace": replaceLastChip(data.html); connected(); break;
+      case "form": setForm(data); break;
+      case "state": setRunState(data); break;
+      case "stream": setStream(data.html); break;
+      case "detached": detached(); break;
+      default: break;
     }
   };
-  // Handshake : signale à l'onglet principal qu'on écoute (BroadcastChannel ne
-  // rejoue rien pour un abonné tardif) pour recevoir l'historique déjà affiché.
-  try { ch.postMessage({ type: "hello" }); } catch (e) { /* ignore */ }
-  window.addEventListener("beforeunload", function () { try { ch.close(); } catch (e) {} });
+  // Handshake : signale au panneau qu'on écoute (BroadcastChannel ne rejoue
+  // rien pour un abonné tardif). C'est AUSSI le chemin de RECONNEXION : après
+  // un rechargement, la popup récupère feuille + contrôles + fil, puis peut
+  // envoyer aussitôt.
+  post({ type: "hello" });
+  window.addEventListener("beforeunload", function () {
+    post({ type: "bye" });
+    try { ch.close(); } catch (e) { /* ignore */ }
+  });
 })();
 </script>
 </body>

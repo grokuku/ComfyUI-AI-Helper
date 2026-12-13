@@ -17,7 +17,8 @@
 //       ne produisent RIEN d'exécutable et les balises sont ÉCHAPPÉES ;
 //   (c) PARITÉ panneau ↔ popup : même entrée ⇒ même HTML (comparaison stricte) ;
 //   (d) popup : pastilles d'outils REPLIÉES par défaut (comme le panneau),
-//       dépliables d'un clic, sans parseur ;
+//       dépliables d'un clic, sans parseur — le repli/dépliage y est un simple
+//       ATTRIBUT (`data-expanded`) rendu par la feuille PARTAGÉE ;
 //   (e) pas de re-render markdown à chaque jeton (rafale bornée).
 //
 // CONTRÔLES NÉGATIFS (chacun DOIT faire rougir ce fichier) :
@@ -35,6 +36,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadJsdomOrSkip } from "./test_helpers/jsdom_loader.mjs";
+import { createPopup, popupDocument as harnessPopupDocument } from "./test_helpers/blobby_chat_dom.mjs";
 
 let n = 0;
 const ok = (msg) => { n++; console.log(`  ✓ ${msg}`); };
@@ -121,30 +123,12 @@ const POPUP_DOC = routesSrc.split('BLOBBY_MIRROR_HTML = """', 2)[1].split('"""',
 const POPUP_SCRIPT = POPUP_DOC.split("<script>")[1].split("</script>")[0];
 assert.ok(POPUP_SCRIPT.length > 500, "script de la popup extrait");
 
-/** Exécute RÉELLEMENT la page popup dans un jsdom et renvoie de quoi l'alimenter. */
+/** Exécute RÉELLEMENT la page popup (celle de la route) via le harnais partagé. */
 function bootPopup() {
-    // `runScripts: "outside-only"` : le script de la page est évalué DANS le
-    // contexte de CE document (sinon `window.eval` s'exécute dans le realm Node
-    // et `document` pointerait sur un autre document — piège mesuré).
-    const pdom = new JSDOM(POPUP_DOC.replace(/<script>[\s\S]*?<\/script>/, ""), {
-        url: "http://localhost/aih/blobby/mirror",
-        pretendToBeVisual: true,
-        runScripts: "outside-only",
-    });
-    const pw = pdom.window;
-    const channels = [];
-    pw.BroadcastChannel = class {
-        constructor(name) { this.name = name; this.onmessage = null; channels.push(this); }
-        postMessage() {}
-        close() {}
-    };
-    pw.eval(POPUP_SCRIPT); // même code que celui servi par le pack
-    assert.ok(channels.length === 1, "la popup ouvre un canal (BroadcastChannel)");
-    return {
-        win: pw,
-        doc: pw.document,
-        send: (msg) => channels[0].onmessage({ data: msg }),
-    };
+    // `runScripts: "outside-only"` + `pw.eval` : le script s'exécute DANS le
+    // contexte de CE document (sinon `document` pointerait sur un autre — piège
+    // mesuré). C'est le harnais commun aux tests du chat.
+    return createPopup(JSDOM);
 }
 
 /* ════════ (a) Couverture markdown : le panneau rend les blocs attendus ═══ */
@@ -254,24 +238,27 @@ const popup = bootPopup();
         "```",
     ].join("\n");
     const panelEl = panelMsg("blobby", SAMPLE);
-    const panelHtml = panelEl.innerHTML;
-    popup.send({ type: "message", role: "blobby", text: SAMPLE, html: panelHtml });
-    const popupMsg = popup.doc.querySelectorAll("#msgs .m.blobby");
+    // Le panneau publie l'`outerHTML` de SON nœud (classes + data-role + styles
+    // en ligne) : c'est la seule façon d'avoir un rendu identique par
+    // construction, sans second parseur ni seconde feuille.
+    const panelHtml = panelEl.outerHTML;
+    popup.send({ type: "message", role: "blobby", text: SAMPLE, html: panelHtml, append: "plain" });
+    const popupMsg = popup.doc.querySelectorAll('#msgs .blobby-msg[data-role="blobby"]');
     assert.strictEqual(popupMsg.length, 1, "un message rendu dans la popup");
-    assert.strictEqual(popupMsg[0].innerHTML, panelHtml,
-        "HTML IDENTIQUE au panneau (aucun second rendu, aucune divergence)");
+    assert.strictEqual(popupMsg[0].outerHTML, panelHtml,
+        "NŒUD IDENTIQUE au panneau : mêmes classes, même data-role, mêmes styles en ligne");
     // Les éléments structurants sont bien LÀ dans la popup.
     for (const sel of ["h1", "strong", "em", "code", "pre", "blockquote", "ul", "table", "a"]) {
         assert.ok(popupMsg[0].querySelector(sel), `la popup rend ${sel}`);
     }
     // ... et le XSS reste neutralisé après transport.
-    popup.send({ type: "message", role: "blobby", text: "x", html: panelMsg("blobby", '<img src=x onerror=alert(1)>[c](javascript:alert(1))').innerHTML });
-    const hostileMsg = [...popup.doc.querySelectorAll("#msgs .m.blobby")].pop();
+    popup.send({ type: "message", role: "blobby", html: panelMsg("blobby", '<img src=x onerror=alert(1)>[c](javascript:alert(1))').outerHTML });
+    const hostileMsg = [...popup.doc.querySelectorAll('#msgs .blobby-msg[data-role="blobby"]')].pop();
     assert.strictEqual(hostileMsg.querySelectorAll("img, script").length, 0, "aucune balise active dans la popup");
     assert.strictEqual(hostileMsg.querySelectorAll("a[href^='javascript']").length, 0, "aucun javascript: dans la popup");
-    // Le repli texte (rôles sans HTML) reste du TEXTE.
+    // Repli TEXTE (message sans HTML) : jamais interprété.
     popup.send({ type: "message", role: "user", text: "<b>pas du gras</b>" });
-    const userMsg = popup.doc.querySelectorAll("#msgs .m.user");
+    const userMsg = popup.doc.querySelectorAll('#msgs .blobby-msg[data-role="user"]');
     assert.strictEqual(userMsg.length, 1, "message utilisateur rendu");
     assert.strictEqual(userMsg[0].querySelectorAll("b").length, 0, "le texte utilisateur n'est jamais interprété");
     assert.strictEqual(userMsg[0].textContent, "<b>pas du gras</b>", "affiché littéralement");
@@ -292,62 +279,78 @@ console.log("(d) Popup : pastilles repliées par défaut (comme le panneau)");
         close() {}
     };
     domWindow.open = () => ({ focus() {}, closed: false });
-    document.getElementById("blobby-chat-mirror").click(); // ouvre le miroir → crée le canal
+    document.getElementById("blobby-chat-mirror").click(); // ouvre la fenêtre → crée le canal
     globalThis.BroadcastChannel = realBC;
-    assert.ok(stubCh, "le panneau a créé le canal miroir");
+    assert.ok(stubCh, "le panneau a créé le canal");
 
-    // 1) Direct : une pastille est publiée à sa création (aucun détail encore).
+    // 1) Direct : une pastille est publiée à sa création.
     chat.innerHTML = "";
     const chip = Blobby._addChatMessage(chat, "action", "list_nodes",
         { toolDetail: { name: "list_nodes", args: '{"a":1}', result: "ok" } });
     const liveMsg = captured.filter((m) => m && m.type === "message" && m.role === "action").pop();
     assert.ok(liveMsg && liveMsg.html, "le panneau publie le HTML de la pastille");
+    assert.strictEqual(liveMsg.append, "row", "le panneau dit comment la placer (première puce d'une rangée)");
     assert.strictEqual(liveMsg.html.indexOf('data-expanded="1"'), -1,
         "le HTML publié ne porte JAMAIS l'état déplié");
-    popup.doc.getElementById("msgs").innerHTML = "";
-    popup.send(liveMsg);
-    let m = popup.doc.querySelector("#msgs .blobby-msg[data-role='action']");
+    assert.ok(liveMsg.html.includes('data-short="Lister nœuds"'), "résumé court FR présent dans le HTML publié");
+    assert.ok(liveMsg.html.includes("blobby-action-detail"), "le détail accompagne la pastille (masqué par la feuille)");
+
+    // 2) Instantané : la popup reçoit AUSSI la feuille partagée.
+    captured.length = 0;
+    stubCh.onmessage({ data: { type: "hello" } });
+    const snap = captured.filter((x) => x && x.type === "snapshot").pop();
+    assert.ok(snap, "instantané publié après hello");
+    assert.strictEqual(snap.css, document.getElementById("blobby-chat-css").textContent,
+        "feuille du chat identique à celle du panneau (source unique)");
+    popup.send(snap);
+    assert.strictEqual(popup.doc.getElementById("blobby-chat-css").textContent, snap.css,
+        "la popup a injecté EXACTEMENT cette feuille");
+    const sheet = popup.doc.getElementById("blobby-chat-css").textContent;
+    assert.ok(/\.blobby-action-row\s*\{[^}]*flex-wrap:\s*wrap/.test(sheet), "règle de flux partagée présente dans la popup");
+    assert.ok(/\[data-role="action"\]:not\(\[data-expanded="1"\]\)\s*>\s*\.blobby-action-label[^{]*\{[^}]*display:\s*none/.test(sheet),
+        "règle de repli du libellé partagée présente dans la popup");
+
+    // 3) Repli/dépliage : un simple ATTRIBUT (le CSS partagé fait le rendu).
+    const m = popup.doc.querySelector('#msgs .blobby-msg[data-role="action"]');
     assert.ok(m, "pastille rendue dans la popup");
     assert.strictEqual(m.getAttribute("data-expanded"), null, "REPLIÉE par défaut dans la popup");
     assert.strictEqual(m.getAttribute("aria-expanded"), "false", "aria-expanded=false");
     const label = m.querySelector(".blobby-action-label");
-    assert.strictEqual(label.style.display, "none", "libellé masqué tant que replié");
+    assert.ok(label, "le libellé TECHNIQUE (identifiant) est présent dans la pastille");
+    assert.strictEqual(m.getAttribute("data-short"), "Lister nœuds", "résumé court porté par la pastille");
+    assert.ok(label.textContent.includes("list_nodes"), "l'identifiant technique reste dans le libellé (visible au dépliage)");
+    assert.ok(new RegExp("list_nodes").test(m.getAttribute("title") || ""), "l'identifiant technique est dans l'infobulle");
     m.dispatchEvent(new popup.win.MouseEvent("click", { bubbles: true }));
     assert.strictEqual(m.getAttribute("data-expanded"), "1", "un clic DÉPLIE dans la popup");
-    assert.strictEqual(label.style.display, "", "libellé visible");
     m.dispatchEvent(new popup.win.MouseEvent("click", { bubbles: true }));
     assert.strictEqual(m.getAttribute("data-expanded"), null, "un second clic REPLIE");
-    assert.strictEqual(label.style.display, "none", "libellé de nouveau masqué");
 
-    // 2) Instantané : pastille DÉPLIÉE dans le panneau → doit arriver REPLIÉE
-    //    dans la popup (le défaut rapporté : « tout est déplié dans la popup »)
-    //    et rester dépliable (le détail est transmis).
+    // 4) Pastille DÉPLIÉE dans le panneau → doit arriver REPLIÉE dans la popup
+    //    (le défaut rapporté : « tout est déplié dans la popup ») et rester
+    //    dépliable (le détail est transmis).
     chip.dispatchEvent(new domWindow.MouseEvent("click", { bubbles: true })); // dépliée au panneau
     assert.strictEqual(chip.getAttribute("data-expanded"), "1", "pastille dépliée dans le panneau");
     assert.ok(chip.querySelector(".blobby-action-detail"), "détail construit au panneau");
     captured.length = 0;
-    stubCh.onmessage({ data: { type: "hello" } }); // handshake réel de la popup
-    const snap = captured.filter((x) => x && x.type === "snapshot").pop();
-    assert.ok(snap, "instantané publié après hello");
-    const snapItem = (snap.items || []).filter((it) => it.role === "action").pop();
-    assert.ok(snapItem && snapItem.html, "l'instantané transporte le HTML de la pastille");
-    assert.strictEqual(snapItem.html.indexOf('data-expanded="1"'), -1,
+    stubCh.onmessage({ data: { type: "hello" } });
+    const snap2 = captured.filter((x) => x && x.type === "snapshot").pop();
+    const snapRow = (snap2.items || []).filter((it) => it.kind === "row").pop();
+    assert.ok(snapRow && snapRow.html, "l'instantané transporte la rangée de pastilles");
+    assert.strictEqual(snapRow.html.indexOf('data-expanded="1"'), -1,
         "le HTML de l'instantané ne porte pas l'état déplié du panneau");
 
-    popup.doc.getElementById("msgs").innerHTML = "";
-    popup.send({ type: "snapshot", items: [snapItem] });
-    const snapChip = popup.doc.querySelector("#msgs .blobby-msg[data-role='action']");
-    assert.ok(snapChip, "pastille de l'instantané rendue");
+    popup.send({ type: "snapshot", items: [snapRow], css: snap2.css, containerStyle: snap2.containerStyle });
+    const popupRow = popup.doc.querySelector("#msgs .blobby-action-row");
+    assert.ok(popupRow, "la RANGÉE est reproduite telle quelle dans la popup (aucune règle de regroupement recopiée)");
+    const snapChip = popupRow.querySelector('.blobby-msg[data-role="action"]');
     assert.strictEqual(snapChip.getAttribute("data-expanded"), null, "instantané : REPLIÉE aussi");
     const snapDetail = snapChip.querySelector(".blobby-action-detail");
     assert.ok(snapDetail, "le détail accompagne la pastille");
-    assert.strictEqual(snapDetail.style.display, "none", "détail masqué (replié)");
     snapChip.dispatchEvent(new popup.win.MouseEvent("click", { bubbles: true }));
     assert.strictEqual(snapChip.getAttribute("data-expanded"), "1", "dépliable d'un clic");
-    assert.strictEqual(snapDetail.style.display, "", "détail visible après le clic");
     assert.ok(snapDetail.textContent.indexOf("ok") >= 0, "contenu du détail transmis");
 }
-ok("(d) popup : replié par défaut (message ET instantané), bascule au clic, aucun parseur");
+ok("(d) popup : replié par défaut (message ET instantané), bascule au clic, feuille partagée");
 
 /* ════════ (e) Pas de re-render markdown à chaque jeton (rafale bornée) ══ */
 console.log("(e) Rendu de flux borné : une rafale de jetons ne fait pas une rafale de rendus");
@@ -383,6 +386,15 @@ console.log("(e) Rendu de flux borné : une rafale de jetons ne fait pas une raf
     const src = fs.readFileSync(path.join(here, "blobby_companion.js"), "utf8");
     assert.ok(/BL_STREAM_RENDER_MIN_MS\s*=\s*\d+/.test(src), "constante de cadence présente");
     assert.ok(/pending\s*=\s*setTimeout/.test(src), "rendu différé coalescé (un seul timer)");
+    // La publication vers la fenêtre déportée passe par CE rendu borné : elle
+    // n'a donc pas lieu à chaque jeton (elle serait un second re-render).
+    assert.strictEqual([...src.matchAll(/_blobbyMirrorPublishStream\(el\.outerHTML\)/g)].length, 1,
+        "un SEUL point de publication du contenu de la bulle (paint)");
+    assert.strictEqual([...src.matchAll(/_blobbyMirrorPublishStream\(''\)/g)].length, 1,
+        "un SEUL point de retrait (fin de flux)");
+    const publishFn = src.slice(src.indexOf("function paint()"), src.indexOf("function paint()") + 700);
+    assert.ok(/_blobbyMirrorPublishStream\(el\.outerHTML\)/.test(publishFn),
+        "la publication est DANS paint() (donc soumise au throttle de 120 ms)");
     assert.ok(!/buf \+= piece;\s*\n\s*el\.innerHTML = _blobbyMarkdownToHtml\(buf\);/.test(src),
         "plus de rendu markdown synchrone à chaque jeton");
 }

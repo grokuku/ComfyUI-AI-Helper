@@ -1,38 +1,34 @@
-"""Route ``GET /aih/blobby/mirror`` — fenêtre miroir du chat Blobby.
+"""Route ``GET /aih/blobby/mirror`` — FENÊTRE DÉPORTÉE du chat Blobby.
 
-Décision d'implémentation (évaluée contre les trois options) :
+Le lot précédent livrait un « miroir en lecture seule » avec son propre CSS
+minimal : l'utilisateur l'a REJETÉ (« je veux une fenêtre de chat fonctionnelle
+! », « exactement la même chose que dans Comfy »). Ce fichier verrouille le
+nouveau contrat.
 
-  (a) ``window.open`` + ``document.write`` d'une copie du DOM → **fenêtre
-      morte** (pas de pont réseau, pas de flux, pas de JS applicatif) : écartée.
-  (b) page autonome chargeant TOUTE l'application de chat → il faudrait
-      dupliquer le pont (auth Bearer, presets, stream NDJSON) et recréer un
-      contexte ComfyUI absent de la popup : coût et dette inutiles.
-  (c) RETENUE — page MINIMALE servie par le pack (même origine) qui reçoit les
-      messages du panneau par ``BroadcastChannel`` : miroir en LECTURE SEULE,
-      aucune duplication de logique, aucun second pont.
+Architecture (décidée, pas subie) :
+  * l'ONGLET COMFYUI est le MOTEUR unique (il garde ``window.app``/LiteGraph,
+    indispensable aux outils, le pont réseau, le flux NDJSON, la boucle
+    d'outils, l'historique et les cases) ;
+  * la page servie ici est l'UI COMPLÈTE (saisie, pastilles, markdown, cases)
+    mais elle ne rend RIEN elle-même : elle reçoit la feuille de style du
+    panneau (source unique) et le HTML DÉJÀ rendu, et renvoie des gestes
+    (``send`` / ``flag`` / ``undo``) par ``BroadcastChannel`` (même origine) ;
+  * ce qu'elle ne permet pas : piloter seule. L'onglet ComfyUI fermé, la
+    session s'arrête — et elle le DIT (jamais le mot « lecture seule »).
 
-Ce que cette solution NE permet PAS (assumé, documenté) : envoyer un message
-depuis la popup ; survivre à la fermeture/rechargement de l'onglet ComfyUI
-(le producteur disparaît). Et la page n'ouvre aucun nouveau trou : le pack n'a
-aucune authentification applicative (barrière = Caddy + Authentik), la page ne
-sert AUCUNE donnée (le contenu vient d'un onglet de même origine, inséré via
-``textContent``).
-
-Ce fichier verrouille :
+Ce que ce fichier verrouille :
   1. la route répond 200 en ``text/html; charset=utf-8`` (un charset absent
      rouvrirait la famille de bug d'encodage des accents) ;
-  2. la page est AUTONOME (aucun ``<script src>``, aucun ``<link href>``) et
-     n'importe pas ``blobby_companion.js`` / ``blobby_tools.js`` : pas de
-     duplication de la logique de chat ;
-  3. le canal est celui du panneau (``aih-blobby-chat-mirror``) et le handshake
-     ``hello`` / ``snapshot`` / ``message`` est présent des deux côtés (testé
-     aussi côté JS : js/test_blobby_chat_mirror.mjs) ;
-  4. la popup n'a AUCUN parseur : le HTML des messages lui arrive DÉJÀ rendu
-     (et DÉJÀ échappé) par le panneau, via le canal ; tout le reste passe par
-     ``textContent``. L'insertion est donc confinée à un unique point, alimenté
-     exclusivement par un onglet de même origine, jamais par le réseau ;
+  2. la page est AUTONOME (aucun ``<script src>``, aucun ``<link>``) et
+     n'importe pas ``blobby_companion.js`` / ``blobby_tools.js`` ;
+  3. le canal est celui du panneau (``aih-blobby-chat-mirror``) et le protocole
+     complet est présent des deux côtés ;
+  4. la popup n'a AUCUN CSS de chat et AUCUN parseur : elle injecte la feuille
+     reçue et le HTML déjà rendu, via un ``<template>`` inerte ;
   5. parité FR/EN stricte et AUCUN emoji dans les libellés ;
-  6. aucun secret / aucune donnée utilisateur n'est servie par la page.
+  6. aucun secret / aucune donnée utilisateur n'est servi par la page ;
+  7. le bandeau dit la VÉRITÉ (session pilotée par l'onglet) et ne contient
+     jamais « lecture seule » / « read only ».
 """
 
 import os
@@ -82,16 +78,20 @@ def _get(aih_app, path="/aih/blobby/mirror"):
     return asyncio.run(run())
 
 
+def _panel_source():
+    return (PACKAGE_DIR / "js" / "blobby_companion.js").read_text(encoding="utf-8")
+
+
 # ── 1. Réponse HTTP : page HTML UTF-8 ──────────────────────────────────────
 
 
-def test_mirror_route_is_utf8_html(aih_app):
+def test_window_route_is_utf8_html(aih_app):
     status, headers, body = _get(aih_app)
     assert status == 200
     ctype = headers["Content-Type"].lower()
     assert ctype.startswith("text/html")
     assert "charset=utf-8" in ctype, f"charset manquant : {ctype!r}"
-    assert headers.get("Cache-Control") == "no-store", "une popup ne doit pas être servie depuis le cache"
+    assert headers.get("Cache-Control") == "no-store", "une fenêtre de chat ne doit pas venir du cache"
     assert body.startswith("<!doctype html>")
     assert '<meta charset="utf-8">' in body
 
@@ -99,73 +99,94 @@ def test_mirror_route_is_utf8_html(aih_app):
 # ── 2. Page AUTONOME : aucune duplication de la logique de chat ───────────
 
 
-def test_mirror_page_is_standalone_and_does_not_duplicate_chat_logic(aih_app):
+def test_window_page_does_not_duplicate_chat_logic(aih_app):
     _, _, body = _get(aih_app)
     assert "<script src=" not in body, "aucun script externe (page autonome)"
     assert "<link" not in body, "aucune feuille externe (page autonome)"
     for forbidden in (
         "blobby_companion.js", "blobby_tools.js", "aih_fetch_bridge.js",
         "llm-process", "runToolLoop", "dispatchToolCall", "/api/",
+        "marked", "markdownIt", "markdown-it", "DOMPurify",
     ):
-        assert forbidden not in body, f"la popup ne doit pas embarquer {forbidden}"
-    # Le miroir ne fait qu'AFFICHER : il ne peut pas envoyer de message.
-    assert "sendMessage" not in body and "<input" not in body
-    assert "fetch(" not in body and "XMLHttpRequest" not in body, "aucun accès réseau dans la popup"
+        assert forbidden not in body, f"la fenêtre ne doit pas embarquer {forbidden}"
+    # Aucun accès réseau : tout passe par le canal de même origine.
+    assert "fetch(" not in body and "XMLHttpRequest" not in body
+    # La page ne CONSTRUIT pas les contrôles du chat : ils lui sont publiés.
+    assert "<input" not in body, "les contrôles (champ, cases) viennent du panneau, pas de la page"
+    # Aucun parseur : l'insertion se fait dans un <template> inerte.
+    assert "createElement(\"template\")" in body, "insertion via <template> (inerte, aucun script exécuté)"
 
 
 # ── 3. Protocole du canal, aligné sur le panneau (blobby_companion.js) ────
 
 
-def test_mirror_page_speaks_the_panel_protocol(aih_app):
+def test_window_page_speaks_the_panel_protocol(aih_app):
     _, _, body = _get(aih_app)
     assert "aih-blobby-chat-mirror" in body, "nom de canal identique au panneau"
-    assert '"hello"' in body or "'hello'" in body
-    assert "snapshot" in body and '"message"' in body
-    assert "BroadcastChannel" in body
-    # Côté panneau : mêmes trois types + même nom de canal.
-    src = (PACKAGE_DIR / "js" / "blobby_companion.js").read_text(encoding="utf-8")
+    # Sens descendant (panneau → fenêtre)
+    for kind in ("snapshot", "message", "form", "state", "stream", "replace", "detached"):
+        assert kind in body, f"type descendant absent de la page : {kind}"
+    # Sens montant (fenêtre → panneau) : la popup peut AGIR.
+    for kind in ("hello", "send", "flag", "undo"):
+        assert kind in body, f"type montant absent de la page : {kind}"
+    src = _panel_source()
     assert "BLOBBY_MIRROR_CHANNEL = 'aih-blobby-chat-mirror'" in src
-    assert "type !== 'hello'" in src, "le panneau répond au handshake"
-    assert "type: 'snapshot'" in src
-    assert "type: 'message'" in src
+    for kind in ("'hello'", "'send'", "'flag'", "'undo'"):
+        assert kind in src, f"le panneau ne traite pas {kind}"
+    assert "type: 'snapshot'" in src and "type: 'message'" in src and "type: 'form'" in src
+    # L'envoi depuis la fenêtre réutilise la voie d'envoi UNIQUE du panneau.
+    assert "_blobbyChatSubmit" in src, "voie d'envoi partagée présente"
+    handler = src.split("function _blobbyChatSubmit", 1)[1].split("\n}", 1)[0]
+    assert "_handleChatMessage" in handler, "l'envoi déclenche le MÊME tour que le panneau"
 
 
-# ── 4. Rendu : HTML déjà rendu par le panneau, aucun parseur dans la popup ──
+# ── 4. Feuille de style PARTAGÉE, aucun CSS de chat dans la page ──────────
 
 
-def test_mirror_page_renders_shared_html_without_parsing(aih_app):
-    """Décision (justifiée) : le HTML DÉJÀ RENDU transite par le canal.
+def test_window_page_has_no_chat_css_of_its_own(aih_app):
+    """Cause exacte des pastilles cassées : la popup avait son propre CSS.
 
-    C'est la seule façon d'avoir UNE implémentation du markdown pour les deux
-    modes d'affichage (sinon panneau et popup divergent dès demain). C'est sûr
-    parce que le HTML vient du renderer du panneau, qui échappe TOUT le texte
-    (aucune balise du modèle ne survit) et ne génère que ses propres balises ;
-    la popup ne le re-parse pas et ne le re-nettoie pas (re-nettoyer = second
-    rendu = divergence). L'assertion porte donc sur les GARANTIES réelles :
-      * un seul point d'insertion HTML, alimenté par le canal (pas le réseau) ;
-      * insertion UNIQUEMENT du champ `html` d'un message, pour les rôles
-        blobby/action, et `textContent` pour tout le reste ;
-      * aucun parseur markdown, aucun `document.write`, aucune requête.
+    Correctif : la page n'a qu'une TRAME (fond, barres) et injecte la feuille
+    reçue du panneau dans ``<style id="blobby-chat-css">`` — la même que celle
+    injectée dans ComfyUI. Parité vérifiée côté JS
+    (js/test_blobby_chat_window_parity.mjs : égalité texte de la feuille +
+    comparaison des règles effectives).
     """
     _, _, body = _get(aih_app)
-    assert "textContent" in body, "le repli texte reste utilisé"
-    assert "document.write" not in body, "option (a) écartée : jamais une copie de DOM"
-    # Aucun parseur markdown embarqué (une seule implémentation : le panneau).
-    for forbidden in ("marked", "markdownIt", "markdown-it", "DOMPurify"):
-        assert forbidden not in body, f"la popup ne doit pas embarquer de parseur : {forbidden}"
-    # Un SEUL point d'insertion HTML, et il consomme le champ `html` du message.
-    assert len(re.findall(r"innerHTML\s*=", body)) == 1, (
-        "une seule affectation HTML dans toute la page (insertion du rendu partagé)"
-    )
-    assert "htmlStr" in body and 'typeof html === "string"' in body, (
-        "l'insertion est gardée par un contrôle de type sur le champ reçu"
-    )
-    # Le canal est la SEULE source : aucun fetch/XHR, aucun script externe.
-    assert "fetch(" not in body and "XMLHttpRequest" not in body
-    assert "<script src=" not in body
+    frame = body.split("<style>", 1)[1].split("</style>", 1)[0]
+    assert ".blobby-" not in frame, "aucune règle `.blobby-*` propre à la page (pas de CSS séparé)"
+    assert "blobby-chat-css" in body, "la page injecte la feuille reçue dans #blobby-chat-css"
+    # La feuille du chat est une SOURCE UNIQUE côté panneau.
+    src = _panel_source()
+    assert "function _blobbyChatCssText()" in src, "source unique du CSS du chat"
+    assert "_blobbyEnsureChatCSS" in src, "le panneau injecte CETTE feuille"
+    assert src.count("function _blobbyChatCssText()") == 1, "une seule définition de la feuille"
 
 
-# ── 5. Parité FR/EN stricte, aucun emoji dans les libellés ────────────────
+# ── 5. Bandeau exact : plus jamais « lecture seule » ─────────────────────
+
+
+def test_window_page_never_says_read_only(aih_app):
+    _, _, body = _get(aih_app)
+    assert "lecture seule" not in body.lower()
+    assert "read-only" not in body.lower() and "read only" not in body.lower()
+    # Elle dit ce qui est vrai : la saisie marche, et l'onglet pilote la session.
+    assert "Connecté à l'onglet ComfyUI" in body
+    assert "arrête la session" in body
+    src = _panel_source()
+    tooltip = src  # l'infobulle vient de l'i18n (js/aih_strings.js)
+    del tooltip
+    strings = (PACKAGE_DIR / "js" / "aih_strings.js").read_text(encoding="utf-8")
+    for anchor in ('"bl.mirror.tooltip"',):
+        block_fr = strings.split(anchor)[1].split("\n", 1)[0]
+        assert "lecture seule" not in block_fr.lower(), "infobulle FR sans « lecture seule »"
+    block_en = strings.split('"bl.mirror.tooltip"')[2].split("\n", 1)[0]
+    assert "read-only" not in block_en.lower(), "infobulle EN sans « read only »"
+    assert "saisie" in strings.split('"bl.mirror.tooltip"')[1].split("\n", 1)[0], (
+        "l'infobulle annonce que la saisie est possible")
+
+
+# ── 6. Parité FR/EN stricte, aucun emoji dans les libellés ────────────────
 
 
 _EMOJI_RE = re.compile(
@@ -173,27 +194,26 @@ _EMOJI_RE = re.compile(
     "\U00002190-\U000021FF" "\U00002B00-\U00002BFF" "\uFE0F" "]")
 
 
-def test_mirror_page_i18n_parity_without_emoji(aih_app):
+def test_window_page_i18n_parity_without_emoji(aih_app):
     _, _, body = _get(aih_app)
     fr_block = body.split("fr: {", 1)[1].split("}", 1)[0]
     en_block = body.split("en: {", 1)[1].split("}", 1)[0]
-    keys_fr = set(re.findall(r'([a-z]+):\s*"', fr_block))
-    keys_en = set(re.findall(r'([a-z]+):\s*"', en_block))
+    keys_fr = set(re.findall(r'([a-zA-Z]+):\s*"', fr_block))
+    keys_en = set(re.findall(r'([a-zA-Z]+):\s*"', en_block))
     assert keys_fr == keys_en, f"parité FR/EN rompue : {keys_fr ^ keys_en}"
-    assert len(keys_fr) >= 4, "les quatre libellés attendus (waiting/connected/unsupported/foot)"
-    assert not _EMOJI_RE.search(body), "aucun emoji dans la popup"
+    assert len(keys_fr) >= 4, "les libellés attendus (waiting/connected/detached/unsupported/foot)"
+    assert not _EMOJI_RE.search(fr_block) and not _EMOJI_RE.search(en_block), "aucun emoji dans les libellés"
 
 
-# ── 6. Aucune donnée servie, aucun secret ─────────────────────────────────
+# ── 7. Aucune donnée servie, aucun secret ─────────────────────────────────
 
 
-def test_mirror_page_serves_no_user_data(aih_app):
+def test_window_page_serves_no_user_data(aih_app):
     _, _, body = _get(aih_app)
     for forbidden in ("blobby.json", "api_key", "Authorization", "Bearer", "password", "token"):
         assert forbidden.lower() not in body.lower(), f"la page ne doit rien exposer de {forbidden}"
-    # Aucune lecture de fichier ni accès dossier dans le handler.
     src = (PACKAGE_DIR / "aih" / "routes.py").read_text(encoding="utf-8")
     handler = src.split("async def aih_blobby_mirror_route", 1)[1]
     handler = re.split(r"\n\s+@r\.(get|post)\(", handler, 1)[0]
-    for forbidden in ("open(", "os.path", "glob", "read_text"):
-        assert forbidden not in handler, f"le handler miroir ne doit pas faire {forbidden}"
+    for forbidden in ("open(", "os.path", "glob", "read_text", "request.json"):
+        assert forbidden not in handler, f"le handler de la fenêtre ne doit pas faire {forbidden}"
