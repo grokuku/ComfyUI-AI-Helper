@@ -207,12 +207,26 @@ console.log("(e) Champ de saisie réel de la popup : Entrée et bouton envoient"
     const up = [];
     const p2 = createPopup(JSDOM, { posted: up });   // page fraîche, canal neuf
     p2.send(snapshot);                                // instantané réel (feuille + contrôles)
-    const input = p2.doc.querySelector("#inputArea input");
+    // Le champ du panneau est un TEXTAREA (zone de saisie portée par la brique
+    // HolafChatComposer, 0.1.0) : on ne fige plus la balise, seulement le RÔLE
+    // (« un champ unique, mêmes gestes »). Les assertions de comportement
+    // (Entrée envoie, bouton envoie, champ vide ignoré) sont inchangées.
+    const input = p2.doc.querySelector("#inputArea input, #inputArea textarea");
     const button = p2.doc.querySelector("#inputArea button");
     assert.ok(input, "champ de saisie présent dans la popup");
     assert.ok(button, "bouton d'envoi présent dans la popup");
-    assert.strictEqual(input.className, "blobby-chat-input", "même classe de champ que le panneau");
-    assert.strictEqual(button.className, "blobby-chat-send", "même classe de bouton que le panneau");
+    // Parité de CLASSE (et non littéral figé) : le champ et le bouton portent
+    // les classes du panneau, y compris celles de la brique qui les construit
+    // (`holaf-chat-composer__*`) — la feuille partagée doit s'appliquer des deux
+    // côtés. Les classes historiques du pack restent EXIGÉES (sélecteurs de
+    // l'hôte, tests et feuille `.blobby-chat-input` / `.blobby-chat-send`).
+    const panelInput = doc.querySelector(".blobby-chat-input");
+    const panelButton = doc.querySelector(".blobby-chat-send");
+    assert.ok(panelInput && panelButton, "le panneau porte toujours ses classes historiques");
+    assert.strictEqual(input.className, panelInput.className, "même classe de champ que le panneau");
+    assert.strictEqual(button.className, panelButton.className, "même classe de bouton que le panneau");
+    assert.ok(/(^|\s)blobby-chat-input(\s|$)/.test(input.className), "classe de champ historique conservée");
+    assert.ok(/(^|\s)blobby-chat-send(\s|$)/.test(button.className), "classe de bouton historique conservée");
     assert.strictEqual(input.placeholder, doc.querySelector(".blobby-chat-input").placeholder,
         "même texte d'invite que le panneau (i18n du panneau)");
 
@@ -245,7 +259,7 @@ console.log("(f) Après un nouvel instantané, la saisie fonctionne encore");
     const p3 = createPopup(JSDOM, { posted: up });
     p3.send(snapshot);
     p3.send(snapshot);   // rechargement : les contrôles sont REMPLACÉS
-    const inputs = p3.doc.querySelectorAll("#inputArea input");
+    const inputs = p3.doc.querySelectorAll("#inputArea input, #inputArea textarea");
     assert.strictEqual(inputs.length, 1, "un seul champ après rechargement (aucun doublon)");
     inputs[0].value = "après reconnexion";
     inputs[0].dispatchEvent(new p3.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

@@ -59,6 +59,28 @@ import { HolafChatScroll } from "./vendor/holaf/holaf-chat-scroll.js";
 //     les deux sans changement serveur). Rétention bornée (50 messages par
 //     discussion, 20 discussions) portée par la brique.
 import { HolafDiscussions } from "./vendor/holaf/holaf-discussions.js";
+// VAGUE 2 — trois briques de plus, copies PINNÉES dans js/vendor/holaf/ :
+//   * `holaf-chat-toolchip.js` → `HolafChatToolChip` : CŒUR PUR des pastilles
+//     d'outils (regroupement ×N, règles de coupure, libellés courts injectables,
+//     troncature). Aucun DOM : l'hôte garde ses nœuds, la brique décide du texte.
+//   * `holaf-chat-statusline.js` → `HolafChatStatusLine` : barre d'activité
+//     (points + libellé live + slot compteur) et libellés PARAMÉTRÉS
+//     (`analysing{turn}`, `executing{count}`, `toolRunning{name}`) que
+//     `HolafChatTurn` ne connaît pas. Elle ne masque jamais la barre et
+//     dédoublonne le rendu par TEXTE.
+//   * `holaf-chat-error.js` → `HolafChatError` : normalisation des codes
+//     d'erreur du chat + extraction du message affichable (+ carte HTML string
+//     sûre, non utilisée ici : le fil affiche du texte).
+import { HolafChatToolChip } from "./vendor/holaf/holaf-chat-toolchip.js";
+import { HolafChatStatusLine } from "./vendor/holaf/holaf-chat-statusline.js";
+import { HolafChatError } from "./vendor/holaf/holaf-chat-error.js";
+//   * `holaf-chat-composer.js` → `HolafChatComposer` : ZONE DE SAISIE du chat
+//     (textarea auto-dimensionnée + bouton ➤/⏹ + tray de pièces jointes) et
+//     surtout le CONTRAT CLAVIER commun des trois chats : Entrée envoie,
+//     Maj+Entrée fait un retour à la ligne, une composition IME n'est jamais
+//     envoyée. La feuille de la brique est fondue dans `_blobbyChatCssText`
+//     (source unique partagée avec la fenêtre déportée).
+import { HolafChatComposer } from "./vendor/holaf/holaf-chat-composer.js";
 // Notifications TRANSITOIRES (confirmation d'un réglage, échec d'ouverture
 // d'une fenêtre, annulation impossible) : elles n'ont aucune valeur
 // conversationnelle et polluaient l'historique persisté. Point d'entrée
@@ -182,7 +204,6 @@ function _blobbyLoad(key, defaultVal) {
 function _blobbySaveAppearance(data) { _blobbySave('appearance', data); }
 function _blobbyLoadAppearance(def) { return _blobbyLoad('appearance', def); }
 function _blobbySaveCharacter(text) { _blobbySave('character', text); }
-function _blobbyLoadCharacter(def) { return _blobbyLoad('character', def); }
 function _blobbySaveChatHistory(data) { _blobbySave('chatHistory', data); }
 function _blobbyLoadChatHistory() { return _blobbyLoad('chatHistory', []); }
 
@@ -625,7 +646,12 @@ function _blobbyChatCssText() {
         '.blobby-chat-knowledge span { font-weight: 600; }',
         '.blobby-chat-knowledge.blobby-knowledge-on { color: #f59e0b; }',
         '.blobby-chat-knowledge.blobby-knowledge-off span { opacity: .6; }',
-    ].join('\n');
+        // ── ZONE DE SAISIE (brique `HolafChatComposer`) ──────────────────────
+        // Fondue ICI et non injectée par la brique par défaut
+        // (`injectStyles: false` au montage) : la fenêtre déportée reçoit cette
+        // feuille TELLE QUELLE, donc textarea + bouton y sont stylés sans
+        // seconde source de style.
+    ].concat(HolafChatComposer.getCss().split('\n')).join('\n');
 }
 
 /**
@@ -762,11 +788,6 @@ function _blobbyGetBackendUrl() {
     catch { return ''; }
 }
 
-function _blobbyGetApiKey() {
-    try { return JSON.parse(localStorage.getItem('AIH_config'))?.apiKey || ''; }
-    catch { return ''; }
-}
-
 // ── Chat Blobby : STREAMING + watchdog d'INACTIVITÉ ──────────────────────
 // Le chat ne doit JAMAIS être coupé par un plafond de DURÉE TOTALE : une tâche
 // longue mais ACTIVE doit aboutir. On lit donc la réponse du backend en FLUX
@@ -794,11 +815,10 @@ function _blobbyChatError(code, message, data) {
 }
 
 // Message d'erreur affichable : corps serveur (data.error) puis message local.
+// DÉLÉGUÉ à `HolafChatError.errorMessage` (brique) : même ordre de priorité,
+// même refus d'afficher « [object Object] ».
 function _blobbyErrText(e) {
-    if (!e) return '';
-    if (e.data && e.data.error) return String(e.data.error);
-    if (e.message) return String(e.message);
-    return '';
+    return HolafChatError.errorMessage(e);
 }
 
 // Statuts HTTP qui signalent que la route de STREAMING est ABSENTE ou NON
@@ -1246,7 +1266,8 @@ function _blobbyMakeStreamRenderer(container) {
 //     pour couper un flux.
 var _blobbyTurn = null;          // HÔTE : { container, toolActive, outcome, error }
 var _blobbyTurnHandle = null;    // brique du tour courant (recréée à CHAQUE tour)
-var _blobbyChatSendBtn = null;   // bouton d'envoi de la modale ouverte (null hors modale)
+var _blobbyComposer = null;      // zone de saisie (brique HolafChatComposer) de la modale ouverte :
+                                 // elle porte le bouton d'envoi (➤/⏹), piloté par _blobbySyncSendBtn
 
 // États de la brique où le tour est TERMINÉ (tout le reste = tour vivant).
 var _BLOBBY_TURN_ENDED_STATES = { idle: 1, settled: 1, error: 1 };
@@ -1297,25 +1318,31 @@ function _blobbyInterruptedText() {
 // Barre d'activité : HORS zone de défilement (le texte streame PENDANT que
 // l'indicateur reste visible). Créée dans la modale ; pour un conteneur nu
 // (tests, appels directs), un élément de repli est fabriqué à la volée.
+//
+// La STRUCTURE (points animés + libellé live) vient de la brique
+// `HolafChatStatusLine.createStatusLine` ; les CLASSES restent celles du pack
+// (`blobby-activity-*`) et la feuille CSS historique n'est pas remplacée : la
+// brique n'injecte rien ici (`injectStyles: false` et classes fournies).
+var _BL_STATUSLINE_CLASSES = {
+    root: 'blobby-chat-activity',
+    dots: 'blobby-activity-dots',
+    label: 'blobby-activity-label',
+    counter: 'blobby-activity-counter',
+};
+
 function _blobbyActivityEl(container, create) {
     var scope = (container && container.parentNode) ? container.parentNode : document;
     var el = scope.querySelector ? scope.querySelector('.blobby-chat-activity') : null;
     if (!el && document.querySelector) el = document.querySelector('.blobby-chat-activity');
     if (!el && create) {
-        el = document.createElement('div');
+        // Pas de slot compteur ici : le compteur du panneau est ajouté comme
+        // TROISIÈME enfant direct (contrat DOM du test d'activité conservé).
+        var bar = HolafChatStatusLine.createStatusLine({
+            classNames: _BL_STATUSLINE_CLASSES,
+            withCounter: false,
+        });
+        el = bar.el;
         el.className = 'blobby-chat-activity';
-        var dot = document.createElement('span');
-        dot.className = 'blobby-activity-dots';
-        dot.appendChild(document.createElement('i'));
-        dot.appendChild(document.createElement('i'));
-        dot.appendChild(document.createElement('i'));
-        var label = document.createElement('span');
-        label.className = 'blobby-activity-label';
-        label.setAttribute('role', 'status');
-        label.setAttribute('aria-live', 'polite');
-        label.setAttribute('aria-hidden', 'true');
-        el.appendChild(dot);
-        el.appendChild(label);
         if (container && container.parentNode) container.parentNode.insertBefore(el, container.nextSibling);
         else (document.body || document.documentElement).appendChild(el);
     }
@@ -1338,24 +1365,18 @@ function _blobbyActivityEl(container, create) {
 function _blobbySetActivity(container, text) {
     var el = _blobbyActivityEl(container, text != null);
     if (!el) return;
-    var label = el.querySelector('.blobby-activity-label');
     // La barre RESTE affichée au repos : elle porte le compteur de tokens à
     // droite. Seuls les points + libellé d'activité se masquent (cf. CSS .on) ;
     // le compteur, lui, reste lisible (visuellement ET a11y).
     el.style.display = 'flex';
-    var nextOn = (text != null);
-    var nextText = nextOn ? String(text) : '';
-    var nextHidden = nextOn ? null : 'true';
-    var prevOn = el.classList.contains('on');
-    var prevText = label ? (label.textContent || '') : '';
-    var prevHidden = label ? label.getAttribute('aria-hidden') : null;
-    if (prevOn === nextOn && prevText === nextText && prevHidden === nextHidden) return;
-    if (label) {
-        if (prevText !== nextText) label.textContent = nextText;
-        if (nextHidden === null) label.removeAttribute('aria-hidden');
-        else label.setAttribute('aria-hidden', nextHidden);
-    }
-    el.classList.toggle('on', nextOn);
+    // Texte + `aria-hidden` + classe `.on` sont appliqués par la brique, qui
+    // DÉDOUBLONNE par texte et rend `false` quand rien ne change : dans ce cas
+    // on sort AVANT toute republication de la fenêtre déportée. Le masquage
+    // d'un libellé vide (`text == null`) est aussi son affaire.
+    var changed = HolafChatStatusLine.applyStatusLine(el, text, {
+        classNames: { label: 'blobby-activity-label' },
+    });
+    if (!changed) return;
     // Fenêtre déportée (no-op si fermée) : même barre, même libellé.
     _blobbyMirrorPublishState();
 }
@@ -1366,18 +1387,25 @@ function _blobbySetActivity(container, text) {
 // republie la fenêtre déportée tant que ➤/⏹ n'a pas changé (même famille de
 // régression de coût que le dédoublonnage de `_blobbySetActivity`).
 function _blobbySyncSendBtn() {
-    var btn = _blobbyChatSendBtn;
-    if (!btn) return;
+    var composer = _blobbyComposer;
+    if (!composer) return;
     var active = _blobbyTurnActive();
+    var btn = composer.button;
+    var current = (btn && btn.dataset) ? btn.dataset.turnState : null;
     var rendered = active ? 'on' : 'off';
-    var current = btn.dataset ? btn.dataset.turnState : null;
+    // Glyphe + infobulle + gravité viennent de la brique (➤ au repos, ⏹ Stop
+    // pendant un tour) ; les libellés traduits sont injectés ici (la brique ne
+    // porte aucune clé i18n). Les libellés sont reposés à CHAQUE transition :
+    // la modale survit à un changement de langue de session.
+    composer.setLabels({
+        sendTitle: t('bl.sendTitle'),
+        stopTitle: t('bl.stopTitle'),
+        sendGlyph: '➤',
+        stopGlyph: t('bl.stop'),
+    });
+    composer.setBusy(active);
+    if (btn && btn.dataset) btn.dataset.turnState = rendered;
     if (current === rendered) return;
-    if (btn.dataset) btn.dataset.turnState = rendered;
-    btn.textContent = active ? t('bl.stop') : '➤';
-    btn.title = active ? t('bl.stopTitle') : t('bl.sendTitle');
-    btn.setAttribute('aria-label', btn.title);
-    btn.classList.toggle('blobby-chat-stop', active);
-    btn.style.background = active ? '#b91c1c' : 'var(--aih-accent, #D8700D)';
     // Le bouton de la fenêtre déportée suit le MÊME état (➤ / ⏹), libellés
     // traduits ici (la popup ne traduit rien).
     _blobbyMirrorPublishState();
@@ -1823,12 +1851,16 @@ function _blobbyChipHasUndo(chip) {
 // et le span d'icône est VIDE : le `textContent` de la puce reste donc
 // EXACTEMENT celui d'avant (« ⚡ libellé[ ×N] », contrat des lots précédents),
 // que la pastille soit repliée ou dépliée.
+//
+// DÉLÉGUÉ à `HolafChatToolChip.chipText` (brique, cœur pur) : le format
+// « ⚡ libellé[ ×N] » et le seuil de 2 appartiennent à la brique ; l'hôte ne
+// fournit que la FONCTION de libellé i18n.
+function _blobbyToolChipLabels() {
+    return { actionCount: function (p) { return t('bl.actionCount', p); } };
+}
+
 function _blobbyActionLabelText(label, count) {
-    var raw = (label === undefined || label === null) ? '' : String(label);
-    var n = parseInt(count, 10);
-    var base = '⚡ ' + raw;
-    if (!isFinite(n) || n < 2) return base;
-    return t('bl.actionCount', { label: base, count: n });
+    return HolafChatToolChip.chipText(label, count, _blobbyToolChipLabels());
 }
 
 function _blobbyActionChipText(label, count) {
@@ -1838,22 +1870,48 @@ function _blobbyActionChipText(label, count) {
 /**
  * Libellé COURT (2-3 mots) d'un outil, pour la pastille REPLIÉE.
  *
- * La table est l'i18n (`bl.toolShort.<outil>`, FR + EN, parité stricte, aucun
- * emoji). `t()` renvoie la CLÉ BRUTE quand elle manque : c'est le signal de
- * repli — on rend alors le nom fourni, JAMAIS une chaîne vide (garde-fou
- * couvert par js/test_blobby_tool_short_labels.mjs, qui échoue si un outil du
- * registre n'a pas de libellé).
+ * DÉLÉGUÉ à `HolafChatToolChip.shortToolLabel` (brique) : la TABLE est
+ * injectée sous forme de FONCTION (le repli « clé brute renvoyée par t() »
+ * reste donc ici, dans l'hôte) et la brique garantit le repli sur le nom
+ * fourni — JAMAIS une chaîne vide (garde-fou couvert par
+ * js/test_blobby_tool_short_labels.mjs, qui échoue si un outil du registre n'a
+ * pas de libellé).
  * @param {string} name nom technique de l'outil (ou libellé d'action).
  * @returns {string} libellé court, ou le nom tel quel.
  */
-function _blobbyShortToolLabel(name) {
-    var raw = (name === undefined || name === null) ? '' : String(name).trim();
-    if (!raw) return '';
+function _blobbyToolShortTable(raw) {
     var key = 'bl.toolShort.' + raw;
     var label = '';
     try { label = t(key); } catch (e) { label = key; }
-    if (typeof label === 'string' && label && label !== key) return label;
-    return raw;
+    return (typeof label === 'string' && label && label !== key) ? label : '';
+}
+
+function _blobbyShortToolLabel(name) {
+    return HolafChatToolChip.shortToolLabel(name, _blobbyToolShortTable);
+}
+
+// Classes des ENFANTS de la pastille, fournies à la brique (0.2.0) : la brique
+// possède l'ARBRE (icône, libellé, détail) et son ÉTAT, l'hôte garde ses
+// classes historiques — la feuille du chat et le HTML publié à la fenêtre
+// déportée continuent donc de s'appliquer à l'identique.
+var _BLOBBY_CHIP_CLASSES = Object.freeze({
+    icon: 'blobby-action-icon',
+    label: 'blobby-action-label',
+    detail: 'blobby-action-detail',
+});
+
+/** Options de la brique pour CETTE pastille (classes + libellés i18n de l'hôte). */
+function _blobbyChipOptions(extra) {
+    var opts = {
+        classNames: _BLOBBY_CHIP_CLASSES,
+        labels: _blobbyToolChipLabels(),
+    };
+    if (extra && typeof extra === 'object') {
+        for (var key in extra) {
+            if (Object.prototype.hasOwnProperty.call(extra, key)) opts[key] = extra[key];
+        }
+    }
+    return opts;
 }
 
 // Applique libellé + compteur SANS recréer de nœud DOM (mise à jour LIVE) : seul
@@ -1864,44 +1922,25 @@ function _blobbyShortToolLabel(name) {
 // span VIDE) <span .blobby-action-label> libellé</span> [<div .blobby-action-detail>] [Annuler]
 // `shortSource` = identifiant technique de l'outil (opts.toolDetail.name) ;
 // absent (historique restauré) → on retombe sur le libellé brut.
+//
+// DÉLÉGUÉ à `HolafChatToolChip.applyChipLabel` (arbre + dataset + aria-label) :
+// l'hôte ne fournit que ce qui est à lui — ses classes, son libellé i18n de
+// compteur, son résumé court (traduit) et son infobulle.
 function _blobbyApplyActionLabel(chip, label, count, shortSource) {
+    if (!chip) return '';
     var raw = (label === undefined || label === null) ? '' : String(label);
-    var n = parseInt(count, 10);
-    if (!isFinite(n) || n < 1) n = 1;
-    chip.dataset.actionLabel = raw;
-    // Résumé 2-3 mots rendu REPLIÉ (CSS `::after { content: attr(data-short) }`) :
-    // il ne touche pas au textContent de la puce (contrat « ⚡ libellé[ ×N] ») et
-    // l'identifiant technique reste dans le libellé (déplié) + l'infobulle.
-    var short = _blobbyShortToolLabel(
-        (shortSource === undefined || shortSource === null || shortSource === '') ? raw : shortSource);
-    if (short) chip.dataset.short = short;
-    else delete chip.dataset.short;
-    if (n >= 2) chip.dataset.actionCount = String(n);
-    else delete chip.dataset.actionCount;
-    // Icône : span VIDE, le glyphe vient du CSS (::before). Un span vide n'ajoute
-    // donc AUCUN caractère au textContent de la puce (contrat des lots
-    // précédents préservé) et le carré reste visible quand le libellé est masqué.
-    var iconEl = chip.querySelector('.blobby-action-icon');
-    if (!iconEl) {
-        iconEl = document.createElement('span');
-        iconEl.className = 'blobby-action-icon';
-        iconEl.setAttribute('aria-hidden', 'true');
-        chip.insertBefore(iconEl, chip.firstChild);
-    }
-    var labelEl = chip.querySelector('.blobby-action-label');
-    if (!labelEl) {
-        labelEl = document.createElement('span');
-        labelEl.className = 'blobby-action-label';
-        chip.insertBefore(labelEl, iconEl.nextSibling);
-    }
-    labelEl.textContent = _blobbyActionLabelText(raw, n);
-    // Nom accessible : quand la pastille est repliée, le libellé est en
-    // `display: none` (donc HORS de l'arbre d'accessibilité) — sans aria-label,
-    // un lecteur d'écran annoncerait un bouton sans nom.
-    chip.setAttribute('aria-label', _blobbyActionChipText(raw, n));
+    var source = (shortSource === undefined || shortSource === null || shortSource === '') ? raw : shortSource;
+    // Enregistre les options de l'hôte sur CETTE pastille (classes blobby-*,
+    // libellés i18n) : une fusion ×N ultérieure (`applyChipMerged`) les retrouve
+    // sans que l'hôte ait à les repasser.
+    HolafChatToolChip.getToolChip(chip, _blobbyChipOptions());
+    var text = HolafChatToolChip.applyChipLabel(chip, raw, count, _blobbyChipOptions({
+        short: _blobbyShortToolLabel(source),
+    }));
     // Infobulle : même repliée, la pastille ANNONCE la commande exécutée et
-    // rappelle le double-clic.
+    // rappelle le geste (libellé d'hôte, donc hors brique).
     chip.title = raw + '\n' + t('bl.toolChip.tooltip');
+    return text;
 }
 
 // ── Pliage/dépliage d'une pastille d'outil (SIMPLE CLIC ou clavier) ────
@@ -1914,27 +1953,19 @@ var _blobbyToolDetailStore = (typeof WeakMap !== 'undefined') ? new WeakMap() : 
 
 // Arguments d'un tool_call sous forme de TEXTE lisible (chaîne attendue ; un
 // objet déjà parsé est re-sérialisé au lieu d'afficher « [object Object] »).
+// DÉLÉGUÉ à `HolafChatToolChip.argsText` : la seule partie qui reste ici est
+// l'accès au registre d'outils (`BlobbyTools.toolCallArguments`).
 function _blobbyArgsText(tc) {
     var raw = null;
     try { raw = BlobbyTools.toolCallArguments(tc); } catch (e) { raw = null; }
-    if (typeof raw === 'string') {
-        var s = raw.trim();
-        if (!s) return t('bl.toolChip.noArgs');
-        try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; }
-    }
-    if (raw && typeof raw === 'object') {
-        try { return JSON.stringify(raw, null, 2); } catch (e) { return String(raw); }
-    }
-    return t('bl.toolChip.noArgs');
+    return HolafChatToolChip.argsText(raw, { noArgs: t('bl.toolChip.noArgs') });
 }
 
 // Tronque un texte d'outil pour l'AFFICHAGE du dépliage (le contenu envoyé au
 // LLM reste celui de renderToolContent, plafonné à TOOL_CONTENT_MAX = 8000).
+// DÉLÉGUÉ à `HolafChatToolChip.clipText` (max injectable, suffixe i18n).
 function _blobbyClipToolText(value, max) {
-    var s = (value === undefined || value === null) ? '' : String(value);
-    var limit = (typeof max === 'number' && max > 0) ? max : 2000;
-    if (s.length <= limit) return s;
-    return s.slice(0, limit) + '\n' + t('bl.toolChip.truncated');
+    return HolafChatToolChip.clipText(value, max, { truncated: t('bl.toolChip.truncated') });
 }
 
 function _blobbyRememberToolDetail(chip, detail) {
@@ -1944,23 +1975,15 @@ function _blobbyRememberToolDetail(chip, detail) {
 }
 
 function _blobbySetActionExpanded(chip, expanded) {
-    if (!chip) return;
-    var on = !!expanded;
-    if (on) chip.setAttribute('data-expanded', '1');
-    else chip.removeAttribute('data-expanded');
-    chip.setAttribute('aria-expanded', on ? 'true' : 'false');
-    if (on) {
-        chip.style.padding = '6px 10px';
-        chip.style.lineHeight = '1.4';
-    } else {
-        // Replié : un carré, pas de hauteur de ligne parasite.
-        chip.style.padding = '3px 6px';
-        chip.style.lineHeight = '1';
-    }
+    // DÉLÉGUÉ à `HolafChatToolChip.setChipExpanded` : l'attribut `data-expanded`
+    // reste l'état de RÉFÉRENCE (aucune structure externe à resynchroniser) et
+    // les métriques compactes/normales restent posées EN LIGNE (la puce porte
+    // déjà ses styles en ligne à la création).
+    return HolafChatToolChip.setChipExpanded(chip, expanded);
 }
 
 function _blobbyIsActionExpanded(chip) {
-    return !!(chip && chip.getAttribute && chip.getAttribute('data-expanded') === '1');
+    return HolafChatToolChip.isChipExpanded(chip);
 }
 
 // Construit le DÉTAIL au premier dépliage seulement (aucun coût pendant le
@@ -1970,12 +1993,11 @@ function _blobbyIsActionExpanded(chip) {
 // `info` est FOURNI (et non lu dans le WeakMap) pour que la fenêtre déportée
 // puisse construire le MÊME détail sur une COPIE du nœud : même source, même
 // échappement, même texte.
+//
+// DÉLÉGUÉ à `HolafChatToolChip.fillChipDetail` (structure + textContent) :
+// l'hôte compose seulement le TEXTE (libellés i18n + données d'outil).
 function _blobbyFillActionDetail(chip, info) {
     if (!chip) return null;
-    var detail = chip.querySelector('.blobby-action-detail');
-    if (detail) return detail;
-    detail = document.createElement('div');
-    detail.className = 'blobby-action-detail';
     var parts = [];
     if (info && (info.args || info.result)) {
         if (info.args) parts.push(t('bl.toolChip.args') + '\n' + info.args);
@@ -1985,9 +2007,7 @@ function _blobbyFillActionDetail(chip, info) {
         // On le DIT, plutôt que d'afficher un détail vide et trompeur.
         parts.push(t('bl.toolChip.noDetail'));
     }
-    detail.textContent = parts.join('\n\n');
-    chip.appendChild(detail);
-    return detail;
+    return HolafChatToolChip.fillChipDetail(chip, parts.join('\n\n'), _blobbyChipOptions());
 }
 
 /** Détail d'une pastille d'après les données mémorisées pour CE nœud. */
@@ -2001,7 +2021,7 @@ function _blobbyRenderActionDetail(chip) {
 }
 
 function _blobbyToggleActionChip(chip) {
-    if (!chip) return;
+    if (!chip) return null;
     var on = _blobbyIsActionExpanded(chip);
     if (!on) _blobbyRenderActionDetail(chip);
     _blobbySetActionExpanded(chip, !on);
@@ -2012,72 +2032,112 @@ function _blobbyToggleActionChip(chip) {
 // (Entrée / Espace quand la pastille a le focus, role=button + aria-expanded)
 // pour ne pas exclure les utilisateurs sans souris.
 //
-// ⚠ CAUSE du « le dépliage/repliage ne marche pas » (bug réel, pas une
-// régression de test) : la garde d'origine était `if (ev.target !== chip)
+// ⚠ CAUSE HISTORIQUE du « le dépliage/repliage ne marche pas » (bug réel, pas
+// une régression de test) : la garde d'origine était `if (ev.target !== chip)
 // return;`. Or repliée, la pastille n'expose QUE son span d'icône (le libellé
 // est en `display: none` par CSS) et le glyphe ⚡ est son `::before`. En usage
 // réel, `ev.target` est donc TOUJOURS le span descendant — jamais la puce — et
 // le gestionnaire sortait avant toute bascule. Le bug était invisible en test
 // parce que les événements y étaient envoyés sur la PUCE elle-même.
-// Correctif : on n'exclut plus que les contrôles INTERACTIFS imbriqués (le
-// bouton « Annuler »), pas les spans décoratifs.
-
-// Vrai si l'événement vient d'un contrôle imbriqué qui garde SON propre clic
-// (bouton « Annuler ») : la pastille ne doit alors PAS se plier/déplier.
-function _blobbyChipIgnoresEvent(chip, ev) {
-    if (!ev || !ev.target || ev.target === chip) return false;
-    var t = ev.target;
-    if (t.closest) {
-        var btn = t.closest('button');
-        if (btn && btn !== chip) return true;
-    }
-    return false;
+// Seuls les contrôles INTERACTIFS imbriqués (le bouton « Annuler ») sont exclus,
+// pas les spans décoratifs.
+//
+// DÉLÉGUÉ à `HolafChatToolChip.wireToolChip` (0.2.0) : role/tabindex, état
+// replié par défaut, simple clic = bascule, double-clic réel neutralisé,
+// clavier Entrée/Espace, boutons imbriqués préservés, câblage IDEMPOTENT.
+// L'hôte ne fournit que SA bascule (qui construit le détail).
+function _blobbyWireActionChip(chip) {
+    return HolafChatToolChip.wireToolChip(chip, _blobbyChipOptions({
+        onDetail: _blobbyRenderActionDetail,
+        onToggle: _blobbyToggleActionChip,
+    }));
 }
 
-function _blobbyWireActionChip(chip) {
-    if (!chip || chip.dataset.chipWired === '1') return;
-    chip.dataset.chipWired = '1';
-    chip.setAttribute('role', 'button');
-    chip.setAttribute('tabindex', '0');
-    _blobbySetActionExpanded(chip, false); // DÉFAUT : replié
-    // Nombre de clics déjà traités : sert à distinguer un VRAI double-clic
-    // (toujours précédé de deux `click`) d'un `dblclick` synthétique (banc de
-    // test, dispatch programmatique), qui doit encore basculer.
-    chip.__blobbyClicks = 0;
-    chip.addEventListener('click', function (ev) {
-        if (_blobbyChipIgnoresEvent(chip, ev)) return;
-        chip.__blobbyClicks = (chip.__blobbyClicks || 0) + 1;
-        _blobbyToggleActionChip(chip);
+// Bouton « Annuler » d'une mutation (mode Actif) : il appartient à l'HÔTE (la
+// pile undo vit dans le moteur) et la brique l'insère tel quel via `extraButton`
+// — ses clics et son clavier ne basculent jamais la pastille.
+function _blobbyMakeUndoButton(container, undoId, self) {
+    var ub = document.createElement('button');
+    ub.type = 'button';
+    ub.textContent = t("bl.undoAction");
+    ub.title = t("bl.undoTooltip");
+    ub.setAttribute('data-undo-btn', '1');
+    ub.setAttribute('data-undo-id', String(undoId));
+    Object.assign(ub.style, {
+        marginLeft: '8px', padding: '1px 6px', fontSize: '10px',
+        borderRadius: '4px', border: '1px solid #166534',
+        background: '#0f2a0f', color: '#86efac', cursor: 'pointer',
     });
-    // Double-clic : les DEUX clics ont déjà fait bascule sur bascule (retour à
-    // l'état initial). L'événement `dblclick` ne doit pas re-basculer une 3ᵉ
-    // fois — mais il reste traité s'il arrive SEUL (compatibilité du contrat
-    // de test précédent et dispatch programmatique).
-    chip.addEventListener('dblclick', function (ev) {
-        if (_blobbyChipIgnoresEvent(chip, ev)) return;
-        if (ev.preventDefault) ev.preventDefault();
-        if ((chip.__blobbyClicks || 0) > 0) { chip.__blobbyClicks = 0; return; }
-        _blobbyToggleActionChip(chip);
+    ub.onmouseenter = () => { if (!ub.disabled) ub.style.background = '#14532d'; };
+    ub.onmouseleave = () => { ub.style.background = '#0f2a0f'; };
+    ub.onclick = function (ev) {
+        ev.stopPropagation();
+        self._undoChatAction(container, ub, String(undoId));
+    };
+    return ub;
+}
+
+// Styles d'une pastille d'outil (couleur = l'hôte, jamais la brique).
+function _blobbyActionChipStyle() {
+    return {
+        padding: '6px 10px', borderRadius: '8px', fontSize: '11px',
+        lineHeight: '1.4', maxWidth: '85%', wordBreak: 'break-word',
+        whiteSpace: 'pre-wrap', background: '#1a3a1a', color: '#86efac',
+        alignSelf: 'center', border: '1px solid #166534',
+    };
+}
+
+/**
+ * Crée une pastille d'outil par la BRIQUE (arbre + état replié + câblage).
+ * L'hôte fournit sa classe de ligne, son dataset, ses styles, son libellé i18n
+ * de compteur, son résumé court traduit et son infobulle ; la brique fournit
+ * l'ARBRE (icône vide + libellé + détail repliable) et le comportement.
+ * @param {string} text libellé BRUT (nom d'outil / libellé d'action)
+ * @param {object} [opts] `{toolDetail, undoId}`
+ * @param {object} self instance Blobby (pour le bouton « Annuler »)
+ * @param {Element} container fil du chat (pour le bouton « Annuler »)
+ * @returns {Element|null} l'élément de la pastille
+ */
+function _blobbyCreateActionChip(text, opts, self, container) {
+    var detail = (opts && opts.toolDetail) || null;
+    var undoId = (opts && opts.undoId) ? String(opts.undoId) : '';
+    var style = _blobbyActionChipStyle();
+    var ctrl = HolafChatToolChip.createToolChip({
+        className: 'blobby-msg',
+        dataset: undoId ? { role: 'action', undoId: undoId } : { role: 'action' },
+        style: style,
+        call: { label: text, count: 1, shortSource: (detail && detail.name) || '' },
+        short: _blobbyShortToolLabel((detail && detail.name) || text),
+        title: String(text === undefined || text === null ? '' : text) + '\n' + t('bl.toolChip.tooltip'),
+        extraButton: undoId ? function () { return _blobbyMakeUndoButton(container, undoId, self); } : null,
+        onDetail: _blobbyRenderActionDetail,
+        onToggle: _blobbyToggleActionChip,
+        classNames: _BLOBBY_CHIP_CLASSES,
+        labels: _blobbyToolChipLabels(),
     });
-    chip.addEventListener('keydown', function (ev) {
-        if (!ev || (ev.target && ev.target !== chip)) return; // clavier du bouton Annuler
-        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
-            if (ev.preventDefault) ev.preventDefault();
-            _blobbyToggleActionChip(chip);
-        }
-    });
+    var el = ctrl ? ctrl.getElement() : null;
+    if (!el) {
+        // Repli défensif (aucun document) : même structure, mêmes délégations.
+        el = document.createElement('div');
+        el.className = 'blobby-msg';
+        el.dataset.role = 'action';
+        if (undoId) el.dataset.undoId = undoId;
+        Object.assign(el.style, style);
+        _blobbyApplyActionLabel(el, text, 1, (detail && detail.name) || '');
+        if (undoId) el.appendChild(_blobbyMakeUndoButton(container, undoId, self));
+        _blobbyWireActionChip(el);
+    }
+    if (detail) _blobbyRememberToolDetail(el, detail);
+    return el;
 }
 
 // Normalise le texte d'action PERSISTÉ : les historiques antérieurs au regroupement
 // stockaient le rendu HTML (« ⚡ libellé ») — on retire ce préfixe pour ne pas
 // doubler le ⚡ à la restauration — ainsi qu'un éventuel « ×N » déjà rendu (le
 // compteur est désormais persisté à part, dans msg.count).
+// DÉLÉGUÉ à `HolafChatToolChip.rawLabel` (brique, cœur pur).
 function _blobbyActionRawLabel(saved) {
-    var s = (saved === undefined || saved === null) ? '' : String(saved);
-    s = s.replace(/^\s*⚡\s*/, '');
-    return s.replace(/\s+×\s*(\d+)\s*$/, function (m, n) {
-        return parseInt(n, 10) >= 2 ? '' : m;
-    });
+    return HolafChatToolChip.rawLabel(saved);
 }
 
 // Place un nœud du fil dans le conteneur. Retourne la façon dont il a été placé
@@ -2096,18 +2156,29 @@ function _blobbyAppendChatEl(container, el) {
             // rangée → la même action repart sur une nouvelle puce).
             var prev = row.lastElementChild;
             if (prev && prev.dataset && prev.dataset.role === 'action'
-                && prev.dataset.actionLabel !== undefined && el.dataset.actionLabel !== undefined
-                && String(prev.dataset.actionLabel) === String(el.dataset.actionLabel)
-                && !_blobbyChipHasUndo(prev) && !_blobbyChipHasUndo(el)) {
-                var n = parseInt(prev.dataset.actionCount, 10);
-                if (!isFinite(n) || n < 1) n = 1;
-                var m = parseInt(el.dataset.actionCount, 10);
-                if (!isFinite(m) || m < 1) m = 1;
-                _blobbyApplyActionLabel(prev, prev.dataset.actionLabel, n + m, prev.dataset.short || '');
-                // Le compteur a changé SUR PLACE : la fenêtre déportée remplace sa
-                // dernière pastille par le MÊME rendu (aucune logique de ×N chez elle).
-                _blobbyMirrorPublishReplace(prev);
-                return 'merged';
+                && prev.dataset.actionLabel !== undefined && el.dataset.actionLabel !== undefined) {
+                // Décision de FUSION déléguée à la brique (même libellé brut, aucun
+                // undo des deux côtés) ; les compteurs sont ADDITIONNÉS par elle.
+                var prevCall = {
+                    label: prev.dataset.actionLabel,
+                    count: prev.dataset.actionCount,
+                    undo: _blobbyChipHasUndo(prev),
+                };
+                var nextCall = {
+                    label: el.dataset.actionLabel,
+                    count: el.dataset.actionCount,
+                    undo: _blobbyChipHasUndo(el),
+                };
+                if (HolafChatToolChip.canMerge(prevCall, nextCall)) {
+                    var merged = HolafChatToolChip.mergeCalls(prevCall, nextCall);
+                    // DÉLÉGUÉ à la brique : libellé + compteur ×N re-rendus SUR PLACE
+                    // (aucun nœud recréé, résumé court conservé).
+                    HolafChatToolChip.applyChipMerged(prev, merged.label, merged.count);
+                    // Le compteur a changé SUR PLACE : la fenêtre déportée remplace sa
+                    // dernière pastille par le MÊME rendu (aucune logique de ×N chez elle).
+                    _blobbyMirrorPublishReplace(prev);
+                    return 'merged';
+                }
             }
         } else {
             row = document.createElement('div');
@@ -4281,82 +4352,70 @@ const Blobby = {
             }).catch(function() { /* valeur inconnue conservée */ });
         })();
 
-        // Input area
+        // Input area — la ZONE DE SAISIE est portée par la brique
+        // `HolafChatComposer` : textarea AUTO-DIMENSIONNÉE (1…6 lignes) + bouton
+        // unique ➤/⏹, et surtout le CONTRAT CLAVIER commun des trois chats
+        // (Entrée = envoyer, Maj+Entrée = retour à la ligne, composition IME
+        // jamais envoyée). `attachments: false` : Blobby n'expose AUCUN
+        // endpoint d'upload, un tray promettrait une fonction absente (une
+        // pièce jointe locale ne rejoindrait jamais le modèle).
+        // Les CLASSES du pack (`blobby-chat-input`, `blobby-chat-send`,
+        // `blobby-chat-stop`) sont conservées : feuille de style partagée avec
+        // la fenêtre déportée et publication `inputArea` inchangées.
         var inputArea = document.createElement('div');
         Object.assign(inputArea.style, {
             display: 'flex', gap: '6px', padding: '8px 10px',
             borderTop: '1px solid #333', background: '#2a2a2e',
         });
-        var input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'blobby-chat-input';
-        Object.assign(input.style, {
-            flex: '1', padding: '6px 10px', borderRadius: '6px',
-            border: '1px solid #555', background: '#1a1a1e', color: '#fff',
-            fontSize: '12px', outline: 'none',
+        var composer = HolafChatComposer.createComposer({
+            mount: inputArea,
+            // La feuille du chat est la SOURCE UNIQUE (panneau + popup) : la
+            // brique n'injecte donc pas la sienne, son CSS est ajouté à
+            // `_blobbyChatCssText()`.
+            injectStyles: false,
+            attachments: false,
+            maxRows: 6,
+            placeholder: t("bl.inputPlaceholder"),
+            sendId: 'blobby-chat-send',
+            classNames: {
+                input: 'holaf-chat-composer__input blobby-chat-input',
+                send: 'holaf-chat-composer__send blobby-chat-send',
+                sendStop: 'holaf-chat-composer__send--stop blobby-chat-stop',
+            },
+            labels: {
+                sendTitle: t('bl.sendTitle'),
+                stopTitle: t('bl.stopTitle'),
+                sendGlyph: '➤',
+                stopGlyph: t('bl.stop'),
+            },
+            // Envoi = _blobbyChatSubmit : MÊME point d'entrée que la fenêtre
+            // déportée (aucune duplication de la voie d'envoi). Rendre `false`
+            // CONSERVE la saisie : un abandon ne fait pas perdre le texte.
+            onSubmit: function (text) {
+                return _blobbyChatSubmit(messages, text) === 'sent';
+            },
+            // Bouton ⏹ pendant un tour = abandon du tour courant.
+            onStop: function () { _blobbyAbortTurn(); },
         });
-        input.placeholder = t("bl.inputPlaceholder");
-
-        var sendBtn = document.createElement('button');
-        sendBtn.type = 'button';
-        sendBtn.id = 'blobby-chat-send';
-        sendBtn.className = 'blobby-chat-send';
-        sendBtn.textContent = '➤';
-        Object.assign(sendBtn.style, {
-            padding: '6px 12px', borderRadius: '6px', border: 'none',
-            background: 'var(--aih-accent, #D8700D)', color: '#fff', cursor: 'pointer',
-            fontSize: '14px', fontWeight: '600',
-        });
-        // Enregistré pour que le cycle de tour (⏹ Stop) pilote CE bouton.
-        _blobbyChatSendBtn = sendBtn;
+        _blobbyComposer = composer;
+        var input = composer.input;
+        // Le cycle de tour (⏹ Stop) pilote CE bouton via `_blobbySyncSendBtn`
+        // (qui délègue à `composer.setBusy`).
         _blobbySyncSendBtn();
-        sendBtn.onmouseenter = () => { if (!_blobbyTurnActive()) sendBtn.style.background = 'var(--aih-accent-hover, #F08020)'; };
-        sendBtn.onmouseleave = () => { sendBtn.style.background = _blobbyTurnActive() ? '#b91c1c' : 'var(--aih-accent, #D8700D)'; };
-
-        // Envoi = _blobbyChatSubmit : MÊME point d'entrée que celui utilisé par
-        // la fenêtre déportée (aucune duplication de la voie d'envoi). Le champ
-        // est vidé ici, l'ajout de la bulle et le tour se font là-bas.
-        function sendMessage() {
-            var text = input.value.trim();
-            if (!text && !_blobbyTurnActive()) return;
-            // Le champ n'est vidé QUE si le message est réellement parti : un
-            // abandon (⏹) ne fait pas perdre le texte en cours de frappe.
-            if (_blobbyChatSubmit(messages, text) === 'sent') input.value = '';
-        }
-
-        // Un clic = Envoyer (rien ne tourne) OU Abandonner (tour en cours).
-        // Double-clic / clic APRÈS la fin : inoffensif (_blobbyAbortTurn false).
-        function onSendClick(e) {
-            if (e && e.stopPropagation) e.stopPropagation();
-            if (_blobbyTurnActive()) { _blobbyAbortTurn(); return; }
-            sendMessage();
-        }
-
-        input.onkeydown = (e) => { if (e.key === 'Enter') sendMessage(); };
-        sendBtn.onclick = onSendClick;
-
-        inputArea.appendChild(input);
-        inputArea.appendChild(sendBtn);
 
         // Barre d'ACTIVITÉ + COMPTEUR (hors zone de défilement) : TOUJOURS
         // affichée. À gauche les points + libellé d'activité (visibles pendant
         // un tour) ; à droite le compteur de tokens. La zone live (role=status)
         // ne porte QUE le libellé d'activité pour ne pas annoncer le compteur.
-        var activityBar = document.createElement('div');
+        // Structure + ARIA portées par la brique `HolafChatStatusLine` (classes
+        // du pack conservées, aucune feuille injectée, pas de slot compteur :
+        // le compteur est ajouté ci-dessous comme troisième enfant direct).
+        var activityBar = HolafChatStatusLine.createStatusLine({
+            classNames: _BL_STATUSLINE_CLASSES,
+            withCounter: false,
+        }).el;
         activityBar.id = 'blobby-chat-activity';
         activityBar.className = 'blobby-chat-activity';
-        var actDots = document.createElement('span');
-        actDots.className = 'blobby-activity-dots';
-        actDots.appendChild(document.createElement('i'));
-        actDots.appendChild(document.createElement('i'));
-        actDots.appendChild(document.createElement('i'));
-        var actLabel = document.createElement('span');
-        actLabel.className = 'blobby-activity-label';
-        actLabel.setAttribute('role', 'status');
-        actLabel.setAttribute('aria-live', 'polite');
-        actLabel.setAttribute('aria-hidden', 'true');
-        activityBar.appendChild(actDots);
-        activityBar.appendChild(actLabel);
         // Le compteur de tokens rejoint la MÊME ligne (à droite) : il ne vit
         // plus dans/à côté du conteneur des messages et ne peut donc plus le
         // recouvrir. Il reste visible au repos comme pendant un tour.
@@ -4400,7 +4459,9 @@ const Blobby = {
                 // Fermer le chat pendant un tour : on l'abandonne proprement
                 // (aucun flux/timer/listener orphelin) avant de perdre le conteneur.
                 if (_blobbyTurnActive()) _blobbyAbortTurn();
-                _blobbyChatSendBtn = null;
+                // Zone de saisie : écouteurs détachés avant de perdre le nœud.
+                if (_blobbyComposer) { try { _blobbyComposer.destroy(); } catch (e) {} }
+                _blobbyComposer = null;
                 // Suivi du défilement : écouteurs + bouton retirés AVANT de perdre
                 // le conteneur (aucun listener orphelin sur un nœud détaché).
                 _blobbyScrollDestroy();
@@ -4763,74 +4824,40 @@ const Blobby = {
 
     _addChatMessage(container, role, text, opts) {
         var self = this;
-        var div = document.createElement('div');
-        div.className = 'blobby-msg';
-        div.dataset.role = role;
-        Object.assign(div.style, {
-            padding: '6px 10px', borderRadius: '8px', fontSize: '12px',
-            lineHeight: '1.4', maxWidth: '85%', wordBreak: 'break-word',
-            whiteSpace: 'pre-wrap',
-        });
-        if (role === 'user') {
-            div.style.background = 'var(--aih-accent, #D8700D)';
-            div.style.color = '#fff';
-            div.style.alignSelf = 'flex-end';
-            div.textContent = text;
-        } else if (role === 'blobby') {
-            div.style.background = '#2a2a2e';
-            div.style.color = '#e2e8f0';
-            div.style.alignSelf = 'flex-start';
-            div.style.border = '1px solid #444';
-            div.style.whiteSpace = 'normal';
-            div.innerHTML = _blobbyMarkdownToHtml(text);
-        } else if (role === 'system') {
-            div.style.background = 'transparent';
-            div.style.color = '#888';
-            div.style.alignSelf = 'center';
-            div.style.fontSize = '11px';
-            div.textContent = text;
-        } else if (role === 'action') {
-            div.style.background = '#1a3a1a';
-            div.style.color = '#86efac';
-            div.style.alignSelf = 'center';
-            div.style.fontSize = '11px';
-            div.style.border = '1px solid #166534';
-            // Libellé dans un <span> dédié, posé en textContent : les valeurs du
-            // workflow sont échappées par construction (pas d'innerHTML) et le
-            // regroupement ×N ne re-rend QUE ce span — jamais la puce ni un
-            // bouton « Annuler » éventuel.
-            _blobbyApplyActionLabel(div, text, 1, (opts && opts.toolDetail && opts.toolDetail.name) || '');
-            // Pastille REPLIÉE par défaut (demande utilisateur) : seule l'icône ⚡
-            // reste visible ; double-clic / Entrée / Espace déplie (arguments +
-            // résultat) puis replie — bascule, jamais un one-shot.
-            if (opts && opts.toolDetail) _blobbyRememberToolDetail(div, opts.toolDetail);
-            _blobbyWireActionChip(div);
-            if (opts && opts.undoId) {
-                // Marqueur de non-fusion : une mutation reste annulable
-                // individuellement (jamais absorbée dans un ⚡ nom ×N).
-                div.dataset.undoId = String(opts.undoId);
-                // Ligne d'action issue d'une mutation (mode Actif) : bouton
-                // « Annuler » qui restaure le snapshot d'avant l'action. La
-                // pile étant runtime-only, le bouton n'est vivant que pour
-                // la session courante (cf. _saveChatHistory).
-                var ub = document.createElement('button');
-                ub.type = 'button';
-                ub.textContent = t("bl.undoAction");
-                ub.title = t("bl.undoTooltip");
-                ub.setAttribute('data-undo-btn', '1');
-                ub.setAttribute('data-undo-id', String(opts.undoId));
-                Object.assign(ub.style, {
-                    marginLeft: '8px', padding: '1px 6px', fontSize: '10px',
-                    borderRadius: '4px', border: '1px solid #166534',
-                    background: '#0f2a0f', color: '#86efac', cursor: 'pointer',
-                });
-                ub.onmouseenter = () => { if (!ub.disabled) ub.style.background = '#14532d'; };
-                ub.onmouseleave = () => { ub.style.background = '#0f2a0f'; };
-                ub.onclick = function(ev) {
-                    ev.stopPropagation();
-                    self._undoChatAction(container, ub, String(opts.undoId));
-                };
-                div.appendChild(ub);
+        var div = null;
+        if (role === 'action') {
+            // PASTILLE D'OUTIL : l'ÉLÉMENT lui-même vient de la brique
+            // HolafChatToolChip (arbre interne + styles de pliage + câblage
+            // souris/clavier) ; l'hôte ne garde que SA couleur, son dataset
+            // (undoId) et son bouton « Annuler » (`extraButton`).
+            div = _blobbyCreateActionChip(text, opts, self, container);
+        } else {
+            div = document.createElement('div');
+            div.className = 'blobby-msg';
+            div.dataset.role = role;
+            Object.assign(div.style, {
+                padding: '6px 10px', borderRadius: '8px', fontSize: '12px',
+                lineHeight: '1.4', maxWidth: '85%', wordBreak: 'break-word',
+                whiteSpace: 'pre-wrap',
+            });
+            if (role === 'user') {
+                div.style.background = 'var(--aih-accent, #D8700D)';
+                div.style.color = '#fff';
+                div.style.alignSelf = 'flex-end';
+                div.textContent = text;
+            } else if (role === 'blobby') {
+                div.style.background = '#2a2a2e';
+                div.style.color = '#e2e8f0';
+                div.style.alignSelf = 'flex-start';
+                div.style.border = '1px solid #444';
+                div.style.whiteSpace = 'normal';
+                div.innerHTML = _blobbyMarkdownToHtml(text);
+            } else if (role === 'system') {
+                div.style.background = 'transparent';
+                div.style.color = '#888';
+                div.style.alignSelf = 'center';
+                div.style.fontSize = '11px';
+                div.textContent = text;
             }
         }
         var placed = _blobbyAppendChatEl(container, div);

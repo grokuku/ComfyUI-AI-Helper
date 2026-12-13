@@ -15,5 +15,9 @@
   "chatmarkdown": "0.1.0",
   "chatscroll": "0.1.0",
   "chatcontextbar": "0.1.0",
-  "chatdiscussions": "0.1.0"
+  "chatdiscussions": "0.1.0",
+  "toolchip": "0.2.0",
+  "statusline": "0.1.0",
+  "error": "0.1.0",
+  "chatcomposer": "0.1.0"
 }

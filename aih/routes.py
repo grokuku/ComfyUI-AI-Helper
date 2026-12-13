@@ -944,7 +944,10 @@ BLOBBY_MIRROR_HTML = """<!doctype html>
   // État du tour : libellé du bouton (➤ / ⏹, traduit par le panneau) + barre
   // d'activité + compteur de contexte, tous copiés du panneau.
   function setRunState(data) {
-    var btn = inputBox.querySelector("button");
+    // Bouton d'envoi : résolu par sa classe/id (le tray de pièces jointes peut
+    // placer d'autres boutons avant lui dans la zone de saisie).
+    var btn = inputBox.querySelector("#blobby-chat-send, button.blobby-chat-send")
+      || inputBox.querySelector("button");
     if (btn) {
       if (data.sendLabel) btn.textContent = data.sendLabel;
       if (data.sendTitle) {
@@ -981,7 +984,13 @@ BLOBBY_MIRROR_HTML = """<!doctype html>
     connected();
   }
 
-  // ── Saisie : mêmes gestes que dans le panneau (Entrée envoie) ──────────
+  // ── Saisie : mêmes gestes que dans le panneau (Entrée envoie, Maj+Entrée
+  //    fait un retour à la ligne, composition IME jamais envoyée). Le champ
+  //    est un TEXTAREA (zone de saisie portée par la brique HolafChatComposer
+  //    côté panneau) : on ne filtre donc plus sur `INPUT` seul.
+  var FIELD_SELECTOR = "textarea, input.blobby-chat-input";
+  function field() { return inputBox.querySelector(FIELD_SELECTOR); }
+
   function submit(input) {
     var text = input ? String(input.value || "").trim() : "";
     if (!text) return;
@@ -993,15 +1002,20 @@ BLOBBY_MIRROR_HTML = """<!doctype html>
 
   inputBox.addEventListener("keydown", function (ev) {
     var el = ev.target;
-    if (!el || el.tagName !== "INPUT") return;
+    if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")) return;
     if (ev.key !== "Enter") return;
+    // Composition IME en cours : la touche valide la composition, elle
+    // n'envoie jamais (même règle que le panneau, cf. resolveSubmitKey).
+    if (ev.isComposing || ev.keyCode === 229) return;
+    // Maj+Entrée = retour à la ligne (comportement natif du textarea).
+    if (ev.shiftKey) return;
     if (ev.preventDefault) ev.preventDefault();
     submit(el);
   });
   inputBox.addEventListener("click", function (ev) {
     var btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
     if (!btn) return;
-    submit(inputBox.querySelector("input"));
+    submit(field());
   });
 
   // Cases / sélecteur de mode : on ne décide RIEN ici, on renvoie le geste.
