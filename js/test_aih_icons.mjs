@@ -1,11 +1,11 @@
 // Test de la FAÇADE d'icônes du pack (js/aih_icons.js) au-dessus de la brique
-// vendorisée js/vendor/holaf/holaf-icons.js (holaf-lib v0.1.7).
+// vendorisée js/vendor/holaf/holaf-icons.js (holaf-lib v0.1.9).
 // Usage : node js/test_aih_icons.mjs   (jsdom résolu par test_helpers/jsdom_loader.mjs ;
 //         introuvable = SKIP bruyant, exit 2 — jamais compté PASS)
 //
 // Ce qui est verrouillé ici (PHASE 1 de la migration d'icônes : le socle, sans
 // AUCUN changement visuel) :
-//   1. VENDORISATION : la brique est bien une copie pinnée de holaf-lib 0.1.7
+//   1. VENDORISATION : la brique est bien une copie pinnée de holaf-lib 0.1.9
 //      (fichier présent + manifest vendorisé + version de l'en-tête), et
 //      `list()` est non vide et contient les 21 icônes ajoutées en 0.1.7.
 //   2. CHAÎNE : `aihIconSvg` produit un SVG 24×24 valide (viewBox, fill none,
@@ -97,26 +97,29 @@ function attrMap(el) {
     return m;
 }
 
-/* ══ 1. Vendorisation : copie pinnée de holaf-lib 0.1.7 ══════════════════ */
-console.log("1. vendorisation de la brique (holaf-lib 0.1.7)");
+/* ══ 1. Vendorisation : copie pinnée de holaf-lib 0.1.9 ══════════════════ */
+console.log("1. vendorisation de la brique (holaf-lib 0.1.9)");
 {
     const brickPath = join(HERE, "vendor", "holaf", "holaf-icons.js");
     const brickSrc = readFileSync(brickPath, "utf8");
-    assert.ok(/HolafIcons · version 0\.1\.7/.test(brickSrc),
-        "en-tête de la brique vendorisée : version 0.1.7 attendue");
-    assert.strictEqual(HolafIcons.version, "0.1.7", "version exposée par la brique");
+    assert.ok(/HolafIcons · version 0\.1\.9/.test(brickSrc),
+        "en-tête de la brique vendorisée : version 0.1.9 attendue");
+    assert.strictEqual(HolafIcons.version, "0.1.9", "version exposée par la brique");
 
     const manifestPath = join(HERE, "vendor", "holaf", "holaf-manifest.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    assert.strictEqual(manifest.icons, "0.1.7", "manifest vendorisé : icons doit être en 0.1.7");
+    assert.strictEqual(manifest.icons, "0.1.9", "manifest vendorisé : icons doit être en 0.1.9");
     // COMPLÉTUDE du manifest vendorisé : une entrée par fichier `holaf-*.js`
     // présent dans vendor/holaf, et RÉCIPROQUEMENT. La liste grandit à chaque
     // propagation légitime (`scripts/holaf install <brique> <dest>`) : la
     // dériver du dossier évite qu'un simple ajout de brique fasse rougir ce
     // garde-fou, sans rien relâcher (l'égalité est stricte dans les 2 sens).
     // Le nom de brique peut différer du nom de fichier par les tirets
-    // (`virtualgrid` ↔ `holaf-virtual-grid.js`) : on les neutralise.
-    const norm = (s) => s.replace(/-/g, "");
+    // (`virtualgrid` ↔ `holaf-virtual-grid.js`) et par un préfixe `chat`
+    // (briques de chat : `toolchip` ↔ `holaf-chat-toolchip.js`, `error` ↔
+    // `holaf-chat-error.js`, `discussions` ↔ `holaf-discussions.js`) : on
+    // neutralise les tirets PUIS un éventuel préfixe `chat` des DEUX côtés.
+    const norm = (s) => s.replace(/-/g, "").replace(/^chat/, "");
     const vendored = readdirSync(join(HERE, "vendor", "holaf"))
         .filter((f) => /^holaf-.+\.js$/.test(f))
         .map((f) => norm(f.replace(/^holaf-/, "").replace(/\.js$/, "")))
@@ -124,11 +127,13 @@ console.log("1. vendorisation de la brique (holaf-lib 0.1.7)");
     const declared = Object.keys(manifest).map(norm).sort();
     assert.deepStrictEqual(declared, vendored,
         "le manifest doit lister EXACTEMENT les briques vendues (fichiers holaf-*.js)");
-    ok(`brique + manifest vendorisés en 0.1.7 (${vendored.length} briques au manifest)`);
+    ok(`brique + manifest vendorisés en 0.1.9 (${vendored.length} briques au manifest)`);
 
     const names = icons.aihIconNames();
     assert.ok(Array.isArray(names) && names.length > 0, "aihIconNames() ne doit pas être vide");
-    assert.strictEqual(names.length, 114, `114 icônes attendues, reçu ${names.length}`);
+    // 131 = 114 (état 0.1.7) + 17 ajouts de 0.1.8 ; 0.1.9 n'ajoute aucune icône
+    // (bump de SÉCURITÉ : échappement des attributs variables du SVG).
+    assert.strictEqual(names.length, 131, `131 icônes attendues, reçu ${names.length}`);
     assert.strictEqual(names.length, HolafIcons.list().length, "aihIconNames() doit refléter la brique");
     assert.notStrictEqual(names, HolafIcons.list(), "aihIconNames() doit renvoyer une COPIE");
 
@@ -315,7 +320,7 @@ console.log("5. dégradation sûre sur nom inconnu (jamais de throw dans l'UI)")
     assert.strictEqual(inert.getAttribute("data-aih-icon"), "pas-une-icone-xyz", "nom demandé conservé");
     assert.strictEqual(warns.length, 1, `un seul avertissement attendu (dédupliqué), reçu ${warns.length}`);
     assert.ok(/^\[aih_icons\].*pas-une-icone-xyz/.test(warns[0]), "avertissement explicite : " + warns[0]);
-    assert.ok(warns[0].length < 400, "l'avertissement ne doit pas déverser les 114 noms");
+    assert.ok(warns[0].length < 400, "l'avertissement ne doit pas déverser tous les noms");
     ok("nom inconnu : chaîne vide + span vide inerte + 1 avertissement dédupliqué et borné");
 
     // Nom vide / non-chaîne : même dégradation, sans throw.
@@ -340,7 +345,7 @@ console.log("6. import ESM sans DOM (Node) : chaînes OK, aihIconEl échoue clai
         import("./aih_icons.js").then((m) => {
             const svg = m.aihIconSvg("search", { size: 18 });
             if (!/viewBox="0 0 24 24"/.test(svg)) { console.log("KO no-viewbox"); process.exit(3); }
-            if (m.aihIconNames().length !== 114) { console.log("KO names"); process.exit(3); }
+            if (m.aihIconNames().length !== 131) { console.log("KO names"); process.exit(3); }
             let msg = "";
             try { m.aihIconEl("search"); } catch (e) { msg = String(e && e.message || e); }
             if (!/DOM/.test(msg)) { console.log("KO no-dom-error:" + msg); process.exit(3); }

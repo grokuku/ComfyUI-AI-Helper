@@ -1,14 +1,14 @@
 {
-  "fetch": "0.2.0",
-  "toast": "0.6.0",
-  "modal": "0.5.0",
+  "fetch": "0.2.1",
+  "toast": "0.8.0",
+  "modal": "0.8.0",
   "viewport": "0.1.3",
   "collection": "0.2.0",
   "thumbcache": "0.1.0",
   "virtualgrid": "0.1.0",
   "lightbox": "0.2.0",
   "infopane": "0.1.0",
-  "icons": "0.1.7",
+  "icons": "0.1.9",
   "gallery": "0.1.0",
   "imageeditor": "0.1.0",
   "chatturn": "0.1.0",
@@ -19,5 +19,6 @@
   "toolchip": "0.2.0",
   "statusline": "0.1.0",
   "error": "0.1.0",
-  "chatcomposer": "0.1.0"
+  "chatcomposer": "0.1.0",
+  "chatblock": "0.1.0"
 }

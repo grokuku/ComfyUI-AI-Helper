@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════════
- * Holaf UI — Brique HolafModal · version 0.5.0
+ * Holaf UI — Brique HolafModal · version 0.8.0
  * ─────────────────────────────────────────────────────────────────────────────
  * Modale autonome (zéro dépendance runtime) : overlay, pile d'overlays
  * document-level, helpers Promise (alert / confirm / prompt / busy), focus
@@ -48,6 +48,31 @@
  * reste autonome (zéro dépendance runtime) : aucune logique de génération
  * dupliquée. Objectif : aligner modale ↔ page ↔ toast quelle que soit la
  * famille/mode choisi. Aucune API existante ne change.
+ * v0.6.0 — CATALOGUE V2 (RUPTURE alignée sur HolafTokens 0.4.0) : le registre
+ * passe aux 12 combinaisons `<famille>-<mode>` du catalogue V2 (corail, ambre,
+ * emeraude, turquoise, amethyste, neutre × light, dark). Les 4 presets plats
+ * historiques (dark / light / midnight / slate) RESTENT disponibles mais sont
+ * REMAPPÉS en alias exacts (dark ≡ amethyste-dark, light ≡ amethyste-light,
+ * midnight ≡ amethyste-dark, slate ≡ neutre-dark ; mêmes règles que la table
+ * HolafTokens.MIGRATIONS). Les presets sont les MIROIRS des presets homonymes
+ * de HolafTokens 0.4.0 (catalogue V2, 16 clés). Les API (themes.register / get /
+ * list, setTheme, option theme) sont strictement inchangées ; seules les
+ * valeurs des presets changent — d'où le bump MINOR (0.x : rupture de valeurs).
+ * v0.6.1 — MIROIR DU PATCH HolafTokens 0.4.1 (correction de VALEUR, additif
+ * pour l'API) : les 6 `--hm-text-secondary` mirorant un `text-muted` corrigé
+ * (contraste AA 4,5:1 sur les 4 paliers de surface) sont mis à jour à
+ * l'identique de HolafTokens 0.4.1 ; le défaut du CSS injecté (amethyste-dark)
+ * suit. Aucune API ne change, aucune clé nouvelle : seules 6 valeurs littérales
+ * du miroir sont retouchées.
+ * v0.7.0 — MIROIR DE LA VARIANTE C (RUPTURE de valeurs, alignée sur HolafTokens
+ * 0.6.0) : les 12 presets sont recopiés EXACTEMENT du catalogue HolafTokens
+ * 0.6.0 (surfaces GRIS NEUTRE chroma 0, rampe UNIQUE PARTAGÉE par les 6
+ * familles, accent inchangé). Le mapping des clés est inchangé ; `--hm-bg-secondary`
+ * suit `surface-elev`, `--hm-bg-input` suit `surface-raised`, `--hm-text-secondary`
+ * suit `text-muted`, `--hm-overlay-bg` / `--hm-busy-bg` restent dérivés de la
+ * surface par mode. Le défaut du CSS injecté (amethyste-dark) suit à
+ * l'identique. Aucune API ne change : seules les valeurs littérales du miroir
+ * changent — d'où le bump MINOR (0.x : rupture de valeurs de palette).
  * Fichier DUAL : module ES (export) + global window.HolafModal — se
  * charge via <script type="module"> ou `import { HolafModal }`.
  *
@@ -64,7 +89,7 @@
 const HolafModal = (function () {
     "use strict";
 
-    const VERSION = "0.5.0";
+    const VERSION = "0.8.0";
 
     // ─── État global du module (partagé par toutes les modales) ──────────────
     // Pile des modales ouvertes : la DERNIÈRE entrée est le « sommet », la
@@ -237,240 +262,274 @@ const HolafModal = (function () {
     }
 
     // ─── Préréglages génériques (enregistrés au chargement de la brique) ────
-    // CATALOGUE À 2 AXES (v0.5.0) : 5 familles (indigo, midnight, slate,
-    // emerald, amber) × 2 modes (light, dark) = 10 presets `<famille>-<mode>`,
-    // puis 4 ALIAS historiques (dark / light / midnight / slate). Contraste des
-    // textes ≥ 4.5:1. PAS de --hm-width dans un preset : la largeur est
-    // gouvernée par size/width (un thème ne doit pas pouvoir casser sm/md/lg/xl).
+    // CATALOGUE À 2 AXES (v0.6.0) : 6 familles (corail, ambre, emeraude,
+    // turquoise, amethyste, neutre) × 2 modes (light, dark) = 12 presets
+    // `<famille>-<mode>`, puis 4 ALIAS historiques (dark / light / midnight /
+    // slate) REMAPPÉS (voir plus bas). Contraste des textes ≥ 4.5:1. PAS de
+    // --hm-width dans un preset : la largeur est gouvernée par size/width (un
+    // thème ne doit pas pouvoir casser sm/md/lg/xl).
     //
     // PROVENANCE DES VALEURS (DONNÉES LITTÉRALES, aucun calcul runtime) : les
-    // 10 presets sont les MIROIRS des presets homonymes de HolafTokens 0.2.0
-    // (brique fondation, js/holaf-tokens.js), figés ici une fois pour que la
-    // brique reste AUTONOME (zéro dépendance runtime). Mapping :
+    // 12 presets sont les MIROIRS des presets homonymes de HolafTokens 0.6.0
+    // (brique fondation, js/holaf-tokens.js — variante C : surfaces gris neutre
+    // chroma 0, rampe unique partagée, accent inchangé), figés ici une fois
+    // pour que la brique reste AUTONOME (zéro dépendance runtime). Mapping :
     //     --hm-bg             ← surface            --hm-accent        ← accent
     //     --hm-bg-secondary   ← surface-elev       --hm-accent-hover  ← accent-hover
     //     --hm-bg-input       ← surface-raised     --hm-accent-text   ← accent-text
     //     --hm-text           ← text               --hm-danger        ← danger
-    //     --hm-text-secondary ← text-muted         --hm-danger-text   ← danger-text
-    //     --hm-border         ← border             --hm-danger-hover  ← danger-hover
-    //     --hm-danger-hover : présent uniquement dans les presets GÉNÉRÉS de
-    //     HolafTokens ; pour les 4 palettes historiques figées (qui n'ont pas
-    //     de danger-hover côté tokens) on CONSERVE la valeur historique.
-    // --hm-radius / --hm-font-size / --hm-shadow sont propres à la MODALE
-    // (radius 12px, 14px, ombres 0 18px 50px) et non les valeurs de PAGE de
-    // HolafTokens. --hm-overlay-bg / --hm-busy-bg sont DÉRIVÉS du mode : clair
-    // → scrim zinc `rgba(24, 24, 27, 0.35)` + busy 0.82 ; sombre → scrim teinté
-    // du fond à 0.55 + busy 0.85. Les 4 palettes HISTORIQUES conservent leur
-    // overlay/busy d'origine (voir alias ci-dessous).
-    // Les hex GÉNÉRÉS sont repris À L'IDENTIQUE (casse comprise) de
-    // HolafTokens.PRESETS pour que le test de cohérence inter-briques passe.
+    //     --hm-text-secondary ← text-muted         --hm-danger-hover  ← danger-hover
+    //     --hm-border         ← border             --hm-danger-text   ← danger-text
+    // --hm-radius / --hm-font-size / --hm-shadow reprennent les valeurs de PAGE
+    // de HolafTokens (radius 12px, font-size 14px, ombre par mode).
+    // --hm-overlay-bg / --hm-busy-bg sont DÉRIVÉS du mode : clair → scrim zinc
+    // `rgba(24, 24, 27, 0.35)` + busy `rgba(bg, 0.82)` ; sombre → scrim teinté
+    // du fond à 0.55 + busy `rgba(bg, 0.85)`.
+    // Les hex sont repris À L'IDENTIQUE (casse comprise) de HolafTokens.PRESETS
+    // (0.6.0) pour que le test de cohérence inter-briques passe.
     const THEME_PRESETS = {
-        "indigo-light": {
-            "--hm-bg": "#ffffff",
-            "--hm-bg-secondary": "#f4f4f5",
-            "--hm-bg-input": "#fafafa",
-            "--hm-text": "#18181b",
-            "--hm-text-secondary": "#52525b",
-            "--hm-border": "#d4d4d8",
-            "--hm-accent": "#4f46e5",
-            "--hm-accent-hover": "#6366f1",
+        "corail-light": {
+            "--hm-bg": "#eeeeee",
+            "--hm-bg-secondary": "#ffffff",
+            "--hm-bg-input": "#e0dfdf",
+            "--hm-text": "#2b2226",
+            "--hm-text-secondary": "#4b3f43",
+            "--hm-border": "#c4c0c1",
+            "--hm-accent": "#9c045e",
+            "--hm-accent-hover": "#ac3b72",
             "--hm-accent-text": "#ffffff",
-            "--hm-danger": "#dc2626",
-            "--hm-danger-hover": "#b91c1c",
+            "--hm-danger": "#cd2323",
+            "--hm-danger-hover": "#d74e45",
             "--hm-danger-text": "#ffffff",
             "--hm-radius": "12px",
             "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
             "--hm-font-size": "14px",
             "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
-            "--hm-busy-bg": "rgba(255, 255, 255, 0.82)",
+            "--hm-busy-bg": "rgba(238, 238, 238, 0.82)",
         },
-        "indigo-dark": {
-            "--hm-bg": "#1e1e1e",
-            "--hm-bg-secondary": "#27272a",
-            "--hm-bg-input": "#1a1a1a",
-            "--hm-text": "#e4e4e7",
-            "--hm-text-secondary": "#a1a1aa",
-            "--hm-border": "#3f3f46",
-            "--hm-accent": "#6366f1",
-            "--hm-accent-hover": "#818cf8",
-            "--hm-accent-text": "#ffffff",
-            "--hm-danger": "#ef4444",
-            "--hm-danger-hover": "#dc2626",
-            "--hm-danger-text": "#ffffff",
-            "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(0, 0, 0, 0.55)",
-            "--hm-font-size": "14px",
-            "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.55)",
-            "--hm-busy-bg": "rgba(30, 30, 30, 0.82)",
-        },
-        "midnight-light": {
-            "--hm-bg": "#F6F7FC",
-            "--hm-bg-secondary": "#FFFFFF",
-            "--hm-bg-input": "#E6E8F8",
-            "--hm-text": "#18181B",
-            "--hm-text-secondary": "#75767A",
-            "--hm-border": "#D4D6F3",
-            "--hm-accent": "#5B63D3",
-            "--hm-accent-hover": "#747ADA",
-            "--hm-accent-text": "#ffffff",
-            "--hm-danger": "#DC2626",
-            "--hm-danger-hover": "#E14747",
-            "--hm-danger-text": "#ffffff",
-            "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
-            "--hm-font-size": "14px",
-            "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
-            "--hm-busy-bg": "rgba(246, 247, 252, 0.82)",
-        },
-        "midnight-dark": {
-            "--hm-bg": "#10111d",
-            "--hm-bg-secondary": "#181a2c",
-            "--hm-bg-input": "#0c0d17",
-            "--hm-text": "#e2e4f0",
-            "--hm-text-secondary": "#9aa0c3",
-            "--hm-border": "#272a44",
-            "--hm-accent": "#818cf8",
-            "--hm-accent-hover": "#a5b4fc",
-            "--hm-accent-text": "#10111d",
-            "--hm-danger": "#ef4444",
-            "--hm-danger-hover": "#dc2626",
-            "--hm-danger-text": "#ffffff",
-            "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(4, 5, 12, 0.65)",
-            "--hm-font-size": "14px",
-            "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.6)",
-            "--hm-busy-bg": "rgba(16, 17, 29, 0.85)",
-        },
-        "slate-light": {
-            "--hm-bg": "#F4F6F8",
-            "--hm-bg-secondary": "#FFFFFF",
-            "--hm-bg-input": "#E3E6E9",
-            "--hm-text": "#18181B",
-            "--hm-text-secondary": "#747578",
-            "--hm-border": "#CED3D9",
-            "--hm-accent": "#475569",
-            "--hm-accent-hover": "#636F80",
-            "--hm-accent-text": "#ffffff",
-            "--hm-danger": "#DC2626",
-            "--hm-danger-hover": "#E14747",
-            "--hm-danger-text": "#ffffff",
-            "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
-            "--hm-font-size": "14px",
-            "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
-            "--hm-busy-bg": "rgba(244, 246, 248, 0.82)",
-        },
-        "slate-dark": {
-            "--hm-bg": "#1f232b",
-            "--hm-bg-secondary": "#292e38",
-            "--hm-bg-input": "#191d24",
-            "--hm-text": "#e6e9ee",
-            "--hm-text-secondary": "#9aa3b2",
-            "--hm-border": "#3a4150",
-            "--hm-accent": "#94a3b8",
-            "--hm-accent-hover": "#b6c2d4",
-            "--hm-accent-text": "#1f232b",
-            "--hm-danger": "#ef4444",
-            "--hm-danger-hover": "#dc2626",
-            "--hm-danger-text": "#ffffff",
-            "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(8, 10, 14, 0.55)",
-            "--hm-font-size": "14px",
-            "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.5)",
-            "--hm-busy-bg": "rgba(31, 35, 43, 0.85)",
-        },
-        "emerald-light": {
-            "--hm-bg": "#FFFFFF",
-            "--hm-bg-secondary": "#F0FDF4",
-            "--hm-bg-input": "#CDE9DC",
-            "--hm-text": "#18181B",
-            "--hm-text-secondary": "#79797B",
-            "--hm-border": "#C8E1DA",
-            "--hm-accent": "#047857",
-            "--hm-accent-hover": "#278C6F",
-            "--hm-accent-text": "#ffffff",
-            "--hm-danger": "#DC2626",
-            "--hm-danger-hover": "#DF4645",
-            "--hm-danger-text": "#ffffff",
-            "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
-            "--hm-font-size": "14px",
-            "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
-            "--hm-busy-bg": "rgba(255, 255, 255, 0.82)",
-        },
-        "emerald-dark": {
-            "--hm-bg": "#0B1512",
-            "--hm-bg-secondary": "#12201A",
-            "--hm-bg-input": "#173B2D",
-            "--hm-text": "#F4F4F5",
-            "--hm-text-secondary": "#929696",
-            "--hm-border": "#143F30",
-            "--hm-accent": "#34D399",
-            "--hm-accent-hover": "#2FB886",
-            "--hm-accent-text": "#000000",
-            "--hm-danger": "#EF4444",
-            "--hm-danger-hover": "#CE3F3E",
+        "corail-dark": {
+            "--hm-bg": "#171717",
+            "--hm-bg-secondary": "#262526",
+            "--hm-bg-input": "#323132",
+            "--hm-text": "#f5f0f2",
+            "--hm-text-secondary": "#c3bbbe",
+            "--hm-border": "#4d494a",
+            "--hm-accent": "#fa7fb5",
+            "--hm-accent-hover": "#d46e9b",
+            "--hm-accent-text": "#0b0b12",
+            "--hm-danger": "#f87171",
+            "--hm-danger-hover": "#d26362",
             "--hm-danger-text": "#000000",
             "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(11, 21, 18, 0.55)",
+            "--hm-overlay-bg": "rgba(23, 23, 23, 0.55)",
             "--hm-font-size": "14px",
             "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.55)",
-            "--hm-busy-bg": "rgba(11, 21, 18, 0.85)",
+            "--hm-busy-bg": "rgba(23, 23, 23, 0.85)",
         },
-        "amber-light": {
-            "--hm-bg": "#FFFFFF",
-            "--hm-bg-secondary": "#FFFBEB",
-            "--hm-bg-input": "#F4E2C9",
-            "--hm-text": "#18181B",
-            "--hm-text-secondary": "#79797B",
-            "--hm-border": "#EFD9C9",
-            "--hm-accent": "#B45309",
-            "--hm-accent-hover": "#BF6C2B",
+        "ambre-light": {
+            "--hm-bg": "#eeeeee",
+            "--hm-bg-secondary": "#ffffff",
+            "--hm-bg-input": "#e0dfde",
+            "--hm-text": "#2a241e",
+            "--hm-text-secondary": "#494138",
+            "--hm-border": "#c3c1be",
+            "--hm-accent": "#7a4800",
+            "--hm-accent-hover": "#8c6031",
             "--hm-accent-text": "#ffffff",
-            "--hm-danger": "#DC2626",
-            "--hm-danger-hover": "#E14644",
+            "--hm-danger": "#cd2323",
+            "--hm-danger-hover": "#d74e45",
             "--hm-danger-text": "#ffffff",
             "--hm-radius": "12px",
             "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
             "--hm-font-size": "14px",
             "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
-            "--hm-busy-bg": "rgba(255, 255, 255, 0.82)",
+            "--hm-busy-bg": "rgba(238, 238, 238, 0.82)",
         },
-        "amber-dark": {
-            "--hm-bg": "#1A1408",
-            "--hm-bg-secondary": "#241C0D",
-            "--hm-bg-input": "#443410",
-            "--hm-text": "#F4F4F5",
-            "--hm-text-secondary": "#989691",
-            "--hm-border": "#4C3A0E",
-            "--hm-accent": "#FBBF24",
-            "--hm-accent-hover": "#DBA721",
-            "--hm-accent-text": "#000000",
-            "--hm-danger": "#EF4444",
-            "--hm-danger-hover": "#D13E3C",
+        "ambre-dark": {
+            "--hm-bg": "#171717",
+            "--hm-bg-secondary": "#262625",
+            "--hm-bg-input": "#323130",
+            "--hm-text": "#f5f1ee",
+            "--hm-text-secondary": "#c2bdb7",
+            "--hm-border": "#4c4a48",
+            "--hm-accent": "#f29a2d",
+            "--hm-accent-hover": "#cd852f",
+            "--hm-accent-text": "#0b0b12",
+            "--hm-danger": "#f87171",
+            "--hm-danger-hover": "#d26362",
             "--hm-danger-text": "#000000",
             "--hm-radius": "12px",
-            "--hm-overlay-bg": "rgba(26, 20, 8, 0.55)",
+            "--hm-overlay-bg": "rgba(23, 23, 23, 0.55)",
             "--hm-font-size": "14px",
             "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.55)",
-            "--hm-busy-bg": "rgba(26, 20, 8, 0.85)",
+            "--hm-busy-bg": "rgba(23, 23, 23, 0.85)",
+        },
+        "emeraude-light": {
+            "--hm-bg": "#eeeeee",
+            "--hm-bg-secondary": "#ffffff",
+            "--hm-bg-input": "#dfdfdf",
+            "--hm-text": "#222720",
+            "--hm-text-secondary": "#3e453c",
+            "--hm-border": "#c0c2bf",
+            "--hm-accent": "#276701",
+            "--hm-accent-hover": "#467b32",
+            "--hm-accent-text": "#ffffff",
+            "--hm-danger": "#cd2323",
+            "--hm-danger-hover": "#d74e45",
+            "--hm-danger-text": "#ffffff",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
+            "--hm-busy-bg": "rgba(238, 238, 238, 0.82)",
+        },
+        "emeraude-dark": {
+            "--hm-bg": "#171717",
+            "--hm-bg-secondary": "#252625",
+            "--hm-bg-input": "#313231",
+            "--hm-text": "#f0f3ef",
+            "--hm-text-secondary": "#bbbfb9",
+            "--hm-border": "#494b48",
+            "--hm-accent": "#7fc765",
+            "--hm-accent-hover": "#6ea959",
+            "--hm-accent-text": "#0b0b12",
+            "--hm-danger": "#f87171",
+            "--hm-danger-hover": "#d26362",
+            "--hm-danger-text": "#000000",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(23, 23, 23, 0.55)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.55)",
+            "--hm-busy-bg": "rgba(23, 23, 23, 0.85)",
+        },
+        "turquoise-light": {
+            "--hm-bg": "#eeeeee",
+            "--hm-bg-secondary": "#ffffff",
+            "--hm-bg-input": "#dedfdf",
+            "--hm-text": "#1d2729",
+            "--hm-text-secondary": "#384548",
+            "--hm-border": "#bec2c3",
+            "--hm-accent": "#07606c",
+            "--hm-accent-hover": "#38747f",
+            "--hm-accent-text": "#ffffff",
+            "--hm-danger": "#cd2323",
+            "--hm-danger-hover": "#d74e45",
+            "--hm-danger-text": "#ffffff",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
+            "--hm-busy-bg": "rgba(238, 238, 238, 0.82)",
+        },
+        "turquoise-dark": {
+            "--hm-bg": "#171717",
+            "--hm-bg-secondary": "#252626",
+            "--hm-bg-input": "#303232",
+            "--hm-text": "#edf3f4",
+            "--hm-text-secondary": "#b7c0c1",
+            "--hm-border": "#474b4c",
+            "--hm-accent": "#0ec7de",
+            "--hm-accent-hover": "#22aabc",
+            "--hm-accent-text": "#0b0b12",
+            "--hm-danger": "#f87171",
+            "--hm-danger-hover": "#d26362",
+            "--hm-danger-text": "#000000",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(23, 23, 23, 0.55)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.55)",
+            "--hm-busy-bg": "rgba(23, 23, 23, 0.85)",
+        },
+        "amethyste-light": {
+            "--hm-bg": "#eeeeee",
+            "--hm-bg-secondary": "#ffffff",
+            "--hm-bg-input": "#dfdfe0",
+            "--hm-text": "#24242c",
+            "--hm-text-secondary": "#41414c",
+            "--hm-border": "#c0c1c4",
+            "--hm-accent": "#4d41b0",
+            "--hm-accent-hover": "#615dbb",
+            "--hm-accent-text": "#ffffff",
+            "--hm-danger": "#cd2323",
+            "--hm-danger-hover": "#d74e45",
+            "--hm-danger-text": "#ffffff",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
+            "--hm-busy-bg": "rgba(238, 238, 238, 0.82)",
+        },
+        "amethyste-dark": {
+            "--hm-bg": "#171717",
+            "--hm-bg-secondary": "#262626",
+            "--hm-bg-input": "#313133",
+            "--hm-text": "#f1f1f6",
+            "--hm-text-secondary": "#bcbdc4",
+            "--hm-border": "#4a4a4d",
+            "--hm-accent": "#a1a3ff",
+            "--hm-accent-hover": "#8a8cd8",
+            "--hm-accent-text": "#0b0b12",
+            "--hm-danger": "#f87171",
+            "--hm-danger-hover": "#d26362",
+            "--hm-danger-text": "#000000",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(23, 23, 23, 0.55)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.55)",
+            "--hm-busy-bg": "rgba(23, 23, 23, 0.85)",
+        },
+        "neutre-light": {
+            "--hm-bg": "#eeeeee",
+            "--hm-bg-secondary": "#ffffff",
+            "--hm-bg-input": "#dfdfe0",
+            "--hm-text": "#20262c",
+            "--hm-text-secondary": "#3b434c",
+            "--hm-border": "#bfc1c4",
+            "--hm-accent": "#515457",
+            "--hm-accent-hover": "#67696c",
+            "--hm-accent-text": "#ffffff",
+            "--hm-danger": "#cd2323",
+            "--hm-danger-hover": "#d74e45",
+            "--hm-danger-text": "#ffffff",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(24, 24, 27, 0.35)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(24, 24, 27, 0.18)",
+            "--hm-busy-bg": "rgba(238, 238, 238, 0.82)",
+        },
+        "neutre-dark": {
+            "--hm-bg": "#171717",
+            "--hm-bg-secondary": "#252626",
+            "--hm-bg-input": "#313233",
+            "--hm-text": "#eff2f6",
+            "--hm-text-secondary": "#babec4",
+            "--hm-border": "#494a4d",
+            "--hm-accent": "#aeb1b5",
+            "--hm-accent-hover": "#95979a",
+            "--hm-accent-text": "#0b0b12",
+            "--hm-danger": "#f87171",
+            "--hm-danger-hover": "#d26362",
+            "--hm-danger-text": "#000000",
+            "--hm-radius": "12px",
+            "--hm-overlay-bg": "rgba(23, 23, 23, 0.55)",
+            "--hm-font-size": "14px",
+            "--hm-shadow": "0 18px 50px rgba(0, 0, 0, 0.55)",
+            "--hm-busy-bg": "rgba(23, 23, 23, 0.85)",
         },
     };
     Object.keys(THEME_PRESETS).forEach((name) => themesRegister(name, THEME_PRESETS[name]));
 
     // ─── Alias historiques (valeurs RIGOUREUSEMENT identiques) ───────────────
-    // `indigo` a été FIGÉ DEPUIS les palettes historiques (HolafTokens réutilise
-    // HISTORICAL.dark / HISTORICAL.light telles quelles pour indigo-dark /
-    // indigo-light, et midnight / slate conservent leur mode sombre historique) :
-    // les 4 noms historiques deviennent donc des ALIAS EXACTS.
-    //   dark ≡ indigo-dark · light ≡ indigo-light · midnight ≡ midnight-dark ·
-    //   slate ≡ slate-dark.
+    // Les 4 noms historiques sont REMAPPÉS sur les nouvelles familles (mêmes
+    // règles que la table HolafTokens.MIGRATIONS 0.4.0) :
+    //   dark ≡ amethyste-dark · light ≡ amethyste-light ·
+    //   midnight ≡ amethyste-dark · slate ≡ neutre-dark.
     // `dark` reste STRICTEMENT les valeurs par défaut du CSS injecté ci-dessous
-    // → theme:"dark" ≡ aucune option theme (rétrocompatibilité à l'identique).
-    themesRegister("dark", THEME_PRESETS["indigo-dark"]);
-    themesRegister("light", THEME_PRESETS["indigo-light"]);
-    themesRegister("midnight", THEME_PRESETS["midnight-dark"]);
-    themesRegister("slate", THEME_PRESETS["slate-dark"]);
+    // → theme:"dark" ≡ aucune option theme (rétrocompatibilité visuelle).
+    themesRegister("dark", THEME_PRESETS["amethyste-dark"]);
+    themesRegister("light", THEME_PRESETS["amethyste-light"]);
+    themesRegister("midnight", THEME_PRESETS["amethyste-dark"]);
+    themesRegister("slate", THEME_PRESETS["neutre-dark"]);
 
     // ─── Thème global par défaut (VOLATIL — aucune persistance) ─────────────
     // HolafModal.setTheme(...) s'applique à toutes les modales qui ne passent
@@ -521,12 +580,12 @@ const HolafModal = (function () {
     // être re-thémée indépendamment via l'option `theme`.
     const HOLAF_MODAL_CSS = `
 .holaf-modal-overlay, .holaf-modal-root {
-    --hm-bg: #1e1e1e; --hm-bg-secondary: #27272a; --hm-bg-input: #1a1a1a;
-    --hm-text: #e4e4e7; --hm-text-secondary: #a1a1aa; --hm-border: #3f3f46;
-    --hm-accent: #6366f1; --hm-accent-hover: #818cf8; --hm-accent-text: #ffffff;
-    --hm-danger: #ef4444; --hm-danger-hover: #dc2626; --hm-danger-text: #ffffff;
-    --hm-radius: 12px; --hm-overlay-bg: rgba(0, 0, 0, 0.55); --hm-font-size: 14px;
-    --hm-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); --hm-busy-bg: rgba(30, 30, 30, 0.82);
+    --hm-bg: #171717; --hm-bg-secondary: #262626; --hm-bg-input: #313133;
+    --hm-text: #f1f1f6; --hm-text-secondary: #bcbdc4; --hm-border: #4a4a4d;
+    --hm-accent: #a1a3ff; --hm-accent-hover: #8a8cd8; --hm-accent-text: #0b0b12;
+    --hm-danger: #f87171; --hm-danger-hover: #d26362; --hm-danger-text: #000000;
+    --hm-radius: 12px; --hm-overlay-bg: rgba(23, 23, 23, 0.55); --hm-font-size: 14px;
+    --hm-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); --hm-busy-bg: rgba(23, 23, 23, 0.85);
     --hm-width: 440px;
 }
 .holaf-modal-overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--hm-overlay-bg); animation: holaf-modal-fade 0.16s ease-out; box-sizing: border-box; }
@@ -837,10 +896,10 @@ body.holaf-modal-open { overflow: hidden; }
         el.appendChild(header);
         el.setAttribute("aria-labelledby", titleId);
 
-        // ── Body (content : string → innerHTML de confiance, ou Node) ───────
+        // ── Body (content : string → innerHTML si contentHtml, sinon textContent) ──
         const body = document.createElement("div");
         body.className = "holaf-modal-body";
-        renderContent(body, opts.content);
+        renderContent(body, opts.content, opts.contentHtml);
         el.appendChild(body);
 
         // ── Footer + boutons ─────────────────────────────────────────────────
@@ -1243,7 +1302,7 @@ body.holaf-modal-open { overflow: hidden; }
 
         function setContent(c) {
             body.innerHTML = "";
-            renderContent(body, c);
+            renderContent(body, c, ctrl._contentHtml);
         }
 
         function bringToFront() {
@@ -1267,6 +1326,10 @@ body.holaf-modal-open { overflow: hidden; }
             setContent: setContent,
             setBusy: setBusy,
             bringToFront: bringToFront,
+            // Contrat de rendu hérité par les setContent() suivants (v0.8.0).
+            _contentHtml: opts.contentHtml,
+            // Permet à un appelant de basculer un contenu déjà ouvert.
+            setContentHtml(flag) { ctrl._contentHtml = flag; },
         };
         el._holafModalCtrl = ctrl; // utilisé par l'anti-doublon / le cleanup
 
@@ -1291,11 +1354,45 @@ body.holaf-modal-open { overflow: hidden; }
     // Rend le contenu dans le conteneur : string → innerHTML (contenu de
     // confiance, documenté) ; Node → rattaché tel quel (recommandé) ; fonction
     // (v0.3.0) → appelée avec le conteneur (opts.content(body)).
-    function renderContent(target, content) {
+    //
+    // ── SÉCURITÉ : `contentHtml` (0.8.0) ──────────────────────────────────
+    // C'était le SEUL endroit du kit où une *string* était du HTML par défaut
+    // (holaf-toast exige `html: true`, holaf-infopane exige `html` au niveau
+    // instance ; les helpers alert/confirm/prompt/busy passent par
+    // textContent). D'où un XSS stocké trivial :
+    //   HolafModal.open({ content: "<p>" + err.message + "</p>" })
+    // Le contrat est désormais EXPLICITE :
+    //   - `contentHtml: true`  → innerHTML (rétro-compatible, défaut actuel) ;
+    //   - `contentHtml: false` → textContent : la chaîne est affichée TELLE
+    //     QUELLE, aucun balisage interprété (à préférer pour tout contenu
+    //     contenant une donnée serveur) ;
+    //   - Node / fonction            → inchangé quel que soit le drapeau.
+    // Le défaut reste `true` parce que les 4 projets hôtes (dont Docky)
+    // passent massivement du HTML légitime (formulaires, tableaux, listes).
+    // Un `console.warn` UNE SEULE FOIS par page signale la forme risquée
+    // (string contenant `<` sans `contentHtml` explicite) et indique le
+    // remède. Aucun appelant n'est cassé.
+    let contentHtmlWarned = false;
+
+    function renderContent(target, content, contentHtml) {
         if (content === undefined || content === null) return;
         if (typeof content === "function") { content(target); return; }
-        if (isNode(content)) target.appendChild(content);
-        else target.innerHTML = String(content);
+        if (isNode(content)) { target.appendChild(content); return; }
+        const raw = String(content);
+        // Mode TEXTE demandé explicitement.
+        if (contentHtml === false) { target.textContent = raw; return; }
+        // HTML (défaut rétro-compatible) : avertit une fois si la chaîne
+        // ressemble à du balisage sans que l'hôte ait choisi explicitement.
+        if (contentHtml === undefined && !contentHtmlWarned && /[<]/.test(raw)) {
+            contentHtmlWarned = true;
+            console.warn(
+                "[HolafModal] `content` est interprété comme du HTML. " +
+                "Si la chaîne contient une donnée serveur (message d'erreur, nom…), " +
+                "passez `contentHtml: false` (ou un Node) pour éviter un XSS. " +
+                "Cet avertissement n'apparaît qu'une fois."
+            );
+        }
+        target.innerHTML = raw;
     }
 
     // Conteneur « message » des helpers (textContent → injection impossible).

@@ -47,7 +47,13 @@ import BlobbyTools from "./blobby_tools.js";
 // miroir) mais c'est une surface publique SUPPLÉMENTAIRE du pack : passer par
 // l'import, jamais par le global.
 // `holaf-chat-message.js` (modèle de message, AUCUN consommateur) n'est PAS
-// vendorisé ici : la brique reste disponible dans holaf-lib pour la phase B.
+// vendorisé ici, et c'est une DÉCISION (chantier carte d'erreur), pas un oubli :
+// la brique normalise un message en objet (`{role, parts[]}`) alors que Blobby
+// persiste `{role, text: innerHTML}` et restaure ce HTML tel quel. L'adopter au
+// point de persistance changerait ce format (interdit : `chatHistory`,
+// `blobbyData.discussions`, harnais et sync `/api/settings` en dépendent) pour
+// un gain nul aujourd'hui. Elle reste donc en RÉSERVE dans holaf-lib ; ne pas la
+// vendoriser sans un usage réel (et sans migration de format assumée).
 import { HolafChatMarkdown } from "./vendor/holaf/holaf-chat-markdown.js";
 import { HolafChatTurn } from "./vendor/holaf/holaf-chat-turn.js";
 import { HolafChatScroll } from "./vendor/holaf/holaf-chat-scroll.js";
@@ -69,8 +75,10 @@ import { HolafDiscussions } from "./vendor/holaf/holaf-discussions.js";
 //     `HolafChatTurn` ne connaît pas. Elle ne masque jamais la barre et
 //     dédoublonne le rendu par TEXTE.
 //   * `holaf-chat-error.js` → `HolafChatError` : normalisation des codes
-//     d'erreur du chat + extraction du message affichable (+ carte HTML string
-//     sûre, non utilisée ici : le fil affiche du texte).
+//     d'erreur du chat + extraction du message affichable + CARTE d'erreur en
+//     HTML string sûr (`renderErrorCard`) : c'est elle que le fil affiche
+//     désormais à la place du texte, dans une bulle `system` marquée
+//     `data-blobby-error` (cf. `_blobbyAddChatError`).
 import { HolafChatToolChip } from "./vendor/holaf/holaf-chat-toolchip.js";
 import { HolafChatStatusLine } from "./vendor/holaf/holaf-chat-statusline.js";
 import { HolafChatError } from "./vendor/holaf/holaf-chat-error.js";
@@ -81,6 +89,15 @@ import { HolafChatError } from "./vendor/holaf/holaf-chat-error.js";
 //     envoyée. La feuille de la brique est fondue dans `_blobbyChatCssText`
 //     (source unique partagée avec la fenêtre déportée).
 import { HolafChatComposer } from "./vendor/holaf/holaf-chat-composer.js";
+//   * `holaf-chat-block.js` → `HolafChatBlock` : BLOCS NON TEXTUELS d'un fil
+//     (image, fichier, capture, accusé) + le cœur PUR `formatBytes` /
+//     `categorizeAttachment`. Sert ICI au rendu des PIÈCES JOINTES LOCALES dans
+//     la bulle utilisateur : `createImageBlock` / `createFileBlock` construisent
+//     des nœuds (aucun innerHTML, tout en textContent — un nom de fichier
+//     hostile reste du texte). Sa feuille est fondue dans `_blobbyChatCssText`
+//     (source unique partagée avec la fenêtre déportée), donc `injectStyles:
+//     false` à chaque bloc.
+import { HolafChatBlock } from "./vendor/holaf/holaf-chat-block.js";
 // Notifications TRANSITOIRES (confirmation d'un réglage, échec d'ouverture
 // d'une fenêtre, annulation impossible) : elles n'ont aucune valeur
 // conversationnelle et polluaient l'historique persisté. Point d'entrée
@@ -183,11 +200,123 @@ function _blobbySetAll(data) {
     try {
         var cfg = JSON.parse(localStorage.getItem('AIH_config')) || {};
         cfg.blobbyData = data;
-        localStorage.setItem('AIH_config', JSON.stringify(cfg));
+        // Écriture avec REPLI QUOTA : l'historique persisté peut contenir des
+        // data URLs d'images (pièces jointes locales) et dépasser la limite du
+        // navigateur. On retire alors les images les plus anciennes (texte
+        // « [image retirée] ») et on réessaie — le DOM vivant garde ses images.
+        // Si la purge NE SUFFIT PAS (>24 figures, ou une seule image trop
+        // grosse), l'écriture échoue pour de bon : on le DIT (toast, hors fil)
+        // au lieu de laisser croire que le message est enregistré. L'envoi
+        // n'est jamais bloqué.
+        if (!_blobbyWriteConfig(cfg)) _blobbyWarnPersistFailed();
         _blobbySyncStatus = 'pending';
         _blobbySyncIndicator();
         _blobbyScheduleSync(data);
     } catch {}
+}
+
+/** true si une erreur d'écriture localStorage est un dépassement de quota. */
+function _blobbyIsQuotaError(err) {
+    if (!err) return false;
+    var name = String(err.name || '');
+    var code = Number(err.code);
+    return name === 'QuotaExceededError'
+        || name === 'NS_ERROR_DOM_QUOTA_REACHED'
+        || code === 22 || code === 1014
+        || /quota/i.test(String(err.message || ''));
+}
+
+/**
+ * Tableaux de messages persistés de `data`, du PLUS ANCIEN au plus récent :
+ * discussions (les non actives d'abord, la discussion ACTIVE en dernier) puis
+ * le miroir `chatHistory`. Sert à purger les images les plus anciennes.
+ * @param {object} data contenu de `blobbyData`
+ * @returns {object[][]}
+ */
+function _blobbyPersistedMessageGroups(data) {
+    var groups = [];
+    if (!data || typeof data !== 'object') return groups;
+    var disc = data.discussions;
+    var items = (disc && Array.isArray(disc.items)) ? disc.items : null;
+    if (items) {
+        var activeId = disc.activeId;
+        var sorted = items.slice().sort(function (a, b) {
+            var aActive = (a && a.id === activeId) ? 1 : 0;
+            var bActive = (b && b.id === activeId) ? 1 : 0;
+            if (aActive !== bActive) return aActive - bActive;   // l'active part en dernier
+            return (Number(a && a.updatedAt) || 0) - (Number(b && b.updatedAt) || 0);
+        });
+        sorted.forEach(function (d) { if (d && Array.isArray(d.msgs)) groups.push(d.msgs); });
+    }
+    if (Array.isArray(data.chatHistory)) groups.push(data.chatHistory);
+    return groups;
+}
+
+/**
+ * Retire UNE image — la plus ANCIENNE — de l'historique persisté : la figure
+ * produite par `HolafChatBlock` est remplacée par un texte explicite.
+ * Mute `data` (copie sérialisée), JAMAIS le DOM vivant : le fil affiché garde
+ * ses images, seule la persistance perd les plus vieilles.
+ * @param {object} data contenu de `blobbyData`
+ * @returns {boolean} true si quelque chose a été retiré
+ */
+function _blobbyPurgeOldestImage(data) {
+    var groups = _blobbyPersistedMessageGroups(data);
+    for (var g = 0; g < groups.length; g++) {
+        var msgs = groups[g];
+        for (var i = 0; i < msgs.length; i++) {
+            var msg = msgs[i];
+            if (!msg || typeof msg.text !== 'string' || msg.text.indexOf('<figure') === -1) continue;
+            // Structure produite UNIQUEMENT par l'hôte (aucune figure imbriquée,
+            // aucun « > » dans une data URL) : la regex ne peut pas déborder.
+            var next = msg.text.replace(/<figure[^>]*>[\s\S]*?<\/figure>/, _blobbyPurgedMarker());
+            if (next === msg.text) continue;
+            msg.text = next;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Écrit `AIH_config`. En cas de dépassement de quota, retire les images
+ * persistées les plus anciennes UNE PAR UNE et réessaie (au plus 24 tentatives).
+ * @param {object} cfg configuration complète à sérialiser
+ * @returns {boolean} true si l'écriture a fini par réussir
+ */
+function _blobbyWriteConfig(cfg) {
+    try {
+        localStorage.setItem('AIH_config', JSON.stringify(cfg));
+        return true;
+    } catch (err) {
+        if (!_blobbyIsQuotaError(err)) return false;
+    }
+    for (var i = 0; i < 24; i++) {
+        if (!_blobbyPurgeOldestImage(cfg && cfg.blobbyData)) return false;
+        try {
+            localStorage.setItem('AIH_config', JSON.stringify(cfg));
+            return true;
+        } catch (err2) {
+            if (!_blobbyIsQuotaError(err2)) return false;
+        }
+    }
+    return false;
+}
+
+// Avertissement « historique NON enregistré » (échec de quota APRÈS purge).
+// Une seule alerte par fenêtre de 60 s : un tour qui échoue ne doit pas empiler
+// des toasts. Le message passe par le PONT toast (js/aih_toast_bridge.js), donc
+// il vit HORS de `#blobby-chat-msgs` : il n'entre JAMAIS dans l'historique
+// persisté (l'écrire dans l'historique qui vient d'échouer serait absurde).
+var BLOBBY_PERSIST_WARN_COOLDOWN_MS = 60000;
+var _blobbyPersistWarnedAt = 0;
+
+function _blobbyWarnPersistFailed() {
+    var now = Date.now();
+    if (now - _blobbyPersistWarnedAt < BLOBBY_PERSIST_WARN_COOLDOWN_MS) return;
+    _blobbyPersistWarnedAt = now;
+    // `container` null : aucun repli dans le fil, uniquement le toast.
+    _blobbyNotify(null, t('bl.persist.failed'), 'warning', 9000);
 }
 
 function _blobbySave(key, data) {
@@ -326,7 +455,13 @@ function _blobbyRenderHistory(container, history) {
         if (msg.role === 'user') {
             div.style.background = 'var(--aih-accent, #D8700D)'; div.style.color = '#fff';
             div.style.alignSelf = 'flex-end';
-            div.textContent = msg.text;
+            // Une bulle utilisateur peut porter des BLOCS de pièce jointe
+            // (figure d'image / carte fichier) : son HTML persisté contient
+            // alors `holaf-chat-block`. Sinon on garde le chemin historique
+            // (textContent) — aucun changement de comportement pour les
+            // messages sans pièce jointe.
+            if (_blobbyHistoryHasBlocks(msg.text)) div.innerHTML = msg.text;
+            else div.textContent = msg.text;
         } else if (msg.role === 'blobby') {
             div.style.background = '#2a2a2e'; div.style.color = '#e2e8f0';
             div.style.alignSelf = 'flex-start'; div.style.border = '1px solid #444';
@@ -335,7 +470,16 @@ function _blobbyRenderHistory(container, history) {
         } else if (msg.role === 'system') {
             div.style.background = 'transparent'; div.style.color = '#888';
             div.style.alignSelf = 'center'; div.style.fontSize = '11px';
-            div.textContent = msg.text;
+            // CARTE D'ERREUR persistée (HTML échappé de la brique, marqueur
+            // stable `data-blobby-error`) : restaurée en HTML + styles de bulle
+            // de carte, sinon un rechargement rejouerait ses balises en texte
+            // brut. Toute autre ligne d'état garde le chemin historique.
+            if (_blobbyHistoryHasErrorCard(msg.text)) {
+                div.innerHTML = msg.text;
+                _blobbyCardBubbleStyles(div);
+            } else {
+                div.textContent = msg.text;
+            }
         } else if (msg.role === 'action') {
             div.style.background = '#1a3a1a'; div.style.color = '#86efac';
             div.style.alignSelf = 'center'; div.style.fontSize = '11px';
@@ -349,6 +493,11 @@ function _blobbyRenderHistory(container, history) {
         }
         _blobbyAppendChatEl(container, div);
     });
+    // Les cartes d'erreur restaurées portent le bouton « Réessayer » de leur
+    // HTML persisté : son état est recalculé ICI (après rechargement le prompt
+    // exact n'est plus mémorisé, une pièce jointe rend le rejeu impossible).
+    _blobbyWireErrorRetry(container);
+    _blobbySyncErrorRetry(container);
 }
 // NOTE (purge) : `_blobbySaveChatState` / `_blobbyLoadChatState` ont été retirés —
 // zéro appelant dans tout le dépôt (aucune surface `window`, aucun test), la
@@ -651,7 +800,18 @@ function _blobbyChatCssText() {
         // (`injectStyles: false` au montage) : la fenêtre déportée reçoit cette
         // feuille TELLE QUELLE, donc textarea + bouton y sont stylés sans
         // seconde source de style.
-    ].concat(HolafChatComposer.getCss().split('\n')).join('\n');
+        // ── BLOCS DE PIÈCE JOINTE (brique `HolafChatBlock`) ──────────────────
+        // Même règle que pour le composer : la feuille du chat est la SOURCE
+        // UNIQUE (le panneau ET la fenêtre déportée reçoivent `_blobbyChatCssText`),
+        // la brique ne l'injecte donc pas (`injectStyles: false` au rendu).
+    ].concat(HolafChatComposer.getCss().split('\n'))
+        .concat(HolafChatBlock.getCss().split('\n'))
+        // CARTE D'ERREUR (brique `HolafChatError`) : fondue ici pour la MÊME
+        // raison que le composer et les blocs — la fenêtre déportée reçoit cette
+        // feuille TELLE QUELLE, donc la carte y est stylée sans seconde source
+        // (`ensureCss` de la brique n'est JAMAIS appelé : il créerait une
+        // deuxième feuille, et le contrat de parité exige une feuille unique).
+        .concat(HolafChatError.getCss().split('\n')).join('\n');
 }
 
 /**
@@ -819,6 +979,236 @@ function _blobbyChatError(code, message, data) {
 // même refus d'afficher « [object Object] ».
 function _blobbyErrText(e) {
     return HolafChatError.errorMessage(e);
+}
+
+// ── CARTE D'ERREUR (brique `HolafChatError`) ───────────────────────────────
+// Le fil affichait un message d'erreur en TEXTE (« Désolé… », « ❌ Erreur … »).
+// Un tour raté mérite mieux : titre lisible + message réel + action. Le rendu
+// vient de la brique (`renderErrorCard` : HTML STRING intégralement échappé),
+// donc le message d'erreur — qui peut venir du SERVEUR — ne peut ni ouvrir une
+// balise, ni fermer un attribut, ni injecter un handler.
+//
+// CONTRAT DE PERSISTANCE (INCHANGÉ) : la carte vit dans une bulle `system` et
+// `_saveChatHistory` continue de stocker `{role, text: innerHTML}` avec un cap
+// de 50. Le marqueur STABLE `data-blobby-error="<code>"` est ce qui permet de
+// la reconnaître au rechargement (restauration en HTML, jamais en texte) et de
+// retrouver son bouton d'action par délégation.
+//
+// POURQUOI UNE BULLE `system` : elle est EXCLUE de `_getRecentChatHistory` — le
+// contexte envoyé au modèle ne contient donc JAMAIS la carte (ni son titre, ni
+// son bouton), sans avoir à filtrer ce contexte.
+var _BLOBBY_ERROR_ATTR = 'data-blobby-error';
+var _BLOBBY_ERROR_ACTION_ATTR = 'data-blobby-error-action';
+
+// Libellés de la carte : la brique ne porte AUCUNE clé i18n (ses défauts sont
+// anglais), l'hôte injecte donc les siennes. Les SIX codes canoniques du
+// contrat sont couverts, pour qu'aucun titre anglais ne puisse apparaître.
+function _blobbyErrorCardLabels() {
+    return {
+        title: {
+            stream_idle: t('bl.errCard.idle.title'),
+            stream_network: t('bl.errCard.network.title'),
+            http_error: t('bl.errCard.http.title'),
+            llm_error: t('bl.errCard.llm.title'),
+            turn_aborted: t('bl.errCard.aborted.title'),
+            unknown: t('bl.errCard.unknown.title'),
+        },
+        message: {
+            stream_idle: t('bl.errCard.idle.msg'),
+            stream_network: t('bl.errCard.network.msg'),
+            http_error: t('bl.errCard.http.msg'),
+            llm_error: t('bl.errCard.llm.msg'),
+            turn_aborted: t('bl.errCard.aborted.msg'),
+            unknown: t('bl.errCard.unknown.msg'),
+        },
+        retry: t('bl.errCard.retry'),
+    };
+}
+
+/**
+ * Erreur NORMALISÉE pour la carte : une erreur SANS code (ex. rejet de `fetch`
+ * remonté tel quel par `_blobbyLlmStream`) devient `llm_error` — « le tour a
+ * échoué » est réessayable par nature, alors qu'un `unknown` laisserait
+ * l'utilisateur sans aucune action après une simple coupure réseau.
+ */
+function _blobbyNormalizedError(err) {
+    if (err && typeof err === 'object' && err.code) return err;   // déjà typée par le chat
+    return {
+        code: 'llm_error',
+        message: HolafChatError.errorMessage(err),
+        data: (err && typeof err === 'object' && err.data) ? err.data : null,
+        status: (err && typeof err === 'object' && err.status !== undefined) ? err.status : null,
+    };
+}
+
+/**
+ * HTML de la carte d'erreur (marqueur inclus), ou '' si la brique lève :
+ * l'appelant retombe alors sur le message texte historique.
+ */
+function _blobbyErrorCardHtml(err) {
+    try {
+        var labels = _blobbyErrorCardLabels();
+        var normalized = _blobbyNormalizedError(err);
+        var info = HolafChatError.describeError(normalized, labels);
+        var card = HolafChatError.renderErrorCard(normalized, {
+            labels: labels,
+            className: 'blobby-chat-error',
+            action: { label: labels.retry, enabled: true, attribute: _BLOBBY_ERROR_ACTION_ATTR },
+        });
+        if (typeof card !== 'string' || card === '') return '';
+        return '<div class="blobby-chat-error-host" ' + _BLOBBY_ERROR_ATTR + '="'
+            + HolafChatError.escapeHtml(info.code) + '">' + card + '</div>';
+    } catch (e) {
+        return '';
+    }
+}
+
+/** La bulle porte-t-elle une carte d'erreur persistée (restauration en HTML) ? */
+function _blobbyHistoryHasErrorCard(html) {
+    return typeof html === 'string' && html.indexOf(_BLOBBY_ERROR_ATTR) !== -1;
+}
+
+/** Zone de messages du chat (panneau ouvert, sinon l'élément historique). */
+function _blobbyChatMsgs() {
+    return _blobbyMirrorEls.messages
+        || (typeof document !== 'undefined' ? document.getElementById('blobby-chat-msgs') : null);
+}
+
+/**
+ * Réglages d'une bulle qui porte une CARTE (HTML de brique) : les propriétés
+ * typographiques de la ligne d'état `system` sont annulées (la carte porte son
+ * propre cadre, sa couleur et sa taille) et la bulle prend la largeur utile.
+ * Appliqué AUSSI à la restauration, sinon la carte rechargée serait centrée et
+ * écrasée alors que la carte vivante est étirée.
+ */
+function _blobbyCardBubbleStyles(div) {
+    if (!div || !div.style) return div;
+    div.style.whiteSpace = 'normal';
+    div.style.alignSelf = 'stretch';
+    div.style.maxWidth = '100%';
+    div.style.padding = '0';
+    div.style.background = 'transparent';
+    return div;
+}
+
+/* ── REJEU DU DERNIER TOUR (bouton « Réessayer ») ───────────────────────
+ * Le PROMPT exact du tour (texte + marqueurs de pièces jointes) est mémorisé
+ * par élément de bulle dans un WeakMap, jamais dans le DOM : le format persisté
+ * `{role, text: innerHTML}` reste figé, et le contenu d'un fichier joint ne
+ * repart pas vers la fenêtre déportée. Conséquence assumée : après un
+ * RECHARGEMENT le prompt exact est perdu — on ne rejoue alors que le texte
+ * lisible de la bulle, et SEULEMENT s'il n'y a aucune pièce jointe (rejouer un
+ * nom de fichier à la place de son contenu tromperait le modèle).
+ */
+var _blobbySendStore = new WeakMap();
+
+/** Payload de rejeu : `{ el, text }` du DERNIER message utilisateur, ou null. */
+function _blobbyRetryPayload() {
+    var box = _blobbyChatMsgs();
+    if (!box || !box.querySelectorAll) return null;
+    var users = box.querySelectorAll('.blobby-msg[data-role="user"]');
+    if (!users.length) return null;
+    var el = users[users.length - 1];
+    var stored = null;
+    try { stored = _blobbySendStore.get(el); } catch (e) { stored = null; }
+    if (typeof stored === 'string' && stored) return { el: el, text: stored };
+    if (el.querySelector && el.querySelector('.holaf-chat-block')) return null;
+    var plain = (el.textContent || '').trim();
+    return plain ? { el: el, text: plain } : null;
+}
+
+/**
+ * Active/désactive le bouton « Réessayer » de TOUTES les cartes du fil.
+ * Trois raisons de le laisser inactif : un tour est en cours (un second envoi
+ * serait un ABANDON déguisé), aucun message utilisateur rejouable, ou un code
+ * non réessayable (`turn_aborted`, `unknown` — verdict de la brique).
+ */
+function _blobbySyncErrorRetry(container) {
+    var box = container || _blobbyChatMsgs();
+    if (!box || !box.querySelectorAll) return 0;
+    var cards = box.querySelectorAll('[' + _BLOBBY_ERROR_ATTR + ']');
+    if (!cards.length) return 0;
+    var ready = !_blobbyTurnActive() && _blobbyRetryPayload() !== null;
+    for (var i = 0; i < cards.length; i++) {
+        var btn = cards[i].querySelector('[' + _BLOBBY_ERROR_ACTION_ATTR + ']');
+        if (!btn) continue;
+        var info = null;
+        try { info = HolafChatError.describeError({ code: cards[i].getAttribute(_BLOBBY_ERROR_ATTR) }); }
+        catch (e) { info = null; }
+        btn.disabled = !(ready && info && info.retryable === true);
+    }
+    return cards.length;
+}
+
+/**
+ * Rejoue le DERNIER message utilisateur : la carte d'erreur QUITTE le fil ET
+ * l'historique (décision : une carte morte par échec accumulerait des lignes
+ * inutiles — 50 messages de cap — et ne porte aucune information que la
+ * nouvelle tentative ne redira pas), la bulle utilisateur est CONSERVÉE (aucun
+ * doublon), et le tour repart par la voie d'envoi unique (`_blobbyChatSubmit`).
+ * Renvoie false sans effet si un tour court ou si rien n'est rejouable.
+ */
+function _blobbyRetryLastTurn(container, btn) {
+    // GARDE ABSOLUE : sans elle, le rejeu tomberait dans la branche « un tour
+    // est actif ⇒ abandonner » de `_blobbyChatSubmit` — un clic sur Réessayer
+    // couperait le tour en cours au lieu de le relancer.
+    if (_blobbyTurnActive()) return false;
+    var payload = _blobbyRetryPayload();
+    if (!payload || !payload.text) return false;
+    var card = (btn && btn.closest) ? btn.closest('[' + _BLOBBY_ERROR_ATTR + ']') : null;
+    var bubble = (card && card.closest) ? card.closest('.blobby-msg') : null;
+    if (bubble && bubble.parentNode) {
+        bubble.parentNode.removeChild(bubble);
+        Blobby._saveChatHistory();
+    }
+    var box = container || _blobbyChatMsgs();
+    // Resynchronisation de la fenêtre déportée par un INSTANTANÉ (protocole
+    // existant) : elle ne sait pas retirer une ligne, et un instantané remplace
+    // tout le fil — donc les deux fenêtres repartent du même état.
+    if (bubble) _blobbyMirrorSnapshot(box);
+    return _blobbyChatSubmit(box, payload.text, undefined, { replay: true }) === 'sent';
+}
+
+/** Délégation de clic (une seule fois par conteneur) pour le bouton d'action. */
+var _blobbyErrorRetryWired = (typeof WeakSet === 'function') ? new WeakSet() : null;
+
+function _blobbyWireErrorRetry(container) {
+    if (!container || !container.addEventListener) return false;
+    if (_blobbyErrorRetryWired) {
+        if (_blobbyErrorRetryWired.has(container)) return false;
+        _blobbyErrorRetryWired.add(container);
+    } else if (!container.dataset || container.dataset.blobbyErrorWired === '1') {
+        return false;
+    } else {
+        container.dataset.blobbyErrorWired = '1';
+    }
+    container.addEventListener('click', function (ev) {
+        var target = ev && ev.target;
+        var btn = (target && target.closest) ? target.closest('[' + _BLOBBY_ERROR_ACTION_ATTR + ']') : null;
+        if (!btn || !container.contains || !container.contains(btn)) return;
+        if (ev.preventDefault) ev.preventDefault();
+        _blobbyRetryLastTurn(container, btn);
+    });
+    return true;
+}
+
+/**
+ * Ajoute une erreur au fil : CARTE si la brique la rend, sinon (brique absente
+ * ou en échec) le message texte HISTORIQUE, à l'identique — un tour raté ne
+ * doit jamais se transformer en exception d'affichage.
+ * @param {Element} container zone de messages.
+ * @param {*} err erreur `{code, message, data}` du tour.
+ * @param {{role?: string, text?: string}} opts repli : rôle et texte d'origine.
+ */
+function _blobbyAddChatError(container, err, opts) {
+    var o = opts || {};
+    var text = (o.text === undefined || o.text === null) ? '' : String(o.text);
+    var html = _blobbyErrorCardHtml(err);
+    if (!html) return Blobby._addChatMessage(container, o.role || 'system', text);
+    var el = Blobby._addChatMessage(container, 'system', text, { html: html });
+    _blobbyWireErrorRetry(container || _blobbyChatMsgs());
+    _blobbySyncErrorRetry(container);
+    return el;
 }
 
 // Statuts HTTP qui signalent que la route de STREAMING est ABSENTE ou NON
@@ -1386,6 +1776,27 @@ function _blobbySetActivity(container, text) {
 // chaque delta par l'onChange du tour, il ne réécrit plus le bouton ni ne
 // republie la fenêtre déportée tant que ➤/⏹ n'a pas changé (même famille de
 // régression de coût que le dédoublonnage de `_blobbySetActivity`).
+/**
+ * Libellés de la zone de saisie — SOURCE UNIQUE. `setLabels` REMPLACE l'objet
+ * complet : les libellés du tray de pièces jointes doivent donc être reposés
+ * à chaque rafraîchissement, sinon ils retombent en anglais (défauts de la
+ * brique, qui ne porte aucune clé i18n).
+ */
+function _blobbyComposerLabels() {
+    return {
+        sendTitle: t('bl.sendTitle'),
+        stopTitle: t('bl.stopTitle'),
+        sendGlyph: '➤',
+        stopGlyph: t('bl.stop'),
+        attach: t('bl.attach.label'),
+        remove: t('bl.attach.remove'),
+        uploading: t('bl.attach.uploading'),
+        uploadFailed: t('bl.attach.failed'),
+        tooManyFiles: t('bl.attach.tooMany'),
+        fileTooLarge: t('bl.attach.tooLarge'),
+    };
+}
+
 function _blobbySyncSendBtn() {
     var composer = _blobbyComposer;
     if (!composer) return;
@@ -1397,15 +1808,13 @@ function _blobbySyncSendBtn() {
     // pendant un tour) ; les libellés traduits sont injectés ici (la brique ne
     // porte aucune clé i18n). Les libellés sont reposés à CHAQUE transition :
     // la modale survit à un changement de langue de session.
-    composer.setLabels({
-        sendTitle: t('bl.sendTitle'),
-        stopTitle: t('bl.stopTitle'),
-        sendGlyph: '➤',
-        stopGlyph: t('bl.stop'),
-    });
+    composer.setLabels(_blobbyComposerLabels());
     composer.setBusy(active);
     if (btn && btn.dataset) btn.dataset.turnState = rendered;
     if (current === rendered) return;
+    // « Réessayer » suit le TOUR : inactif tant qu'il tourne (un clic serait un
+    // abandon déguisé) et recalculé à chaque transition — jamais à chaque jeton.
+    _blobbySyncErrorRetry(null);
     // Le bouton de la fenêtre déportée suit le MÊME état (➤ / ⏹), libellés
     // traduits ici (la popup ne traduit rien).
     _blobbyMirrorPublishState();
@@ -2306,6 +2715,17 @@ function _blobbyMirrorElHtml(el) {
         cloneChips.push(cloneFound[i]);
     }
     for (var c = 0; c < liveChips.length; c++) _blobbyMirrorPrepChip(liveChips[c], cloneChips[c]);
+    // CARTE D'ERREUR : la fenêtre déportée ne peut pas RELANCER un tour (aucun
+    // geste de rejeu au protocole, et `_blobbyChatSubmit` refuserait d'ouvrir un
+    // second tour) : publier un bouton qui n'agit pas serait une promesse morte.
+    // Le bloc d'actions est donc retiré de la COPIE — le titre et le message de
+    // la carte, eux, sont publiés tels quels (la carte reste lisible en popup).
+    if (clone.querySelectorAll) {
+        var doomedActions = clone.querySelectorAll('.holaf-chat-error__actions');
+        for (var a = 0; a < doomedActions.length; a++) {
+            if (doomedActions[a].parentNode) doomedActions[a].parentNode.removeChild(doomedActions[a]);
+        }
+    }
     return String(clone.outerHTML || '');
 }
 
@@ -2334,8 +2754,15 @@ function _blobbyMirrorPublishReplace(chip) {
     return true;
 }
 
-/** Copie d'un élément de FORMULAIRE avec son état (coché / sélectionné) figé. */
-function _blobbyMirrorFormHtml(el) {
+/**
+ * Copie d'un élément de FORMULAIRE avec son état (coché / sélectionné) figé.
+ * @param {Element} el élément source
+ * @param {string} [stripSelector] sélecteur des contrôles à RETIRER de la copie
+ *   (contrôles que la fenêtre déportée ne peut pas honorer — voir
+ *   `_blobbyMirrorInputAreaHtml`). Le retrait a lieu APRÈS la synchronisation
+ *   d'état : les tableaux `input`/`select` source et copie restent alignés.
+ */
+function _blobbyMirrorFormHtml(el, stripSelector) {
     if (!el || !el.cloneNode) return '';
     var clone = null;
     try { clone = el.cloneNode(true); } catch (e) { return ''; }
@@ -2359,7 +2786,28 @@ function _blobbyMirrorFormHtml(el) {
         var flag = live[i].id ? _BLOBBY_MIRROR_FLAGS[live[i].id] : null;
         if (flag) copy[i].setAttribute('data-bl-flag', flag);
     }
+    if (stripSelector && clone.querySelectorAll) {
+        var doomed = clone.querySelectorAll(stripSelector);
+        for (var j = 0; j < doomed.length; j++) {
+            if (doomed[j].parentNode) doomed[j].parentNode.removeChild(doomed[j]);
+        }
+    }
     return String(clone.outerHTML || '');
+}
+
+/**
+ * HTML de la ZONE DE SAISIE publié vers la fenêtre déportée.
+ *
+ * Le TROMBONE (avec son champ fichier et le tray) est RETIRÉ : la popup n'a
+ * aucun moyen de préparer une pièce jointe — le protocole du miroir ne
+ * transporte pas de fichier et ne doit pas changer — donc publier ce contrôle
+ * serait une promesse morte (on n'affiche pas un bouton qui n'agit pas).
+ * Le champ de saisie et le bouton ➤/⏹ sont publiés à l'identique : ce sont eux
+ * qui portent la parité de rendu et les gestes (Entrée / clic).
+ */
+function _blobbyMirrorInputAreaHtml(el) {
+    return _blobbyMirrorFormHtml(el,
+        '.holaf-chat-composer__attach, .holaf-chat-composer__file, .holaf-chat-composer__tray');
 }
 
 // Observateur de la barre de mode : que le changement vienne du PANNEAU ou de
@@ -2401,7 +2849,7 @@ function _blobbyMirrorPublishForm() {
         ch.postMessage({
             type: 'form',
             modeBar: _blobbyMirrorFormHtml(_blobbyMirrorEls.modeBar),
-            inputArea: _blobbyMirrorFormHtml(_blobbyMirrorEls.inputArea),
+            inputArea: _blobbyMirrorInputAreaHtml(_blobbyMirrorEls.inputArea),
             activity: _blobbyMirrorElHtml(_blobbyMirrorEls.activity)
         });
     } catch (e) { return false; }
@@ -2473,7 +2921,7 @@ function _blobbyMirrorSnapshot(container) {
             css: _blobbyChatCssText(),
             containerStyle: (box && box.style) ? String(box.style.cssText || '') : '',
             modeBar: _blobbyMirrorFormHtml(_blobbyMirrorEls.modeBar),
-            inputArea: _blobbyMirrorFormHtml(_blobbyMirrorEls.inputArea),
+            inputArea: _blobbyMirrorInputAreaHtml(_blobbyMirrorEls.inputArea),
             activity: _blobbyMirrorElHtml(_blobbyMirrorEls.activity),
             busy: _blobbyTurnActive(),
             sendLabel: _blobbyTurnActive() ? t('bl.stop') : '➤',
@@ -2486,20 +2934,394 @@ function _blobbyMirrorSnapshot(container) {
 // ── Commandes reçues de la fenêtre déportée ─────────────────────────────────
 // Toutes passent par le MÊME chemin que le panneau (aucune logique dupliquée).
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * PIÈCES JOINTES LOCALES (images + fichiers texte) — AUCUN backend, AUCUN réseau
+ * ───────────────────────────────────────────────────────────────────────────
+ * Contrat de ce lot :
+ *   - la zone de saisie (brique `HolafChatComposer`) est montée AVEC son tray
+ *     de pièces jointes (`attachments: true`) et un `uploadFile` LOCAL :
+ *     aucun octet ne quitte la machine (pas d'endpoint d'upload dans Blobby) ;
+ *   - une IMAGE est réduite par canvas (côté max 1280 px, JPEG q0.82 ; un PNG
+ *     qui reste sous 400 Ko est gardé en PNG pour préserver la transparence)
+ *     puis convertie en data URL ; un FICHIER TEXTE voit son contenu inclus
+ *     dans le message envoyé au modèle ;
+ *   - le rendu se fait DANS la bulle utilisateur avec la brique
+ *     `HolafChatBlock` (figure + img `loading=lazy` + placeholder d'erreur, ou
+ *     carte fichier) : aucun nœud n'est ajouté à côté des bulles dans
+ *     `#blobby-chat-msgs` (la fenêtre déportée publie chaque enfant du fil) ;
+ *   - la persistance est INCHANGÉE (`{role, text: innerHTML}`, cap 50) : les
+ *     data URLs vivent dans ce HTML, la restauration les réaffiche ;
+ *   - QUOTA : un message est borné à `_BLOBBY_ATTACH_MESSAGE_MAX_BYTES` de
+ *     data URLs (au-delà, l'image devient une carte fichier) et l'écriture
+ *     localStorage qui lève `QuotaExceededError` purge les images les PLUS
+ *     ANCIENNES avant de réessayer (voir `_blobbySetAll`).
+ *
+ * LIMITE ASSUMÉE (v1, à dire à l'utilisateur) : LE MODÈLE NE VOIT PAS L'IMAGE.
+ * Le flux NDJSON est du TEXTE ; on n'ajoute au message qu'une ligne discrète
+ * `[image jointe : nom]`. Corollaire de sécurité : le markdown de la RÉPONSE
+ * reste en `images: false` (`HolafChatMarkdown`), donc le modèle ne peut JAMAIS
+ * injecter une balise image — la seule source d'image est l'hôte (data URL
+ * produite localement).
+ *
+ * Ce que la v1 NE fait PAS (assumé, documenté) : aucune visionneuse, aucun
+ * téléchargement (une data URL n'est donc stockée qu'UNE fois : la moitié de la
+ * place), aucune vision côté modèle, aucune sync des octets vers un autre
+ * appareil (la sync /api/settings transporte l'historique tel qu'il est stocké).
+ * Le CONTENU d'un fichier texte part au modèle AU TOUR de l'envoi seulement :
+ * il n'est pas persisté (la carte du fil garde le nom et la taille), donc un
+ * tour ULTÉRIEUR ne le revoit plus.
+ * ═════════════════════════════════════════════════════════════════════════ */
+
+/** Plafond de fichiers PAR message (tray du composer). */
+var _BLOBBY_ATTACH_MAX_FILES = 4;
+/** Garde-fou AVANT lecture/redimensionnement (un fichier brut plus gros est refusé). */
+var _BLOBBY_ATTACH_RAW_MAX_BYTES = 20 * 1024 * 1024;
+/** Côté max d'une image après réduction. */
+var _BLOBBY_ATTACH_IMAGE_SIDE = 1280;
+/** Qualité JPEG de la première passe (les passes suivantes baissent). */
+var _BLOBBY_ATTACH_IMAGE_QUALITY = 0.82;
+/** PNG conservé tel quel (transparence) sous ce seuil. */
+var _BLOBBY_ATTACH_PNG_KEEP_BYTES = 400 * 1024;
+/** Plafond d'UNE image (longueur de la data URL, en caractères). */
+var _BLOBBY_ATTACH_IMAGE_MAX_BYTES = 320 * 1024;
+/** Plafond des data URLs d'UN message (longueur cumulée, en caractères). */
+var _BLOBBY_ATTACH_MESSAGE_MAX_BYTES = 800 * 1024;
+/** Plafond d'un fichier texte joint (et de sa part dans le prompt). */
+var _BLOBBY_ATTACH_TEXT_MAX_BYTES = 256 * 1024;
+var _BLOBBY_ATTACH_PROMPT_TEXT_MAX = 8000;
+var _BLOBBY_ATTACH_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/bmp'];
+var _BLOBBY_ATTACH_TEXT_MIMES = ['text/plain', 'text/markdown', 'application/json'];
+var _BLOBBY_ATTACH_TEXT_EXTENSIONS = ['txt', 'md', 'markdown', 'json'];
+/** Texte qui remplace une image purgée (quota localStorage) — i18n à l'usage. */
+function _blobbyPurgedMarker() { return t('bl.attach.purged'); }
+
+/** Payloads préparés, indexés par la clé rendue au composer (`remoteId`). */
+var _blobbyAttachPayloads = {};
+var _blobbyAttachSeq = 0;
+
+function _blobbyAttachExtension(name) {
+    var base = String(name === undefined || name === null ? '' : name);
+    var dot = base.lastIndexOf('.');
+    if (dot <= 0 || dot === base.length - 1) return '';
+    return base.slice(dot + 1).toLowerCase();
+}
+
+function _blobbyIsTextAttachment(mime, name) {
+    var type = String(mime || '').toLowerCase();
+    if (_BLOBBY_ATTACH_TEXT_MIMES.indexOf(type) !== -1) return true;
+    // Un MIME absent (fréquent pour `.md`) laisse l'extension décider.
+    return _BLOBBY_ATTACH_TEXT_EXTENSIONS.indexOf(_blobbyAttachExtension(name)) !== -1;
+}
+
+/** Lit un Blob en data URL (aucun réseau). */
+function _blobbyReadDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+        if (typeof FileReader === 'undefined') { reject(new Error(t('bl.attach.failed'))); return; }
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || '')); };
+        reader.onerror = function () { reject(new Error(t('bl.attach.failed'))); };
+        try { reader.readAsDataURL(file); } catch (e) { reject(new Error(t('bl.attach.failed'))); }
+    });
+}
+
+/** Lit un Blob en texte (aucun réseau). */
+function _blobbyReadText(file) {
+    return new Promise(function (resolve, reject) {
+        if (typeof FileReader === 'undefined') { reject(new Error(t('bl.attach.failed'))); return; }
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || '')); };
+        reader.onerror = function () { reject(new Error(t('bl.attach.failed'))); };
+        try { reader.readAsText(file); } catch (e) { reject(new Error(t('bl.attach.failed'))); }
+    });
+}
+
+/** Décode une data URL en `Image` (canvas ensuite). */
+function _blobbyLoadImage(src) {
+    return new Promise(function (resolve, reject) {
+        if (typeof Image === 'undefined') { reject(new Error(t('bl.attach.failed'))); return; }
+        var img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = function () { reject(new Error(t('bl.attach.failed'))); };
+        img.src = src;
+    });
+}
+
+/**
+ * Peint `img` dans un canvas borné et rend une data URL (null si le moteur
+ * refuse : canvas absent, toile « tainted », image vide).
+ * @returns {string|null}
+ */
+function _blobbyCanvasDataUrl(img, side, quality, mime) {
+    try {
+        var w = img.naturalWidth || img.width || 0;
+        var h = img.naturalHeight || img.height || 0;
+        if (!w || !h) return null;
+        var scale = Math.min(1, side / Math.max(w, h));
+        var cw = Math.max(1, Math.round(w * scale));
+        var ch = Math.max(1, Math.round(h * scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        var ctx = canvas.getContext ? canvas.getContext('2d') : null;
+        if (!ctx) return null;
+        // JPEG n'a pas d'alpha : un fond blanc évite les halos noirs.
+        if (mime === 'image/jpeg') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch); }
+        ctx.drawImage(img, 0, 0, cw, ch);
+        return String(canvas.toDataURL(mime, quality) || '');
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Réduit une image et rend une data URL bornée, ou null si même la plus petite
+ * passe dépasse le plafond par image.
+ * @returns {Promise<string|null>}
+ */
+function _blobbyPrepareImage(file, mime) {
+    return _blobbyReadDataUrl(file).then(function (src) {
+        // GIF/WebP déjà légers : on garde les octets d'origine (animation
+        // préservée) tant qu'ils tiennent dans le plafond.
+        if ((mime === 'image/gif' || mime === 'image/webp') && src.length <= _BLOBBY_ATTACH_IMAGE_MAX_BYTES) {
+            return src;
+        }
+        return _blobbyLoadImage(src).then(function (img) {
+            if (mime === 'image/png') {
+                var png = _blobbyCanvasDataUrl(img, _BLOBBY_ATTACH_IMAGE_SIDE, undefined, 'image/png');
+                if (png && png.length <= _BLOBBY_ATTACH_PNG_KEEP_BYTES) return png;
+            }
+            var ladder = [
+                [_BLOBBY_ATTACH_IMAGE_SIDE, _BLOBBY_ATTACH_IMAGE_QUALITY],
+                [960, 0.78], [720, 0.72], [520, 0.66], [360, 0.6],
+            ];
+            for (var i = 0; i < ladder.length; i++) {
+                var url = _blobbyCanvasDataUrl(img, ladder[i][0], ladder[i][1], 'image/jpeg');
+                if (url && url.length <= _BLOBBY_ATTACH_IMAGE_MAX_BYTES) return url;
+            }
+            return null;
+        });
+    });
+}
+
+/** Range un payload préparé et rend `{id, preview}` (contrat `uploadFile`). */
+function _blobbyKeepAttachment(payload) {
+    _blobbyAttachSeq += 1;
+    var key = 'blobbylocal' + _blobbyAttachSeq;
+    _blobbyAttachPayloads[key] = payload;
+    // Borne du magasin : les clés sont consommées à l'envoi (`clear()` du
+    // composer), on n'en garde qu'un jeu court pour ne pas fuir.
+    var keys = Object.keys(_blobbyAttachPayloads);
+    for (var i = 0; i < keys.length - 16; i++) delete _blobbyAttachPayloads[keys[i]];
+    return { id: key, preview: payload.dataUrl || undefined };
+}
+
+/**
+ * `uploadFile` LOCAL du composer : prépare la pièce jointe SANS réseau.
+ * Le contrat de la brique est respecté : rend une promesse `{id, preview}` ;
+ * un rejet met la puce en erreur et affiche son message.
+ * @param {File|Blob} file
+ * @returns {Promise<{id: string, preview?: string}>}
+ */
+function _blobbyLocalUploadFile(file) {
+    return new Promise(function (resolve, reject) {
+        var name = (file && typeof file.name === 'string' && file.name) ? file.name : t('bl.attach.file');
+        var mime = (file && typeof file.type === 'string') ? file.type.toLowerCase() : '';
+        var size = (file && typeof file.size === 'number' && isFinite(file.size)) ? file.size : 0;
+        if (size > _BLOBBY_ATTACH_RAW_MAX_BYTES) {
+            reject(new Error(t('bl.attach.tooLarge') + ' : ' + name));
+            return;
+        }
+        if (mime.indexOf('image/') === 0) {
+            if (_BLOBBY_ATTACH_IMAGE_MIMES.indexOf(mime) === -1) {
+                reject(new Error(t('bl.attach.unsupported') + ' : ' + name));
+                return;
+            }
+            _blobbyPrepareImage(file, mime).then(function (dataUrl) {
+                if (!dataUrl) {
+                    reject(new Error(t('bl.attach.imageTooLarge') + ' : ' + name));
+                    return;
+                }
+                resolve(_blobbyKeepAttachment({
+                    kind: 'image', name: name, mime: mime, size: size, dataUrl: dataUrl,
+                }));
+            }).catch(function () { reject(new Error(t('bl.attach.failed') + ' : ' + name)); });
+            return;
+        }
+        if (!_blobbyIsTextAttachment(mime, name)) {
+            reject(new Error(t('bl.attach.unsupported') + ' : ' + name));
+            return;
+        }
+        _blobbyReadText(file).then(function (content) {
+            var text = String(content || '');
+            if (text.length > _BLOBBY_ATTACH_TEXT_MAX_BYTES) {
+                reject(new Error(t('bl.attach.tooLarge') + ' : ' + name));
+                return;
+            }
+            resolve(_blobbyKeepAttachment({
+                kind: 'text', name: name, mime: mime || 'text/plain',
+                size: size || text.length, text: text,
+            }));
+        }).catch(function () { reject(new Error(t('bl.attach.failed') + ' : ' + name)); });
+    });
+}
+
+/**
+ * Traduit les pièces jointes du composer en payloads prêts à rendre.
+ * @param {object[]} atts `getAttachments()` / `onSubmit(text, atts)`
+ * @returns {{items: object[], pending: number}}
+ */
+function _blobbyPrepareAttachments(atts) {
+    var list = Array.isArray(atts) ? atts : [];
+    var items = [];
+    var pending = 0;
+    list.forEach(function (att) {
+        if (!att || typeof att !== 'object') return;
+        if (att.status === 'uploading') { pending += 1; return; }
+        if (att.status === 'error') return;   // la puce rouge dit déjà pourquoi
+        var payload = (att.remoteId && _blobbyAttachPayloads[att.remoteId]) || null;
+        if (!payload) return;
+        items.push(payload);
+    });
+    // Budget par message : au-delà du plafond de data URLs, l'image suivante
+    // est rendue en CARTE FICHIER (nom + taille) — le seuil de persistance
+    // n'est jamais dépassé par un seul message.
+    var kept = [];
+    var used = 0;
+    items.forEach(function (item) {
+        if (item.kind === 'image' && item.dataUrl) {
+            if (used + item.dataUrl.length > _BLOBBY_ATTACH_MESSAGE_MAX_BYTES) {
+                kept.push({ kind: 'file', name: item.name, mime: item.mime, size: item.size });
+                return;
+            }
+            used += item.dataUrl.length;
+        }
+        kept.push(item);
+    });
+    return { items: kept, pending: pending };
+}
+
+/** Libellés des blocs (la brique n'a AUCUNE clé i18n : c'est l'hôte qui parle). */
+function _blobbyAttachmentLabels() {
+    return {
+        download: t('bl.attach.download'),
+        open: t('bl.attach.open'),
+        imageFailed: t('bl.attach.imageUnavailable'),
+        sizeUnknown: t('bl.attach.sizeUnknown'),
+        nameFallback: t('bl.attach.file'),
+    };
+}
+
+/**
+ * Construit les blocs DOM d'une bulle (brique `HolafChatBlock`).
+ * v1 : ni visionneuse ni téléchargement — l'hôte retire les contrôles qu'il ne
+ * peut pas honorer (aucun bouton mort, une seule copie de la data URL).
+ * @param {object[]} blocks payloads de `_blobbyPrepareAttachments`
+ * @returns {Element[]}
+ */
+function _blobbyCreateAttachmentEls(blocks) {
+    var out = [];
+    if (typeof document === 'undefined') return out;
+    var labels = _blobbyAttachmentLabels();
+    var locale = '';
+    try { locale = localStorage.getItem('aih_locale') || ''; } catch (e) { locale = ''; }
+    (blocks || []).forEach(function (block) {
+        if (!block) return;
+        var el = null;
+        if (block.kind === 'image' && block.dataUrl) {
+            el = HolafChatBlock.createImageBlock({
+                src: block.dataUrl, alt: block.name, name: block.name,
+                labels: labels, injectStyles: false,
+            });
+            if (el) {
+                var open = el.querySelector ? el.querySelector('.holaf-chat-block__open') : null;
+                var thumb = el.querySelector ? el.querySelector('.holaf-chat-block__thumb') : null;
+                if (open && thumb && open.parentNode === el) el.replaceChild(thumb, open);
+                var link = el.querySelector ? el.querySelector('.holaf-chat-block__download') : null;
+                if (link && link.parentNode) link.parentNode.removeChild(link);
+            }
+        }
+        if (!el) {
+            el = HolafChatBlock.createFileBlock({
+                name: block.name, size: block.size, mime: block.mime,
+                labels: labels, locale: locale, injectStyles: false,
+            });
+            if (el) {
+                var dl = el.querySelector ? el.querySelector('.holaf-chat-block__download') : null;
+                if (dl && dl.parentNode) dl.parentNode.removeChild(dl);
+            }
+        }
+        if (!el) return;
+        el.setAttribute('data-blobby-attachment', block.kind || 'file');
+        out.push(el);
+    });
+    return out;
+}
+
+/**
+ * Texte envoyé au MODÈLE : le texte tapé + une ligne discrète par pièce jointe
+ * (et le CONTENU des fichiers texte, borné). Le modèle ne reçoit JAMAIS
+ * l'image elle-même (limite v1 assumée, cf. l'en-tête de cette section).
+ */
+function _blobbyAttachmentPromptText(text, blocks) {
+    var parts = [];
+    var value = (text === undefined || text === null) ? '' : String(text);
+    if (value) parts.push(value);
+    (blocks || []).forEach(function (block) {
+        if (!block) return;
+        if (block.kind === 'text' && block.text) {
+            parts.push(t('bl.attach.fileHeader', { name: block.name }) + '\n'
+                + String(block.text).slice(0, _BLOBBY_ATTACH_PROMPT_TEXT_MAX));
+            return;
+        }
+        parts.push(block.kind === 'image'
+            ? t('bl.attach.modelImage', { name: block.name })
+            : t('bl.attach.modelFile', { name: block.name }));
+    });
+    return parts.join('\n\n');
+}
+
+/** Une bulle utilisateur persistée porte-t-elle des blocs (HTML de l'hôte) ? */
+function _blobbyHistoryHasBlocks(html) {
+    return typeof html === 'string' && html.indexOf('holaf-chat-block') !== -1;
+}
+
 /**
  * Envoi d'un message — POINT D'ENTRÉE UNIQUE des deux fenêtres.
  * Un tour en cours ⇒ le même bouton devient ⏹ (abandon), comme au panneau.
+ * @param {object} [opts] `{ replay: true }` = REJEU du dernier message
+ *   utilisateur (bouton « Réessayer ») : la bulle EXISTE DÉJÀ (aucun doublon)
+ *   et `text` est le PROMPT exact du tour précédent, déjà composé avec ses
+ *   marqueurs de pièces jointes — la préparation des pièces jointes est donc
+ *   sautée (les blocs sont déjà affichés et persistés).
  */
-function _blobbyChatSubmit(container, text) {
+function _blobbyChatSubmit(container, text, attachments, opts) {
+    var o = opts || {};
     var box = container || _blobbyMirrorEls.messages
         || (typeof document !== 'undefined' ? document.getElementById('blobby-chat-msgs') : null);
     if (!box) return 'empty';
     // Un tour en cours ⇒ le même geste devient ⏹ (abandon), jamais un 2ᵉ tour.
     if (_blobbyTurnActive()) { _blobbyAbortTurn(); return 'aborted'; }
     var value = (text === undefined || text === null) ? '' : String(text).trim();
-    if (!value) return 'empty';
-    Blobby._addChatMessage(box, 'user', value);
-    Blobby._handleChatMessage(box, value);
+    if (o.replay) {
+        if (!value) return 'empty';
+        Blobby._handleChatMessage(box, value);
+        return 'sent';
+    }
+    var prepared = _blobbyPrepareAttachments(attachments);
+    // Une pièce jointe encore en préparation (canvas) : on GARDE la saisie
+    // (le composer ne vide pas son tray) plutôt que d'envoyer un message
+    // amputé de son image.
+    if (prepared.pending) return 'pending';
+    var blocks = prepared.items;
+    // Un message peut être fait QUE d'une pièce jointe (texte vide).
+    if (!value && !blocks.length) return 'empty';
+    // Le prompt RÉELLEMENT envoyé est mémorisé avec la bulle : « Réessayer »
+    // rejouera ce tour-là, marqueurs de pièces jointes compris.
+    var prompt = _blobbyAttachmentPromptText(value, blocks);
+    var msgOpts = { sendText: prompt };
+    if (blocks.length) msgOpts.attachments = blocks;
+    Blobby._addChatMessage(box, 'user', value, msgOpts);
+    Blobby._handleChatMessage(box, prompt);
     return 'sent';
 }
 
@@ -4354,11 +5176,15 @@ const Blobby = {
 
         // Input area — la ZONE DE SAISIE est portée par la brique
         // `HolafChatComposer` : textarea AUTO-DIMENSIONNÉE (1…6 lignes) + bouton
-        // unique ➤/⏹, et surtout le CONTRAT CLAVIER commun des trois chats
-        // (Entrée = envoyer, Maj+Entrée = retour à la ligne, composition IME
-        // jamais envoyée). `attachments: false` : Blobby n'expose AUCUN
-        // endpoint d'upload, un tray promettrait une fonction absente (une
-        // pièce jointe locale ne rejoindrait jamais le modèle).
+        // unique ➤/⏹ + TRAY DE PIÈCES JOINTES, et surtout le CONTRAT CLAVIER
+        // commun des trois chats (Entrée = envoyer, Maj+Entrée = retour à la
+        // ligne, composition IME jamais envoyée).
+        // PIÈCES JOINTES : le tray est ACTIVÉ, mais `uploadFile` est LOCAL (lire
+        // le fichier, le réduire dans un canvas, rendre une data URL) — aucun
+        // réseau, aucun endpoint. C'est la seule voie où le tray ne promet pas
+        // une fonction absente : la pièce jointe est vraiment rendue dans le fil
+        // et persiste au rechargement. LIMITE : le modèle ne voit pas l'image
+        // (il reçoit seulement `[image jointe : nom]`, cf. `_blobbyChatSubmit`).
         // Les CLASSES du pack (`blobby-chat-input`, `blobby-chat-send`,
         // `blobby-chat-stop`) sont conservées : feuille de style partagée avec
         // la fenêtre déportée et publication `inputArea` inchangées.
@@ -4373,7 +5199,12 @@ const Blobby = {
             // brique n'injecte donc pas la sienne, son CSS est ajouté à
             // `_blobbyChatCssText()`.
             injectStyles: false,
-            attachments: false,
+            attachments: true,
+            maxFiles: _BLOBBY_ATTACH_MAX_FILES,
+            // Garde-fou AVANT préparation (le vrai plafond par type est appliqué
+            // par `_blobbyLocalUploadFile`, qui parle des images et du texte).
+            maxFileSize: _BLOBBY_ATTACH_RAW_MAX_BYTES,
+            uploadFile: _blobbyLocalUploadFile,
             maxRows: 6,
             placeholder: t("bl.inputPlaceholder"),
             sendId: 'blobby-chat-send',
@@ -4382,17 +5213,15 @@ const Blobby = {
                 send: 'holaf-chat-composer__send blobby-chat-send',
                 sendStop: 'holaf-chat-composer__send--stop blobby-chat-stop',
             },
-            labels: {
-                sendTitle: t('bl.sendTitle'),
-                stopTitle: t('bl.stopTitle'),
-                sendGlyph: '➤',
-                stopGlyph: t('bl.stop'),
-            },
+            // Libellés (dont ceux du tray de pièces jointes) : SOURCE UNIQUE
+            // `_blobbyComposerLabels`, reposée à chaque `_blobbySyncSendBtn`
+            // (setLabels remplace l'objet complet).
+            labels: _blobbyComposerLabels(),
             // Envoi = _blobbyChatSubmit : MÊME point d'entrée que la fenêtre
             // déportée (aucune duplication de la voie d'envoi). Rendre `false`
             // CONSERVE la saisie : un abandon ne fait pas perdre le texte.
-            onSubmit: function (text) {
-                return _blobbyChatSubmit(messages, text) === 'sent';
+            onSubmit: function (text, attachments) {
+                return _blobbyChatSubmit(messages, text, attachments) === 'sent';
             },
             // Bouton ⏹ pendant un tour = abandon du tour courant.
             onStop: function () { _blobbyAbortTurn(); },
@@ -4825,6 +5654,11 @@ const Blobby = {
     _addChatMessage(container, role, text, opts) {
         var self = this;
         var div = null;
+        // HTML PRÉ-RENDU par une brique (carte d'erreur) : la bulle l'insère tel
+        // quel au lieu de son texte. Jamais une donnée utilisateur : c'est le
+        // renderer de la brique qui échappe, et le seul appelant est
+        // `_blobbyAddChatError`. Le texte reste passé (secours du miroir).
+        var rawHtml = (opts && typeof opts.html === 'string') ? opts.html : '';
         if (role === 'action') {
             // PASTILLE D'OUTIL : l'ÉLÉMENT lui-même vient de la brique
             // HolafChatToolChip (arbre interne + styles de pliage + câblage
@@ -4845,6 +5679,23 @@ const Blobby = {
                 div.style.color = '#fff';
                 div.style.alignSelf = 'flex-end';
                 div.textContent = text;
+                // PROMPT EXACT du tour (texte + marqueurs de pièces jointes) :
+                // mémorisé hors DOM (WeakMap) pour que « Réessayer » rejoue le
+                // MÊME envoi. Jamais persisté : le format `{role, text}` de
+                // `_saveChatHistory` est figé.
+                if (opts && typeof opts.sendText === 'string' && opts.sendText) {
+                    try { _blobbySendStore.set(div, opts.sendText); } catch (e) { /* pas de rejeu */ }
+                }
+                // PIÈCES JOINTES LOCALES : les blocs (image / fichier, brique
+                // `HolafChatBlock`) sont des ENFANTS DE LA BULLE — jamais des
+                // frères dans `#blobby-chat-msgs` (la fenêtre déportée publie
+                // chaque enfant du fil, et `_saveChatHistory` compte chaque
+                // `.blobby-msg` comme une ligne de conversation). Ils partent
+                // donc avec la bulle dans l'historique persisté.
+                if (opts && Array.isArray(opts.attachments) && opts.attachments.length) {
+                    var blocks = _blobbyCreateAttachmentEls(opts.attachments);
+                    for (var bi = 0; bi < blocks.length; bi++) div.appendChild(blocks[bi]);
+                }
             } else if (role === 'blobby') {
                 div.style.background = '#2a2a2e';
                 div.style.color = '#e2e8f0';
@@ -4857,7 +5708,12 @@ const Blobby = {
                 div.style.color = '#888';
                 div.style.alignSelf = 'center';
                 div.style.fontSize = '11px';
-                div.textContent = text;
+                if (rawHtml) {
+                    div.innerHTML = rawHtml;
+                    _blobbyCardBubbleStyles(div);
+                } else {
+                    div.textContent = text;
+                }
             }
         }
         var placed = _blobbyAppendChatEl(container, div);
@@ -5085,7 +5941,12 @@ const Blobby = {
                     var toolErr = toolRun.sendError;
                     _blobbyTurnMarkError(toolErr);
                     this._removeThinking(container);
-                    this._addChatMessage(container, 'blobby', t("bl.sorry", { error: (toolErr && toolErr.data && toolErr.data.error) || (toolErr && toolErr.message) || t("bl.errorStatus", { status: toolErr && toolErr.status }) }));
+                    // CARTE D'ERREUR (brique) ; le texte « Désolé… » reste le
+                    // REPLI exact si la brique ne rend rien.
+                    _blobbyAddChatError(container, toolErr, {
+                        role: 'blobby',
+                        text: t("bl.sorry", { error: (toolErr && toolErr.data && toolErr.data.error) || (toolErr && toolErr.message) || t("bl.errorStatus", { status: toolErr && toolErr.status }) })
+                    });
                     return;
                 }
             }
@@ -5132,7 +5993,11 @@ const Blobby = {
                     }
                     _blobbyTurnMarkError(e);
                     this._removeThinking(container);
-                    this._addChatMessage(container, 'blobby', t("bl.sorry", { error: _blobbyErrText(e) || t("bl.errorStatus", { status: e && e.status }) }));
+                    // CARTE D'ERREUR (brique), message texte en REPLI.
+                    _blobbyAddChatError(container, e, {
+                        role: 'blobby',
+                        text: t("bl.sorry", { error: _blobbyErrText(e) || t("bl.errorStatus", { status: e && e.status }) })
+                    });
                     return;
                 }
 
@@ -5280,7 +6145,11 @@ const Blobby = {
             }
             _blobbyTurnMarkError(e);
             this._removeThinking(container);
-            this._addChatMessage(container, 'system', t("bl.error") + ' ' + (e.message || ''));
+            // CARTE D'ERREUR (brique) ; « ❌ Erreur … » reste le REPLI exact.
+            _blobbyAddChatError(container, e, {
+                role: 'system',
+                text: t("bl.error") + ' ' + (e.message || '')
+            });
         }
     },
 
