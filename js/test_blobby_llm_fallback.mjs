@@ -209,7 +209,8 @@ await withTimeout(Blobby._handleChatMessage(chat, "bonjour"), 8000, "e");
 assert.ok(!chat.textContent.includes("HTTP 405"), "aucun « HTTP 405 » brut");
 assert.ok(!chat.textContent.includes("réponse non-JSON"), "aucun message technique brut");
 assert.ok(/n'a pas pu joindre le service/i.test(chat.textContent), `message clair attendu : ${chat.textContent}`);
-assert.ok(msgs("blobby").length >= 1, "l'utilisateur reçoit une réponse explicite (pas un silence)");
+// Rôle volontairement non imposé : les erreurs vivent dans une bulle `system` (décision du 13/12, `_blobbyAddChatError`).
+assert.ok(chat.querySelectorAll(".blobby-msg").length >= 1, "l'utilisateur reçoit une réponse explicite (pas un silence)");
 ok("(e) double échec → message clair « n'a pas pu joindre le service (statut 405) », jamais brut");
 
 /* ══════════ (f) Invariants STATIQUES ═══════════════════════════════════ */

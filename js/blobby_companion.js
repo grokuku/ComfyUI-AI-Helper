@@ -2956,12 +2956,33 @@ function _blobbyMirrorSnapshot(container) {
  *     localStorage qui lève `QuotaExceededError` purge les images les PLUS
  *     ANCIENNES avant de réessayer (voir `_blobbySetAll`).
  *
- * LIMITE ASSUMÉE (v1, à dire à l'utilisateur) : LE MODÈLE NE VOIT PAS L'IMAGE.
- * Le flux NDJSON est du TEXTE ; on n'ajoute au message qu'une ligne discrète
- * `[image jointe : nom]`. Corollaire de sécurité : le markdown de la RÉPONSE
- * reste en `images: false` (`HolafChatMarkdown`), donc le modèle ne peut JAMAIS
- * injecter une balise image — la seule source d'image est l'hôte (data URL
- * produite localement).
+ * VISION DU MODÈLE — le message COURANT part en contenu MULTIMODAL.
+ * La route `/api/keywords/llm-process{,/stream}` relaie VERBATIM la liste
+ * `messages` au fournisseur (contrat déjà utilisé par `aih/llm_helper.py`
+ * `build_image_content` pour le node Mask Anything). On envoie donc, quand le
+ * message utilisateur porte des images, `content` sous forme de PARTIES :
+ *   [{type:'text', text}, {type:'image_url', image_url:{url:'data:image/…'}}]
+ * Sans image, `content` reste une CHAÎNE (comportement historique, zéro
+ * régression). Le marqueur texte `[image jointe : nom]` reste dans le texte :
+ * il sert aux modèles sans vision et à l'historique (le texte est ce qui est
+ * persisté et relu).
+ *
+ * TROIS RÈGLES DE COÛT / SÛRETÉ :
+ *   1. seules les images du message COURANT sont envoyées — jamais celles des
+ *      tours précédents (l'historique `_getRecentChatMessages`/`History` ne
+ *      lit que du `textContent`, donc aucune data URL n'y est recopiée) ;
+ *      dans la boucle d'outils du tour courant, l'image reste présente (le
+ *      modèle doit pouvoir la revoir après un résultat d'outil) ;
+ *   2. REPLI : si le fournisseur refuse les parties de contenu (400/415/422,
+ *      « image_url », « content type », « does not support »…), on réessaie
+ *      UNE fois les MÊMES messages en texte seul + un toast discret : le
+ *      message n'est jamais perdu ;
+ *   3. le chemin TEXTE de repli (fournisseur sans tool-calling) ne peut pas
+ *      transporter de parties (le serveur y compose lui-même system+user à
+ *      partir de `instruction`) : il garde le marqueur seul. Corollaire de
+ *      sécurité inchangé : le markdown de la RÉPONSE reste en `images: false`
+ *      (`HolafChatMarkdown`), le modèle ne peut JAMAIS injecter une balise
+ *      image — la seule source d'image est l'hôte (data URL locale).
  *
  * Ce que la v1 NE fait PAS (assumé, documenté) : aucune visionneuse, aucun
  * téléchargement (une data URL n'est donc stockée qu'UNE fois : la moitié de la
@@ -3259,8 +3280,10 @@ function _blobbyCreateAttachmentEls(blocks) {
 
 /**
  * Texte envoyé au MODÈLE : le texte tapé + une ligne discrète par pièce jointe
- * (et le CONTENU des fichiers texte, borné). Le modèle ne reçoit JAMAIS
- * l'image elle-même (limite v1 assumée, cf. l'en-tête de cette section).
+ * (et le CONTENU des fichiers texte, borné). Les IMAGES partent en plus comme
+ * parties de contenu (cf. `_blobbyMultimodalContent`) ; ce texte reste la
+ * source du marqueur `[image jointe : nom]`, utile aux modèles sans vision et
+ * à l'historique.
  */
 function _blobbyAttachmentPromptText(text, blocks) {
     var parts = [];
@@ -3280,6 +3303,90 @@ function _blobbyAttachmentPromptText(text, blocks) {
     return parts.join('\n\n');
 }
 
+// ── CONTENU MULTIMODAL (images du message courant) ─────────────────────────
+// Contenu `content` OpenAI-compatible : CHAÎNE quand il n'y a pas d'image
+// (comportement historique strictement inchangé), TABLEAU de parties sinon.
+// Aucune image valide (data URL `data:image/…`) ⇒ chaîne.
+/**
+ * @param {string} text texte complet du message (marqueurs compris)
+ * @param {string[]} images data URLs des images du message COURANT
+ * @returns {string|object[]}
+ */
+function _blobbyMultimodalContent(text, images) {
+    var body = (text === undefined || text === null) ? '' : String(text);
+    var urls = [];
+    (Array.isArray(images) ? images : []).forEach(function (url) {
+        if (typeof url !== 'string') return;
+        if (url.indexOf('data:image/') !== 0) return;   // jamais d'URL distante
+        urls.push(url);
+    });
+    if (!urls.length) return body;
+    var parts = [{ type: 'text', text: body }];
+    urls.forEach(function (url) {
+        parts.push({ type: 'image_url', image_url: { url: url } });
+    });
+    return parts;
+}
+
+/** Data URLs des IMAGES d'une liste de blocs préparés (`_blobbyPrepareAttachments`). */
+function _blobbyImageDataUrls(blocks) {
+    var out = [];
+    (Array.isArray(blocks) ? blocks : []).forEach(function (block) {
+        if (!block || block.kind !== 'image') return;
+        if (typeof block.dataUrl === 'string' && block.dataUrl.indexOf('data:image/') === 0) out.push(block.dataUrl);
+    });
+    return out;
+}
+
+/**
+ * Copie TEXTE-SEUL d'une liste de messages : toute `content` en parties est
+ * repliée en chaîne (les parties `text` recollées, les images jetées). Sert au
+ * REPLI quand le fournisseur refuse le format multimodal. Ne MUTE rien : la
+ * conversation d'origine (boucle d'outils) reste intacte.
+ */
+function _blobbyTextOnlyMessages(messages) {
+    return (Array.isArray(messages) ? messages : []).map(function (msg) {
+        if (!msg || typeof msg !== 'object') return msg;
+        if (!Array.isArray(msg.content)) return msg;
+        var text = msg.content.map(function (part) {
+            if (typeof part === 'string') return part;
+            if (part && typeof part.text === 'string') return part.text;
+            return '';
+        }).filter(function (chunk) { return chunk !== ''; }).join('\n\n');
+        var copy = {};
+        for (var key in msg) { if (Object.prototype.hasOwnProperty.call(msg, key)) copy[key] = msg[key]; }
+        copy.content = text;
+        return copy;
+    });
+}
+
+/**
+ * Le fournisseur a-t-il REFUSÉ le contenu multimodal (et non autre chose) ?
+ * Mêmes indices que `aih/llm_helper.py` `_is_vision_error`, plus une famille de
+ * statuts où un refus de format atterrit (400/413/415/422). Appelé SEULEMENT
+ * quand une image vient d'être envoyée : un 400 d'une autre cause ne coûte
+ * alors qu'UNE reprise texte, qui affichera la même erreur si elle persiste.
+ */
+var _BLOBBY_VISION_REJECT_STATUS = { 400: 1, 413: 1, 415: 1, 422: 1 };
+function _blobbyIsVisionRejection(err) {
+    if (!err) return false;
+    if (err.code === 'turn_aborted' || err.code === 'stream_idle') return false;
+    var hay = [];
+    if (err.message) hay.push(String(err.message));
+    if (typeof err.body === 'string') hay.push(err.body.slice(0, 2000));
+    try {
+        if (err.data !== undefined && err.data !== null) hay.push(JSON.stringify(err.data).slice(0, 2000));
+    } catch (e) { /* circular : ignore */ }
+    var msg = hay.join(' | ').toLowerCase();
+    var explicit = ['image', 'vision', 'multimodal', 'content type', 'unsupported content',
+        'image_url', 'does not support', 'not support', 'can only process text', 'no vision'];
+    for (var i = 0; i < explicit.length; i++) {
+        if (msg.indexOf(explicit[i]) !== -1) return true;
+    }
+    var status = Number((err.data && err.data.status) || err.status);
+    return _BLOBBY_VISION_REJECT_STATUS[status] === 1;
+}
+
 /** Une bulle utilisateur persistée porte-t-elle des blocs (HTML de l'hôte) ? */
 function _blobbyHistoryHasBlocks(html) {
     return typeof html === 'string' && html.indexOf('holaf-chat-block') !== -1;
@@ -3292,7 +3399,9 @@ function _blobbyHistoryHasBlocks(html) {
  *   utilisateur (bouton « Réessayer ») : la bulle EXISTE DÉJÀ (aucun doublon)
  *   et `text` est le PROMPT exact du tour précédent, déjà composé avec ses
  *   marqueurs de pièces jointes — la préparation des pièces jointes est donc
- *   sautée (les blocs sont déjà affichés et persistés).
+ *   sautée (les blocs sont déjà affichés et persistés). Le rejeu n'envoie pas
+ *   les images : elles ne vivent que dans le HTML persisté de la bulle (le
+ *   prompt rejoué garde le marqueur `[image jointe : nom]`).
  */
 function _blobbyChatSubmit(container, text, attachments, opts) {
     var o = opts || {};
@@ -3321,7 +3430,11 @@ function _blobbyChatSubmit(container, text, attachments, opts) {
     var msgOpts = { sendText: prompt };
     if (blocks.length) msgOpts.attachments = blocks;
     Blobby._addChatMessage(box, 'user', value, msgOpts);
-    Blobby._handleChatMessage(box, prompt);
+    // VISION : les images du message COURANT partent en parties de contenu
+    // (`_blobbyMultimodalContent`), et SEULEMENT elles — l'historique relu par
+    // le modèle (`_getRecentChatMessages`) ne porte que du texte.
+    var images = _blobbyImageDataUrls(blocks);
+    Blobby._handleChatMessage(box, prompt, images.length ? { images: images } : undefined);
     return 'sent';
 }
 
@@ -3449,6 +3562,16 @@ const Blobby = {
         return Blobby.mode;
     },
     getMode() { return this.mode === "active" ? "active" : "read"; },
+    // ── VISION : cœur PUR du transport multimodal (images du tour courant) ──
+    // Exposé parce que ce sont des fonctions PURES (aucun DOM, aucun état) :
+    // les tests ciblés les appellent directement, et l'hôte n'a qu'un point
+    // d'entrée à connaître. Aucune règle n'est dupliquée ici.
+    _vision: {
+        content: _blobbyMultimodalContent,        // texte | parties [text, image_url…]
+        imageDataUrls: _blobbyImageDataUrls,      // blocs préparés → data URLs
+        textOnlyMessages: _blobbyTextOnlyMessages, // repli : parties → texte
+        isRejection: _blobbyIsVisionRejection,    // le fournisseur a refusé l'image
+    },
     // Consigne de mode injectée dans le prompt LLM (étape 3). Le LLM doit être
     // CONSCIENT de son mode : en Lecture seule il refuse explicitement les
     // mutations (message de refus repris mot pour mot dans bl.mode.readPrompt),
@@ -5789,14 +5912,15 @@ const Blobby = {
     // libellé fantôme, aucun timer/écouteur orphelin. Le VERDICT est posé par
     // `_runChatTurn` (`_blobbyTurnMarkError` / `_blobbyTurnMarkAborted`), d'où
     // l'appel SANS argument à `_blobbyTurnEnd()`.
-    async _handleChatMessage(container, userText) {
+    // `opts.images` : data URLs des images du message COURANT (vision).
+    async _handleChatMessage(container, userText, opts) {
         try {
             // Ouverture DANS le try : si `begin()` levait (brique absente, contrat
             // rompu), le finally clôturerait quand même un éventuel handle
             // orphelin — l'indicateur et le bouton ➤/⏹ ne peuvent pas rester
             // bloqués sur un tour jamais ouvert.
             _blobbyTurnBegin(container);
-            await this._runChatTurn(container, userText);
+            await this._runChatTurn(container, userText, opts);
         } catch (e) {
             // _runChatTurn ne lève pas aujourd'hui (il rend ses erreurs au fil) :
             // si cela arrivait, le tour se clôt en `error`, jamais en succès.
@@ -5808,8 +5932,10 @@ const Blobby = {
         }
     },
 
-    async _runChatTurn(container, userText) {
+    async _runChatTurn(container, userText, opts) {
         var self = this;
+        // Images du message COURANT (jamais celles des tours précédents).
+        var images = (opts && Array.isArray(opts.images)) ? opts.images : [];
         // Affichage progressif (bulle temporaire) alimenté par les deltas du flux.
         var renderStream = _blobbyMakeStreamRenderer(container);
         // L'indicateur d'activité porte l'état « il travaille » : plus de
@@ -5923,9 +6049,8 @@ const Blobby = {
                 var toolRun = await this._runToolModeChat(container, {
                     baseUrl: baseUrl, presetId: presetId, userText: userText,
                     character: character, moodDesc: moodDesc, memoryBlock: memoryBlock,
-                    workflowDesc: workflowDesc, tools: toolSchemas
-                });
-                if (toolRun.ok) {
+                    workflowDesc: workflowDesc, tools: toolSchemas, images: images
+                });                if (toolRun.ok) {
                     finalReply = toolRun.finalReply;
                     toolRan = true;
                 } else if (toolRun.fallbackToText) {
@@ -6176,6 +6301,9 @@ const Blobby = {
         // c'est le correctif de la disparition des messages intermédiaires (cf.
         // commentaire détaillé dans send() et onToolCall ci-dessous).
         var pendingAssistantText = '';
+        // REPLI multimodal : passe à true après la reprise en texte seul (une
+        // seule fois par tour, quel que soit le nombre de tours d'outils).
+        var visionDropped = false;
 
         var result = await BlobbyTools.runToolLoop({
             messages: messages,
@@ -6186,12 +6314,37 @@ const Blobby = {
                 if (_blobbyTurnAborted()) throw _blobbyAbortError();
                 // Streaming + watchdog d'INACTIVITÉ : un outil/LLM long mais actif
                 // n'est plus coupé par le plafond de 30 s de la brique HolafFetch.
-                var data = await _blobbyLlmStream(p.baseUrl, '/api/keywords/llm-process/stream', {
-                    preset_id: parseInt(p.presetId),
-                    messages: convo,
-                    tools: p.tools,
-                    tool_choice: 'auto'
-                }, { onDelta: _blobbyDeltaSink(renderStream), signal: _blobbyTurnSignal() });
+                var body = function (convoMsgs) {
+                    return {
+                        preset_id: parseInt(p.presetId),
+                        messages: convoMsgs,
+                        tools: p.tools,
+                        tool_choice: 'auto'
+                    };
+                };
+                var streamOpts = { onDelta: _blobbyDeltaSink(renderStream), signal: _blobbyTurnSignal() };
+                // Après un refus vision, TOUS les tours suivants repartent en
+                // texte : renvoyer l'image refusée échouerait à nouveau.
+                var outgoing = visionDropped ? _blobbyTextOnlyMessages(convo) : convo;
+                var data;
+                try {
+                    data = await _blobbyLlmStream(p.baseUrl, '/api/keywords/llm-process/stream', body(outgoing), streamOpts);
+                } catch (sendErr) {
+                    // REPLI VISION : le fournisseur refuse les parties de contenu
+                    // (400/415/422, « image_url », « content type »…). On réessaie
+                    // UNE fois les MÊMES messages en TEXTE seul — les marqueurs
+                    // `[image jointe : nom]` sont conservés, rien n'est perdu —
+                    // et on prévient l'utilisateur par un toast discret.
+                    var canRetry = !visionDropped
+                        && !_blobbyTurnAborted()
+                        && Array.isArray(p.images) && p.images.length > 0
+                        && _blobbyIsVisionRejection(sendErr);
+                    if (!canRetry) throw sendErr;
+                    visionDropped = true;
+                    _blobbyNotify(container, t('bl.attach.visionUnsupported'), 'warning', 8000);
+                    data = await _blobbyLlmStream(p.baseUrl, '/api/keywords/llm-process/stream',
+                        body(_blobbyTextOnlyMessages(convo)), streamOpts);
+                }
                 // ── CAUSE du bug « messages intermédiaires disparus » ─────────
                 // 1. la bulle de streaming est TEMPORAIRE : `onDelta(null)` la
                 //    retire en fin de flux (_blobbyMakeStreamRenderer), donc le
@@ -6403,7 +6556,10 @@ const Blobby = {
             + '- Le repo AIH Tools est dans custom_nodes/AIH_Tools/\n'
             + 'Tu peux utiliser le Markdown pour mettre en forme tes reponses.\n\n'
             + 'Message de l\'utilisateur : ' + p.userText;
-        msgs.push({ role: 'user', content: instruction });
+        // VISION : contenu MULTIMODAL seulement pour ce dernier message (les
+        // images du tour COURANT). Les messages d'historique restent des
+        // chaînes : aucune data URL n'est recopiée dans le contexte.
+        msgs.push({ role: 'user', content: _blobbyMultimodalContent(instruction, p.images) });
         return msgs;
     },
 

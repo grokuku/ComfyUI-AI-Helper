@@ -861,6 +861,9 @@ import "./aih_i18n.js";
         "bl.attach.fileHeader": "Contenu du fichier joint {name} :",
         // Texte qui remplace une image retirée de la PERSISTANCE (quota plein).
         "bl.attach.purged": "[image retirée]",
+        // Repli multimodal : le modèle/fournisseur a refusé les parties de
+        // contenu (vision non supportée) — le message repart en TEXTE seul.
+        "bl.attach.visionUnsupported": "Ce modèle n'accepte pas les images : le message a été renvoyé en texte seul (l'image reste affichée dans le fil).",
         // Échec d'écriture APRÈS purge : le message vient d'être envoyé mais
         // l'historique n'a pas pu être enregistré (toast d'avertissement).
         "bl.persist.failed": "Historique non enregistré (stockage du navigateur plein) : les messages et pièces jointes les plus récents peuvent disparaître au rechargement.",
@@ -2574,6 +2577,9 @@ import "./aih_i18n.js";
         "bl.attach.fileHeader": "Content of the attached file {name}:",
         // Text replacing an image removed from PERSISTENCE (storage quota full).
         "bl.attach.purged": "[image removed]",
+        // Multimodal fallback: the model/provider refused the content parts
+        // (no vision support) — the message is resent as text only.
+        "bl.attach.visionUnsupported": "This model does not accept images: the message was resent as text only (the image stays visible in the thread).",
         // Write failure AFTER purging: the message was just sent but the history
         // could not be saved (warning toast).
         "bl.persist.failed": "Chat history not saved (browser storage is full): the most recent messages and attachments may be lost when the page reloads.",
