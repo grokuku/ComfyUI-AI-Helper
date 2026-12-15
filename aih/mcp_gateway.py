@@ -54,14 +54,27 @@ Codes de réponse du transport :
 
 - ``401`` : jeton absent / invalide / non configuré ;
 - ``503`` : jeton valide mais serveur désactivé ou Blobby inactif ;
-- ``400`` : JSON invalide (``-32700``) ou message JSON-RPC invalide (``-32600``) ;
+- ``403`` : en-tête ``Origin`` étranger (anti-DNS-rebinding, MUST de la spec) ;
+- ``400`` : JSON invalide (``-32700``), message JSON-RPC invalide (``-32600``)
+  ou en-tête ``MCP-Protocol-Version`` non supporté (-32600) ;
 - ``413`` : corps au-delà de ``MAX_CORPS_OCTETS`` ;
 - ``200`` : message JSON-RPC valide (y compris les erreurs ``-32601``/``-32602``) ;
 - ``202`` : notification (aucun corps, conformément à JSON-RPC 2.0).
 
+Conformité Streamable HTTP (spec 2025-06-18) :
+
+- l'en-tête ``MCP-Protocol-Version`` est contrôlé sur ``POST /mcp`` **et**
+  ``GET /mcp`` : présent + méthode ≠ ``initialize`` + valeur inconnue ⇒ ``400``
+  (absent ⇒ toléré : la spec le rend obligatoire côté CLIENT après négociation) ;
+- l'en-tête ``Origin`` est contrôlé sur les deux routes : absent ⇒ accepté,
+  présent ⇒ seul l'hôte du serveur ou la boucle locale est admis, sinon ``403``
+  avec un corps JSON-RPC SANS ``id`` (aucune information d'état révélée).
+
 ⚠️ ``POST /mcp`` est EXCLU du middleware CSRF du pack (``__init__.py``) : un
 client MCP n'envoie ni ``Origin`` ni ``Referer``, et son authentification est
-un jeton Bearer (aucun cookie, donc aucune surface CSRF).
+un jeton Bearer (aucun cookie, donc aucune surface CSRF). Le contrôle
+``Origin`` exigé par la spec est fait PAR LA PASSERELLE (``403`` + corps
+JSON-RPC), jamais par le middleware CSRF (qui ne doit pas répondre à /mcp).
 """
 
 import asyncio
@@ -82,7 +95,15 @@ PROTOCOLE_VERSION = "2025-06-18"
 
 # Versions acceptées en écho lors de l'``initialize`` (négociation) : si le
 # client demande une version connue, on la renvoie ; sinon on impose la nôtre.
-PROTOCOLES_SUPPORTES = ("2025-06-18", "2025-03-26", "2024-11-05")
+# ⚠️ « 2024-11-05 » est ABSENT À DESSEIN : cette révision du protocole décrit le
+# transport HTTP+SSE (deux points d'entrée), pas le Streamable HTTP (POST /mcp).
+PROTOCOLES_SUPPORTES = ("2025-06-18", "2025-03-26")
+
+# En-tête par lequel le client annonce la version négociée (spec 2025-06-18).
+ENTETE_VERSION = "MCP-Protocol-Version"
+
+# Hôtes de la boucle locale admis comme ``Origin`` (développement, UI locale).
+HOTES_BOUCLE_LOCALE = ("localhost", "127.0.0.1", "::1")
 
 NOM_SERVEUR = "comfyui-ai-helper"
 VERSION_SERVEUR = "1.0.0"
@@ -880,6 +901,104 @@ def _statut_vers_reponse(statut, entetes=None):
     return web.json_response({"error": "service unavailable"}, status=503)
 
 
+def _hote_normalise(valeur):
+    """« http://Hote:8188/chemin » → « hote:8188 » (minuscules), sinon None."""
+    if not isinstance(valeur, str):
+        return None
+    valeur = valeur.strip().lower()
+    if not valeur:
+        return None
+    if "://" in valeur:
+        valeur = valeur.split("://", 1)[1]
+    valeur = valeur.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if "@" in valeur:
+        valeur = valeur.rsplit("@", 1)[1]
+    valeur = valeur.strip()
+    return valeur or None
+
+
+def _hote_seul(valeur):
+    """« [::1]:8188 » / « hote:port » / « hote » → le nom d'hôte seul."""
+    if not isinstance(valeur, str):
+        return ""
+    if valeur.startswith("["):
+        fin = valeur.find("]")
+        if fin != -1:
+            return valeur[1:fin]
+    if valeur.count(":") == 1:
+        return valeur.split(":", 1)[0]
+    return valeur
+
+
+def _origin_autorise(request):
+    """``Origin`` absent ⇒ accepté ; présent ⇒ hôte du serveur ou boucle locale.
+
+    MUST de la spécification (anti-DNS-rebinding) : un ``Origin`` étranger est
+    refusé même avec un jeton valide (un navigateur hostile peut présenter le
+    jeton d'un autre onglet ou sonder l'endpoint local).
+    """
+    origin = request.headers.get("Origin")
+    if origin is None:
+        return True
+    normalise = _hote_normalise(origin)
+    if normalise is None:
+        return False
+    if _hote_seul(normalise) in HOTES_BOUCLE_LOCALE:
+        return True
+    attendu = _hote_normalise(request.host)
+    return bool(attendu) and normalise == attendu
+
+
+def _version_protocole_refusee(request, methode=None):
+    """True si l'en-tête ``MCP-Protocol-Version`` est PRÉSENT et non supporté.
+
+    ``initialize`` est exempté : aucune version n'est négociée avant lui. Un
+    en-tête ABSENT est toléré (la spec le rend obligatoire côté client APRÈS
+    négociation, pas côté serveur).
+    """
+    version = request.headers.get(ENTETE_VERSION)
+    if version is None:
+        return False
+    if methode == "initialize":
+        return False
+    return version.strip() not in PROTOCOLES_SUPPORTES
+
+
+def _reponse_origin_refuse():
+    """``403`` : corps JSON-RPC SANS ``id`` (aucune information d'état)."""
+    return web.json_response(
+        {"jsonrpc": "2.0",
+         "error": {"code": ERREUR_REQUETE, "message": "Origin non autorisée"}},
+        status=403,
+    )
+
+
+def _reponse_version_refusee():
+    """``400`` : version de protocole annoncée non supportée (JSON-RPC -32600)."""
+    return web.json_response(
+        {"jsonrpc": "2.0",
+         "id": None,
+         "error": {
+             "code": ERREUR_REQUETE,
+             "message": "MCP-Protocol-Version non supportée",
+             "data": {"supported": list(PROTOCOLES_SUPPORTES)},
+         }},
+        status=400,
+    )
+
+
+def _methode_du_corps(corps):
+    """Méthode JSON-RPC déclarée par un corps d'octets (None si illisible)."""
+    try:
+        texte = corps.decode("utf-8") if isinstance(corps, (bytes, bytearray)) else corps
+        message = json.loads(texte)
+    except Exception:
+        return None
+    if isinstance(message, dict) and isinstance(message.get("method"), str):
+        return message["method"]
+    return None
+
+
 def enregistrer_routes(r):
     """Enregistre le groupe MCP (transport + réglages) sur ``routes``.
 
@@ -900,6 +1019,12 @@ def enregistrer_routes(r):
                 statut_log = statut_acces
                 return _statut_vers_reponse(statut_acces)
 
+            # MUST (spec 2025-06-18) : ``Origin`` étranger ⇒ 403 AVANT tout
+            # traitement (anti-DNS-rebinding). Absent ⇒ client non navigateur.
+            if not _origin_autorise(request):
+                statut_log = 403
+                return _reponse_origin_refuse()
+
             identite = _identite_client(request)
             noter_client(identite)
 
@@ -919,6 +1044,13 @@ def enregistrer_routes(r):
                      "error": {"code": ERREUR_REQUETE, "message": "corps trop volumineux"}},
                     status=413,
                 )
+
+            # MUST (spec 2025-06-18) : version annoncée inconnue ⇒ 400, sauf
+            # pour ``initialize`` (aucune version négociée avant lui) ;
+            # en-tête absent ⇒ toléré.
+            if _version_protocole_refusee(request, _methode_du_corps(corps)):
+                statut_log = 400
+                return _reponse_version_refusee()
 
             contexte = {"client": identite}
             # ⚠️ Les outils du lot ③ font des entrées/sorties BLOQUANTES (fichiers,
@@ -959,11 +1091,17 @@ def enregistrer_routes(r):
 
         Conforme à la spécification Streamable HTTP : un serveur qui n'offre pas
         de flux doit répondre 405. L'authentification est vérifiée AVANT, pour
-        ne pas révéler l'existence de l'endpoint à un appelant anonyme.
+        ne pas révéler l'existence de l'endpoint à un appelant anonyme. Les
+        contrôles ``Origin`` (403) et ``MCP-Protocol-Version`` (400) s'appliquent
+        ICI AUSSI : ce sont ceux de la spec, pas seulement ceux de POST.
         """
         statut_acces = autorisation(request.headers)
         if statut_acces != 200:
             return _statut_vers_reponse(statut_acces)
+        if not _origin_autorise(request):
+            return _reponse_origin_refuse()
+        if _version_protocole_refusee(request):
+            return _reponse_version_refusee()
         return web.Response(
             status=405,
             headers={"Allow": "POST"},

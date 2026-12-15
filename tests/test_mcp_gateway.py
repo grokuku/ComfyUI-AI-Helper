@@ -17,8 +17,13 @@
 #   4. interrupteurs : ``blobbyMcpEnabled`` (dédié) et mode companion « Inactif »
 #      ⇒ 503 même avec le bon jeton ;
 #   5. registre : outil à permission refusée JAMAIS listé (et non appelable) ;
-#   6. sécurité : POST /mcp EXCLU du middleware CSRF du pack, corps borné,
-#      aucun jeton dans les journaux.
+#   6. sécurité : POST /mcp EXCLU du middleware CSRF du pack (le contrôle
+#      ``Origin`` est fait par la passerelle ⇒ 403), corps borné, aucun jeton
+#      dans les journaux ;
+#   7. conformité 2025-06-18 : versions supportées « 2025-06-18 »/« 2025-03-26 »
+#      (PAS « 2024-11-05 », transport HTTP+SSE), en-tête ``MCP-Protocol-Version``
+#      inconnu ⇒ 400 (``initialize`` exempté, absent toléré), en-tête ``Origin``
+#      étranger ⇒ 403 sur POST **et** GET /mcp.
 #
 # Les tests exercent le CODE RÉEL : l'app aiohttp est montée sur les routes
 # réellement enregistrées par ``mcp_gateway.enregistrer_routes`` et le
@@ -230,6 +235,113 @@ def test_initialize_negocie_une_version_inconnue(actif, mcp_app):
     statut, corps, _ = _executer(mcp_app, scenario)
     assert statut == 200
     assert corps["result"]["protocolVersion"] == actif.gateway.PROTOCOLE_VERSION
+
+
+# ── Conformité 2025-06-18 : versions de protocole annoncées ────────────────
+
+
+def test_protocoles_supportes_sans_http_sse(actif):
+    """« 2024-11-05 » (transport HTTP+SSE) n'est PAS une version supportée."""
+    assert actif.gateway.PROTOCOLES_SUPPORTES == ("2025-06-18", "2025-03-26")
+    assert "2024-11-05" not in actif.gateway.PROTOCOLES_SUPPORTES
+
+
+def test_initialize_2024_11_05_retombe_sur_la_version_du_serveur(actif, mcp_app):
+    """Un client qui demande 2024-11-05 reçoit la version du serveur (repli)."""
+    async def scenario(client):
+        return await _rpc(client, {
+            "jsonrpc": "2.0", "id": 9, "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05"},
+        }, jeton=actif.jeton)
+
+    statut, corps, _ = _executer(mcp_app, scenario)
+    assert statut == 200
+    assert corps["result"]["protocolVersion"] == actif.gateway.PROTOCOLE_VERSION
+    assert corps["result"]["protocolVersion"] != "2024-11-05"
+
+
+def test_entete_version_non_supportee_400(actif, mcp_app):
+    """MUST (spec 2025-06-18) : ``MCP-Protocol-Version`` inconnue ⇒ 400 -32600."""
+    async def scenario(client):
+        return await _rpc(client, {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+                          jeton=actif.jeton,
+                          headers={"MCP-Protocol-Version": "1999-01-01"})
+
+    statut, corps, _ = _executer(mcp_app, scenario)
+    assert statut == 400
+    assert corps["jsonrpc"] == "2.0"
+    assert corps["id"] is None
+    assert corps["error"]["code"] == -32600
+    assert corps["error"]["message"] == "MCP-Protocol-Version non supportée"
+    assert corps["error"]["data"]["supported"] == ["2025-06-18", "2025-03-26"]
+
+
+def test_entete_version_2024_11_05_refusee_400(actif, mcp_app):
+    """La version HTTP+SSE n'est plus acceptée non plus dans l'en-tête."""
+    async def scenario(client):
+        return await _rpc(client, {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+                          jeton=actif.jeton,
+                          headers={"MCP-Protocol-Version": "2024-11-05"})
+
+    statut, corps, _ = _executer(mcp_app, scenario)
+    assert statut == 400
+    assert corps["error"]["code"] == -32600
+    assert "2024-11-05" not in corps["error"]["data"]["supported"]
+
+
+def test_entete_version_supportee_acceptee(actif, mcp_app):
+    """Version annoncée connue (les deux) ⇒ traitement normal (200)."""
+    async def scenario(client):
+        resultats = []
+        for version in ("2025-06-18", "2025-03-26"):
+            resultats.append(await _rpc(
+                client, {"jsonrpc": "2.0", "id": 5, "method": "ping"},
+                jeton=actif.jeton,
+                headers={"MCP-Protocol-Version": version}))
+        return resultats
+
+    for statut, corps, _ in _executer(mcp_app, scenario):
+        assert statut == 200
+        assert corps["result"] == {}
+
+
+def test_entete_version_absente_toleree(actif, mcp_app):
+    """En-tête absent ⇒ accepté (obligatoire côté client APRÈS négociation)."""
+    async def scenario(client):
+        return await _rpc(client, {"jsonrpc": "2.0", "id": 6, "method": "ping"},
+                          jeton=actif.jeton)
+
+    statut, corps, _ = _executer(mcp_app, scenario)
+    assert statut == 200
+    assert corps["result"] == {}
+
+
+def test_entete_version_initialize_exempte(actif, mcp_app):
+    """``initialize`` est exempté : aucune version n'est négociée avant lui."""
+    async def scenario(client):
+        return await _rpc(client, {
+            "jsonrpc": "2.0", "id": 7, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        }, jeton=actif.jeton,
+            headers={"MCP-Protocol-Version": "1999-01-01"})
+
+    statut, corps, _ = _executer(mcp_app, scenario)
+    assert statut == 200
+    assert corps["result"]["protocolVersion"] == "2025-06-18"
+
+
+def test_entete_version_invalide_sur_get(actif, mcp_app):
+    """Le contrôle vaut AUSSI pour ``GET /mcp`` ⇒ 400 avant le 405."""
+    async def scenario(client):
+        entetes = _auth(actif.jeton)
+        entetes["MCP-Protocol-Version"] = "1999-01-01"
+        async with client.get("/mcp", headers=entetes) as reponse:
+            return reponse.status, await reponse.json()
+
+    statut, corps = _executer(mcp_app, scenario)
+    assert statut == 400
+    assert corps["error"]["code"] == -32600
+    assert corps["error"]["data"]["supported"] == ["2025-06-18", "2025-03-26"]
 
 
 def test_notification_initialized_sans_corps(actif, mcp_app):
@@ -739,14 +851,105 @@ def test_route_mcp_non_bloquee_par_csrf(actif, csrf_app):
     assert corps["result"] == {}
 
 
-def test_route_mcp_exemptee_meme_avec_origin(actif, csrf_app):
-    """L'exemption est EXPLICITE : un ``Origin`` hostile ne bloque pas /mcp."""
+def test_route_mcp_exemptee_du_csrf_mais_origin_filtre_par_la_passerelle(actif, csrf_app):
+    """Le middleware CSRF laisse passer /mcp ; c'est la PASSERELLE qui refuse."""
     async def scenario(client):
         return await _rpc(client, {"jsonrpc": "2.0", "id": 2, "method": "ping"},
                           jeton=actif.jeton,
                           headers={"Origin": "https://attaquant.example"})
 
-    statut, corps, _ = _executer(csrf_app, scenario)
+    statut, corps, texte = _executer(csrf_app, scenario)
+    assert statut == 403
+    # 403 de la ROUTE (corps JSON-RPC), jamais celui du middleware CSRF
+    # (« Cross-site request rejected. », sans « jsonrpc »).
+    assert "jsonrpc" in texte
+    assert corps["error"]["code"] == -32600
+    assert "id" not in corps
+
+
+# ── Conformité 2025-06-18 : contrôle de l'en-tête Origin ────────────────────
+
+
+def test_origin_boucle_locale_accepte(actif, mcp_app):
+    """``Origin`` sur la boucle locale (localhost, 127.0.0.1, [::1]) ⇒ 200."""
+    origines = ("http://localhost:8188", "http://127.0.0.1:8188", "http://[::1]:8188")
+
+    async def scenario(client):
+        return [await _rpc(client, {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                           jeton=actif.jeton, headers={"Origin": origine})
+                for origine in origines]
+
+    for statut, corps, _ in _executer(mcp_app, scenario):
+        assert statut == 200
+        assert corps["result"] == {}
+
+
+def test_origin_hote_du_serveur_accepte(actif, mcp_app):
+    """``Origin`` = hôte du serveur (Host de la requête) ⇒ 200, même hors boucle locale."""
+    async def scenario(client):
+        entetes = {"Host": "mcp.exemple.test:8188",
+                   "Origin": "http://mcp.exemple.test:8188"}
+        entetes.update(_auth(actif.jeton))
+        async with client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                               headers=entetes) as reponse:
+            return reponse.status, await reponse.json()
+
+    statut, corps = _executer(mcp_app, scenario)
+    assert statut == 200
+    assert corps["result"] == {}
+
+
+def test_origin_etranger_403(actif, mcp_app):
+    """MUST : ``Origin`` étranger ⇒ 403 + erreur JSON-RPC SANS ``id``."""
+    async def scenario(client):
+        return await _rpc(client, {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                          jeton=actif.jeton,
+                          headers={"Origin": "https://attaquant.example"})
+
+    statut, corps, texte = _executer(mcp_app, scenario)
+    assert statut == 403
+    assert "jsonrpc" in texte
+    assert corps["jsonrpc"] == "2.0"
+    assert "id" not in corps
+    assert corps["error"]["message"] == "Origin non autorisée"
+
+
+def test_origin_etranger_refuse_meme_avec_le_bon_host(actif, mcp_app):
+    """Un ``Host`` du serveur ne blanchit pas un ``Origin`` étranger ⇒ 403."""
+    async def scenario(client):
+        entetes = {"Host": "mcp.exemple.test:8188",
+                   "Origin": "https://attaquant.example"}
+        entetes.update(_auth(actif.jeton))
+        async with client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                               headers=entetes) as reponse:
+            return reponse.status, await reponse.json()
+
+    statut, corps = _executer(mcp_app, scenario)
+    assert statut == 403
+    assert "id" not in corps
+
+
+def test_origin_etranger_403_sur_get(actif, mcp_app):
+    """Le contrôle ``Origin`` vaut AUSSI pour ``GET /mcp`` ⇒ 403 (avant le 405)."""
+    async def scenario(client):
+        entetes = _auth(actif.jeton)
+        entetes["Origin"] = "https://attaquant.example"
+        async with client.get("/mcp", headers=entetes) as reponse:
+            texte = await reponse.text()
+            return reponse.status, texte
+
+    statut, texte = _executer(mcp_app, scenario)
+    assert statut == 403
+    assert "jsonrpc" in texte
+
+
+def test_origin_absent_accepte(actif, mcp_app):
+    """Client non navigateur (aucun ``Origin``) ⇒ accepté."""
+    async def scenario(client):
+        return await _rpc(client, {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                          jeton=actif.jeton)
+
+    statut, corps, _ = _executer(mcp_app, scenario)
     assert statut == 200
     assert corps["result"] == {}
 
