@@ -333,6 +333,7 @@ def _creer_workflow(env, nom="demo.json", contenu=None):
 # ═══════════════════════ ① Permissions + tools/list ════════════════════════
 
 OUTILS_LECTURE = {
+    "workflow_actif", "workflow_actif_json",
     "workflows_list", "workflow_read", "workflow_summary",
     "nodes_list", "node_schema", "node_get", "node_widgets", "node_connections",
     "groups_list", "queue_status", "run_result",
@@ -341,6 +342,7 @@ OUTILS_LECTURE = {
 }
 
 OUTILS_ECRITURE = {
+    "workflow_actif_save",
     "workflow_write", "workflow_create", "workflow_run",
     "node_add", "node_remove", "node_connect", "node_disconnect",
     "node_set_widget", "node_set_title", "node_move", "node_set_mode",
@@ -351,13 +353,13 @@ OUTILS_ECRITURE = {
 
 
 def test_tools_list_annonce_tous_les_outils_du_lot_avec_ecriture(actif, mcp_app):
-    """Permissions ouvertes ⇒ les 34 outils du lot + ``server_info``."""
+    """Permissions ouvertes ⇒ les 37 outils métier + ``server_info``."""
     jeton = _ecrire_reglages(actif, blobbyMcpPermEcriture=True)
     statut, corps, _ = _lister(actif, jeton)
     noms = {outil["name"] for outil in corps["result"]["tools"]}
     assert statut == 200
     assert noms == OUTILS_LECTURE | OUTILS_ECRITURE
-    assert len(noms) == 35
+    assert len(noms) == 38
 
 
 def test_ecriture_refusee_masque_mutations_et_run(actif, mcp_app):
@@ -423,7 +425,7 @@ def test_liste_declaree_des_outils_correspond_au_registre(actif):
         | {"server_info"}
     )
     assert declares == set(actif.gateway.OUTILS)
-    assert len(mcp_outils.NOMS_OUTILS) == 34
+    assert len(mcp_outils.NOMS_OUTILS) == 37
     # Lot ④ : deux outils durcis, un par permission barrière.
     assert mcp_shell.NOMS_OUTILS == ("shell_run",)
     assert mcp_web.NOMS_OUTILS == ("web_download",)

@@ -7,8 +7,10 @@
 
 """mcp_outils.py — Les outils MÉTIER de la passerelle MCP (lot ③).
 
-34 outils + ``server_info`` (lot ②), répartis en six familles :
+37 outils + ``server_info`` (lot ②), répartis en sept familles :
 
+- **Canvas actif** : ``workflow_actif``, ``workflow_actif_json``,
+  ``workflow_actif_save`` (lot « canvas actif ») ;
 - **Workflow** : ``workflows_list``, ``workflow_read``, ``workflow_write``,
   ``workflow_create``, ``workflow_run``, ``workflow_summary`` ;
 - **Nœuds / graphe** : ``nodes_list``, ``node_schema``, ``node_get``,
@@ -19,7 +21,7 @@
 - **File** : ``queue_status``, ``queue_cancel``, ``queue_clear``,
   ``interrupt``, ``run_result`` ;
 - **Modèles** : ``models_list``, ``model_knowledge``, ``validate_model_stack`` ;
-- **Canvas** : ``focus_view``, ``select_node``, ``open_subgraph``,
+- **Canvas (diffusion)** : ``focus_view``, ``select_node``, ``open_subgraph``,
   ``close_subgraph``.
 
 Règles tenues par TOUS les outils :
@@ -28,16 +30,20 @@ Règles tenues par TOUS les outils :
    état) ou ``ecriture`` (toute mutation, toute exécution, toute diffusion
    canvas). Un outil dont la permission est refusée n'est ni listé ni
    appelable (cf. ``aih/mcp_gateway.py``).
-2. **Fichiers, pas de canvas** — la passerelle n'a aucun état de canvas : tout
-   ce qui touche au workflow passe par ``<ComfyUI>/user/default/workflows/``
-   (``aih/mcp_comfy.py``), avec refus des chemins qui s'évadent, borne de
-   taille et sauvegarde ``.bak`` à CHAQUE écriture.
+2. **DEUX sources, jamais mélangées** — ``cible='actif'`` (défaut) vise le
+   graphe **OUVERT dans la page ComfyUI** (pont ``aih/mcp_canvas.py`` + les
+   ordres exécutés par Blobby Tools dans la page) ; ``cible='fichier'`` vise
+   un fichier de ``<ComfyUI>/user/default/workflows/`` (``aih/mcp_comfy.py``),
+   avec refus des chemins qui s'évadent, borne de taille et sauvegarde
+   ``.bak`` à CHAQUE écriture. Fournir ``file`` sans ``cible`` vise le fichier
+   (compatibilité ascendante) ; ne fournir ni l'un ni l'autre vise le canvas
+   actif, comme Blobby.
 3. **Aucun appel réseau sortant** — seul le serveur ComfyUI LOCAL
    (``127.0.0.1``) est appelé, et seulement pour ``/prompt``, ``/history``,
    ``/view``, ``/queue``, ``/interrupt``.
 4. **Erreurs honnêtes** — un refus (chemin, nœud introuvable, permission,
-   serveur) revient en ``isError: true`` avec un message lisible, jamais avec
-   une trace.
+   serveur, page ComfyUI fermée, ordre sans réponse) revient en
+   ``isError: true`` avec un message lisible, jamais avec une trace.
 """
 
 import base64
@@ -46,6 +52,7 @@ import json
 import os
 
 try:  # import à plat (tests) / relatif (package aih)
+    from aih import mcp_canvas
     from aih import mcp_comfy
     from aih import mcp_gateway
     from aih import mcp_graph
@@ -53,6 +60,7 @@ try:  # import à plat (tests) / relatif (package aih)
     from aih import stack_validator
     from aih import workflow_to_prompt as _w2p
 except ImportError:  # pragma: no cover - package aih
+    from .. import mcp_canvas  # type: ignore
     from .. import mcp_comfy  # type: ignore
     from .. import mcp_gateway  # type: ignore
     from .. import mcp_graph  # type: ignore
@@ -166,6 +174,92 @@ _PROP_DRY_RUN = {
     ),
 }
 
+#: Cibles d'un outil de graphe : la page ComfyUI ouverte, ou un fichier.
+CIBLE_ACTIF = "actif"
+CIBLE_FICHIER = "fichier"
+
+_PROP_CIBLE = {
+    "type": "string",
+    "enum": [CIBLE_ACTIF, CIBLE_FICHIER],
+    "description": (
+        "Graphe visé : « actif » (DÉFAUT) = le workflow OUVERT dans la page "
+        "ComfyUI (graphe vivant, comme Blobby) ; « fichier » = un workflow "
+        "sauvegardé désigné par « file ». Fournir « file » sans « cible » "
+        "vise le fichier."
+    ),
+}
+
+#: Variante de ``_PROP_FICHIER`` pour un outil qui vise le canvas par défaut.
+_PROP_FICHIER_OPTIONNEL = {
+    "type": "string",
+    "description": (
+        "Chemin RELATIF du workflow sous <ComfyUI>/user/default/workflows/ "
+        "(ex. « mon-flux.json »). À fournir pour viser un FICHIER : fournir "
+        "« file » sans « cible » ⇒ cible='fichier' ; sans « file » ni "
+        "« cible » ⇒ cible='actif' (le workflow ouvert dans la page ComfyUI)."
+    ),
+}
+
+
+def _cible_graph(arguments):
+    """Cible effective d'un outil de graphe : :data:`CIBLE_ACTIF` ou ``fichier``.
+
+    Règle (dite dans les descriptions) : ``cible`` explicite gagne ; sinon
+    ``file`` fourni ⇒ fichier (compatibilité ascendante de tous les appels
+    existants) ; sinon canvas actif, comme Blobby.
+    """
+    explicite = arguments.get("cible")
+    if explicite is not None:
+        if not isinstance(explicite, str):
+            raise ArgumentsInvalides("cible doit valoir '%s' ou '%s'" % (CIBLE_ACTIF, CIBLE_FICHIER))
+        valeur = explicite.strip().lower()
+        if valeur not in (CIBLE_ACTIF, CIBLE_FICHIER):
+            raise ArgumentsInvalides("cible doit valoir '%s' ou '%s'" % (CIBLE_ACTIF, CIBLE_FICHIER))
+        return valeur
+    fichier = arguments.get("file")
+    if isinstance(fichier, str) and fichier.strip():
+        return CIBLE_FICHIER
+    return CIBLE_ACTIF
+
+
+def _refuser_dry_run(arguments):
+    """``dry_run`` n'existe que pour un fichier : le canvas n'a pas de simulation."""
+    if _arg_booleen(arguments, "dry_run", False):
+        raise ArgumentsInvalides(
+            "dry_run n'existe que pour cible='fichier' : le canvas actif "
+            "n'a pas de simulation (relisez avec workflow_actif après l'action)"
+        )
+
+
+def _sur_canvas(operation, arguments):
+    """Dépose un ORDRE au pont canvas et rend le résultat exécuté dans la page.
+
+    Le résultat est enveloppé sous ``result`` : la forme d'un outil canvas ne
+    peut jamais être confondue avec celle d'un outil de fichier.
+    """
+    resultat = mcp_canvas.appeler(operation, {
+        cle: valeur for cle, valeur in (arguments or {}).items() if valeur is not None
+    })
+    if not resultat.get("ok"):
+        return _echec(
+            "la page ComfyUI a refusé l'opération « %s » : %s"
+            % (operation, resultat.get("erreur") or "erreur sans message")
+        )
+    donnees = resultat.get("donnees")
+    enveloppe = {
+        "target": CIBLE_ACTIF,
+        "operation": operation,
+        "result": donnees,
+    }
+    identifiant = resultat.get("snapshot_id")
+    if identifiant:
+        enveloppe["snapshot_id"] = identifiant
+        enveloppe["undo"] = (
+            "mutation annulable : le snapshot est dans la pile d'annulation "
+            "de Blobby (bouton « Annuler », 10 niveaux)"
+        )
+    return _resultat(enveloppe)
+
 
 def outil_mcp(nom, description, schema, permission):
     """Enregistre un outil dans le registre de la passerelle (avec enveloppe).
@@ -187,6 +281,7 @@ def outil_mcp(nom, description, schema, permission):
                 mcp_comfy.ErreurFichier,
                 mcp_comfy.ErreurComfy,
                 mcp_graph.ErreurGraphe,
+                mcp_canvas.ErreurCanvas,
             ) as e:
                 return _echec(str(e))
 
@@ -351,6 +446,108 @@ def _muter(arguments, operation):
 
 
 # ══════════════════════════════════════════════════════════════════════
+# FAMILLE 0 — Canvas ACTIF (le graphe ouvert dans la page ComfyUI)
+# ══════════════════════════════════════════════════════════════════════
+
+
+@outil_mcp(
+    "workflow_actif",
+    "Résumé PARLANT du CANVAS ACTIF : le workflow OUVERT dans la page ComfyUI "
+    "(le graphe vivant, pas un fichier du disque) : nom du fichier actif, "
+    "modifié ou non, âge de la dernière publication, nombre de nœuds, liste des "
+    "nœuds (id, type, titre, widgets principaux), liens, groupes et subgraphs. "
+    "⚠️ Source DISTINCTE de workflow_summary, qui lit un fichier sauvegardé. "
+    "Si aucune page ComfyUI n'est ouverte (ou si l'état publié date de plus de "
+    "60 s), la réponse le dit lisiblement.",
+    _schema({}),
+    "lecture",
+)
+def _outil_workflow_actif(arguments):
+    etat = mcp_canvas.etat_courant()
+    return _resultat(mcp_canvas.resume_canvas(etat))
+
+
+@outil_mcp(
+    "workflow_actif_json",
+    "JSON UI COMPLET du CANVAS ACTIF : le workflow OUVERT dans la page ComfyUI "
+    "(dernier état publié par le pont JS, en général vieux de moins de 3 s). "
+    "Réponse bornée (2 Mio) ; au-delà, un message le dit. ⚠️ Source DISTINCTE "
+    "de workflow_read, qui lit un fichier sauvegardé.",
+    _schema({}),
+    "lecture",
+)
+def _outil_workflow_actif_json(arguments):
+    etat = mcp_canvas.etat_courant()
+    flux = etat.get("workflow")
+    try:
+        taille = len(json.dumps(flux, ensure_ascii=False))
+    except Exception:  # pragma: no cover - défense
+        taille = 0
+    if taille > mcp_canvas.MAX_JSON_RENDU:
+        raise mcp_canvas.ErreurCanvas(
+            "le JSON du canvas actif dépasse la borne de rendu (%d octets > %d) : "
+            "utilisez workflow_actif (résumé) ou workflow_actif_save (enregistrement)"
+            % (taille, mcp_canvas.MAX_JSON_RENDU)
+        )
+    return _resultat({
+        "target": CIBLE_ACTIF,
+        "source": "canvas actif (page ComfyUI)",
+        "nom_fichier": etat.get("nom_fichier"),
+        "modifie": etat.get("modifie"),
+        "publie_il_y_a_s": etat.get("age_s"),
+        "signature": etat.get("signature"),
+        "size": taille,
+        "workflow": flux,
+    })
+
+
+@outil_mcp(
+    "workflow_actif_save",
+    "ENREGISTRE le workflow OUVERT dans la page ComfyUI dans son fichier sous "
+    "<ComfyUI>/user/default/workflows/, avec sauvegarde <.fichier>.bak de "
+    "l'ancien contenu. Le contenu écrit est celui de la PAGE à l'instant de "
+    "l'appel (le pont le redemande : ce n'est pas la publication précédente). "
+    "Sans « file », le fichier du workflow actif est utilisé ; s'il n'a pas de "
+    "fichier (workflow neuf non enregistré), fournissez « file ».",
+    _schema({"file": _PROP_FICHIER_OPTIONNEL}),
+    "ecriture",
+)
+def _outil_workflow_actif_save(arguments):
+    destination = _arg_texte(arguments, "file", requis=False, max_longueur=512)
+    if destination:
+        # Chemin validé EN PREMIER : un refus de traversée ne doit jamais être
+        # masqué par un message sur l'état du pont canvas.
+        mcp_comfy.resoudre_chemin(destination)
+    etat = mcp_canvas.etat_courant()
+    resultat = mcp_canvas.appeler("graph_json", {})
+    if not resultat.get("ok"):
+        return _echec(
+            "la page ComfyUI n'a pas rendu son graphe : %s"
+            % (resultat.get("erreur") or "erreur sans message")
+        )
+    workflow = resultat.get("donnees")
+    if not isinstance(workflow, dict):
+        return _echec("la page ComfyUI n'a pas renvoyé de graphe exploitable (objet JSON attendu)")
+    _verifier_workflow_ecrit(workflow)
+    if not destination:
+        destination = etat.get("nom_fichier")
+        if not destination:
+            raise ArgumentsInvalides(
+                "le workflow ouvert n'a pas de fichier connu (workflow neuf, ou "
+                "frontend qui ne le dit pas) : fournissez « file »"
+            )
+    ecriture = mcp_comfy.ecrire_workflow(destination, workflow, sauvegarde=True)
+    return _resultat({
+        "target": CIBLE_ACTIF,
+        "file": ecriture["path"],
+        "backup": ecriture["backup"],
+        "size": ecriture["size"],
+        "created": ecriture["created"],
+        "note": "contenu écrit = celui de la page à l'instant de l'appel",
+    })
+
+
+# ══════════════════════════════════════════════════════════════════════
 # FAMILLE 1 — Workflows
 # ══════════════════════════════════════════════════════════════════════
 
@@ -392,12 +589,19 @@ def _outil_workflows_list(arguments):
 
 @outil_mcp(
     "workflow_read",
-    "Renvoie le JSON COMPLET d'un workflow sauvegardé (format UI du frontend "
-    "ComfyUI). Lecture seule ; taille de fichier bornée.",
-    _schema({"file": _PROP_FICHIER}, ["file"]),
+    "Renvoie le JSON COMPLET du graphe visé (format UI du frontend ComfyUI). "
+    "cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT dans la page "
+    "ComfyUI (dernier état publié, ≤ 3 s) ; cible='fichier' (défaut si « file » "
+    "est fourni) = un workflow sauvegardé. Lecture seule ; taille bornée.",
+    _schema({
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
+    }),
     "lecture",
 )
 def _outil_workflow_read(arguments):
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        return _outil_workflow_actif_json(arguments)
     fichier = _arg_texte(arguments, "file", max_longueur=512)
     workflow, meta = mcp_comfy.lire_workflow(fichier)
     return _resultat({
@@ -412,11 +616,27 @@ def _outil_workflow_read(arguments):
     "workflow_summary",
     "Résumé d'un workflow : graphes (racine + subgraphs), nombre de nœuds, de "
     "liens et de groupes, types de nœuds utilisés, et incohérences "
-    "structurelles détectées. Lecture seule.",
-    _schema({"file": _PROP_FICHIER}, ["file"]),
+    "structurelles détectées. cible='actif' (DÉFAUT, sans « file ») = le "
+    "workflow OUVERT dans la page ComfyUI ; cible='fichier' (défaut si "
+    "« file » est fourni) = un workflow sauvegardé. Lecture seule.",
+    _schema({
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
+    }),
     "lecture",
 )
 def _outil_workflow_summary(arguments):
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        etat = mcp_canvas.etat_courant()
+        resume = mcp_graph.resume(etat.get("workflow") or {})
+        return _resultat({
+            "target": CIBLE_ACTIF,
+            "source": "canvas actif (page ComfyUI)",
+            "file": etat.get("nom_fichier"),
+            "modifie": etat.get("modifie"),
+            "publie_il_y_a_s": etat.get("age_s"),
+            **resume,
+        })
     fichier = _arg_texte(arguments, "file", max_longueur=512)
     workflow, meta = mcp_comfy.lire_workflow(fichier)
     resume = mcp_graph.resume(workflow)
@@ -648,18 +868,24 @@ def _outil_node_schema(arguments):
 
 @outil_mcp(
     "node_get",
-    "Renvoie le JSON COMPLET d'un nœud d'un workflow sauvegardé. Lecture seule.",
+    "Renvoie le JSON COMPLET d'un nœud du graphe visé. cible='actif' (DÉFAUT, "
+    "sans « file ») = le workflow OUVERT dans la page ComfyUI ; "
+    "cible='fichier' (défaut si « file » est fourni) = un workflow sauvegardé. "
+    "Lecture seule.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "scope": _PROP_SCOPE,
-    }, ["file", "node_id"]),
+    }, ["node_id"]),
     "lecture",
 )
 def _outil_node_get(arguments):
-    fichier = _arg_texte(arguments, "file", max_longueur=512)
     node_id = _arg_entier(arguments, "node_id", mini=0)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        return _sur_canvas("get_node_by_id", {"id": node_id, "subgraph": scope})
+    fichier = _arg_texte(arguments, "file", max_longueur=512)
     workflow, meta = mcp_comfy.lire_workflow(fichier)
     donnees = mcp_graph.lire_noeud(workflow, node_id, scope)
     return _resultat({"file": meta["path"], **donnees})
@@ -668,18 +894,24 @@ def _outil_node_get(arguments):
 @outil_mcp(
     "node_widgets",
     "Valeurs des widgets d'un nœud, avec leur NOM quand les définitions du "
-    "serveur le permettent (ordre des widgets_values). Lecture seule.",
+    "serveur le permettent (ordre des widgets_values). cible='actif' (DÉFAUT, "
+    "sans « file ») = le workflow OUVERT dans la page ComfyUI ; "
+    "cible='fichier' (défaut si « file » est fourni) = un workflow sauvegardé. "
+    "Lecture seule.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "scope": _PROP_SCOPE,
-    }, ["file", "node_id"]),
+    }, ["node_id"]),
     "lecture",
 )
 def _outil_node_widgets(arguments):
-    fichier = _arg_texte(arguments, "file", max_longueur=512)
     node_id = _arg_entier(arguments, "node_id", mini=0)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        return _sur_canvas("get_node_widgets", {"id": node_id, "subgraph": scope})
+    fichier = _arg_texte(arguments, "file", max_longueur=512)
     workflow, meta = mcp_comfy.lire_workflow(fichier)
     donnees = mcp_graph.connexions_noeud(workflow, node_id, scope, _DefsParesseuses())
     return _resultat({
@@ -696,18 +928,23 @@ def _outil_node_widgets(arguments):
 @outil_mcp(
     "node_connections",
     "Entrées et sorties d'un nœud avec leurs liens résolus (nœud source et "
-    "nœuds cibles). Lecture seule.",
+    "nœuds cibles). cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT "
+    "dans la page ComfyUI ; cible='fichier' (défaut si « file » est fourni) = "
+    "un workflow sauvegardé. Lecture seule.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "scope": _PROP_SCOPE,
-    }, ["file", "node_id"]),
+    }, ["node_id"]),
     "lecture",
 )
 def _outil_node_connections(arguments):
-    fichier = _arg_texte(arguments, "file", max_longueur=512)
     node_id = _arg_entier(arguments, "node_id", mini=0)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        return _sur_canvas("get_node_connections", {"id": node_id, "subgraph": scope})
+    fichier = _arg_texte(arguments, "file", max_longueur=512)
     workflow, meta = mcp_comfy.lire_workflow(fichier)
     donnees = mcp_graph.connexions_noeud(workflow, node_id, scope, _DefsParesseuses())
     return _resultat({"file": meta["path"], **donnees})
@@ -715,11 +952,16 @@ def _outil_node_connections(arguments):
 
 @outil_mcp(
     "node_add",
-    "AJOUTE un nœud au workflow et réécrit le fichier (sauvegarde .bak créée). "
-    "Le nouvel identifiant est renvoyé. Les slots/widgets sont déduits du "
-    "registre du serveur quand le type est connu.",
+    "AJOUTE un nœud au graphe visé. cible='actif' (DÉFAUT, sans « file ») = le "
+    "workflow OUVERT dans la page ComfyUI (mutation ANNULABLE : snapshot dans "
+    "la pile d'annulation de Blobby) ; cible='fichier' (défaut si « file » est "
+    "fourni) = réécrit le fichier avec sauvegarde .bak créée. Le nouvel "
+    "identifiant est renvoyé. Sur le canvas, « widgets_values » et « mode » "
+    "(≠ always) ne sont pas pris en charge : ajoutez le nœud puis utilisez "
+    "node_set_widget / node_set_mode.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "type": {"type": "string", "description": "Type exact du nœud (cf. nodes_list)."},
         "x": {"type": "number", "description": "Abscisse canvas (défaut 0)."},
         "y": {"type": "number", "description": "Ordonnée canvas (défaut 0)."},
@@ -727,15 +969,15 @@ def _outil_node_connections(arguments):
         "mode": {
             "type": "string",
             "enum": ["always", "mute", "bypass"],
-            "description": "Mode d'exécution initial (défaut always).",
+            "description": "Mode d'exécution initial (défaut always). Fichier uniquement.",
         },
         "widgets_values": {
             "type": "array",
-            "description": "Valeurs de widgets à poser (sinon défauts du registre).",
+            "description": "Valeurs de widgets à poser (sinon défauts du registre). Fichier uniquement.",
         },
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "type"]),
+    }, ["type"]),
     "ecriture",
 )
 def _outil_node_add(arguments):
@@ -750,6 +992,22 @@ def _outil_node_add(arguments):
         mode = mode.strip().lower()
     valeurs = _arg_liste(arguments, "widgets_values", requis=False, max_elements=256)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        if valeurs:
+            raise ArgumentsInvalides(
+                "widgets_values n'est pas pris en charge sur le canvas actif : "
+                "ajoutez le nœud puis appelez node_set_widget (ou utilisez cible='fichier')"
+            )
+        if mode not in (0, "always"):
+            raise ArgumentsInvalides(
+                "mode n'est pas pris en charge à la création sur le canvas actif : "
+                "ajoutez le nœud puis appelez node_set_mode"
+            )
+        charge = {"class_type": type_noeud, "x": x, "y": y, "subgraph": scope}
+        if titre:
+            charge["title"] = titre
+        return _sur_canvas("add_node", charge)
     definition = mcp_comfy.definition_noeud(type_noeud)
 
     def operation(workflow, _defs):
@@ -764,38 +1022,46 @@ def _outil_node_add(arguments):
 
 @outil_mcp(
     "node_remove",
-    "SUPPRIME DÉFINITIVEMENT un nœud du workflow, ainsi que TOUS les liens qui "
-    "le relient, puis réécrit le fichier (sauvegarde .bak créée). Un "
-    "identifiant inexistant est refusé (rien n'est écrit).",
+    "SUPPRIME DÉFINITIVEMENT un nœud du graphe visé, ainsi que TOUS les liens "
+    "qui le relient. cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT "
+    "dans la page ComfyUI (mutation ANNULABLE via la pile d'annulation de "
+    "Blobby) ; cible='fichier' (défaut si « file » est fourni) = réécrit le "
+    "fichier (sauvegarde .bak créée). Un identifiant inexistant est refusé.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "node_id"]),
+    }, ["node_id"]),
     "ecriture",
 )
 def _outil_node_remove(arguments):
     node_id = _arg_entier(arguments, "node_id", mini=0)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        return _sur_canvas("remove_node", {"id": node_id, "subgraph": scope})
     return _muter(arguments, lambda wf, _d: mcp_graph.supprimer_noeud(wf, node_id, scope))
 
 
 @outil_mcp(
     "node_connect",
-    "Relie la SORTIE d'un nœud à l'ENTRÉE d'un autre, puis réécrit le fichier "
-    "(sauvegarde .bak créée). Un lien déjà présent sur cette entrée est "
-    "REMPLACÉ (son identifiant est renvoyé dans replaced_links). Nœuds ou slots "
-    "inexistants : refus, aucune écriture.",
+    "Relie la SORTIE d'un nœud à l'ENTRÉE d'un autre. cible='actif' (DÉFAUT, "
+    "sans « file ») = le workflow OUVERT dans la page ComfyUI (mutation "
+    "ANNULABLE) ; cible='fichier' (défaut si « file » est fourni) = réécrit le "
+    "fichier (sauvegarde .bak créée) ; sur fichier, un lien déjà présent sur "
+    "l'entrée est REMPLACÉ. Nœuds ou slots inexistants : refus.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "origin_id": {"type": "integer", "minimum": 0, "description": "Nœud source."},
         "origin_slot": {"type": "integer", "minimum": 0, "description": "Index de la sortie source."},
         "target_id": {"type": "integer", "minimum": 0, "description": "Nœud cible."},
         "target_slot": {"type": "integer", "minimum": 0, "description": "Index de l'entrée cible."},
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "origin_id", "origin_slot", "target_id", "target_slot"]),
+    }, ["origin_id", "origin_slot", "target_id", "target_slot"]),
     "ecriture",
 )
 def _outil_node_connect(arguments):
@@ -804,6 +1070,15 @@ def _outil_node_connect(arguments):
     cible = _arg_entier(arguments, "target_id", mini=0)
     slot_cible = _arg_entier(arguments, "target_slot", mini=0)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        return _sur_canvas("connect_nodes", {
+            "from_id": origine,
+            "from_slot": slot_origine,
+            "to_id": cible,
+            "to_input": slot_cible,
+            "subgraph": scope,
+        })
     return _muter(arguments, lambda wf, _d: mcp_graph.connecter(
         wf, origine, slot_origine, cible, slot_cible, scope
     ))
@@ -811,25 +1086,41 @@ def _outil_node_connect(arguments):
 
 @outil_mcp(
     "node_disconnect",
-    "Retire un lien du workflow (par link_id, ou par target_id + target_slot), "
-    "puis réécrit le fichier (sauvegarde .bak créée). Lien introuvable : refus.",
+    "Retire un lien du graphe visé (par link_id, ou par target_id + "
+    "target_slot). cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT "
+    "dans la page ComfyUI (mutation ANNULABLE) ; cible='fichier' (défaut si "
+    "« file » est fourni) = réécrit le fichier (sauvegarde .bak créée). Lien "
+    "introuvable : refus.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "link_id": {"type": "integer", "minimum": 0, "description": "Identifiant du lien à retirer."},
         "target_id": {"type": "integer", "minimum": 0, "description": "Nœud dont une entrée est reliée."},
         "target_slot": {"type": "integer", "minimum": 0, "description": "Index de l'entrée à déconnecter."},
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file"]),
+    }),
     "ecriture",
 )
 def _outil_node_disconnect(arguments):
-    # Chemin validé EN PREMIER : un refus de traversée ne doit jamais être
-    # masqué par un message sur les autres arguments.
-    mcp_comfy.resoudre_chemin(_arg_texte(arguments, "file", max_longueur=512))
     lien = _arg_entier(arguments, "link_id", requis=False, mini=0)
     cible = _arg_entier(arguments, "target_id", requis=False, mini=0)
     slot = _arg_entier(arguments, "target_slot", requis=False, mini=0)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+        if lien is not None:
+            return _sur_canvas("disconnect_link", {"link_id": lien, "subgraph": scope})
+        if cible is None or slot is None:
+            raise ArgumentsInvalides("fournissez link_id, ou target_id ET target_slot")
+        return _sur_canvas("disconnect_nodes", {
+            "to_id": cible,
+            "to_input": slot,
+            "subgraph": scope,
+        })
+    # Chemin validé EN PREMIER : un refus de traversée ne doit jamais être
+    # masqué par un message sur les autres arguments.
+    mcp_comfy.resoudre_chemin(_arg_texte(arguments, "file", max_longueur=512))
     if lien is None and (cible is None or slot is None):
         raise ArgumentsInvalides("fournissez link_id, ou target_id ET target_slot")
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
@@ -840,11 +1131,15 @@ def _outil_node_disconnect(arguments):
 
 @outil_mcp(
     "node_set_widget",
-    "Fixe la valeur d'UN widget d'un nœud (par nom de widget, ou par index), "
-    "puis réécrit le fichier (sauvegarde .bak créée). Widget inconnu ou index "
-    "hors bornes : refus, aucune écriture.",
+    "Fixe la valeur d'UN widget d'un nœud (par nom de widget, ou par index). "
+    "cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT dans la page "
+    "ComfyUI (mutation ANNULABLE ; la valeur prend effet immédiatement dans le "
+    "navigateur) ; cible='fichier' (défaut si « file » est fourni) = réécrit le "
+    "fichier avec sauvegarde .bak créée. Widget inconnu ou index hors bornes : "
+    "refus.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "widget": {
             "type": ["string", "integer"],
@@ -858,7 +1153,7 @@ def _outil_node_disconnect(arguments):
         },
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "node_id", "widget", "value"]),
+    }, ["node_id", "widget", "value"]),
     "ecriture",
 )
 def _outil_node_set_widget(arguments):
@@ -870,6 +1165,11 @@ def _outil_node_set_widget(arguments):
     if isinstance(widget, bool) or not isinstance(widget, (str, int)):
         raise ArgumentsInvalides("widget doit être un nom (chaîne) ou un index (entier)")
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        return _sur_canvas("set_widget_value", {
+            "id": node_id, "widget": widget, "value": valeur, "subgraph": scope,
+        })
 
     def operation(workflow, defs):
         return mcp_graph.definir_widget(
@@ -881,10 +1181,13 @@ def _outil_node_set_widget(arguments):
 
 @outil_mcp(
     "node_set_title",
-    "Change (ou retire, avec un titre vide) le titre affiché d'un nœud, puis "
-    "réécrit le fichier (sauvegarde .bak créée).",
+    "Change (ou retire, avec un titre vide) le titre affiché d'un nœud. "
+    "cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT dans la page "
+    "ComfyUI (mutation ANNULABLE) ; cible='fichier' (défaut si « file » est "
+    "fourni) = réécrit le fichier (sauvegarde .bak créée).",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "title": {
             "type": ["string", "null"],
@@ -892,7 +1195,7 @@ def _outil_node_set_widget(arguments):
         },
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "node_id"]),
+    }, ["node_id"]),
     "ecriture",
 )
 def _outil_node_set_title(arguments):
@@ -903,6 +1206,11 @@ def _outil_node_set_title(arguments):
     if isinstance(titre, str) and len(titre) > MAX_TITRE:
         raise ArgumentsInvalides("title dépasse %d caractères" % MAX_TITRE)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        return _sur_canvas("set_node_title", {
+            "id": node_id, "title": "" if titre is None else titre, "subgraph": scope,
+        })
     return _muter(arguments, lambda wf, _d: mcp_graph.definir_titre(
         wf, node_id, titre, scope
     ))
@@ -910,16 +1218,20 @@ def _outil_node_set_title(arguments):
 
 @outil_mcp(
     "node_move",
-    "Déplace un nœud sur le canvas (coordonnées enregistrées dans le fichier, "
-    "sauvegarde .bak créée). Aucun effet sur l'exécution.",
+    "Déplace un nœud sur le canvas. cible='actif' (DÉFAUT, sans « file ») = le "
+    "workflow OUVERT dans la page ComfyUI (le nœud bouge VRAIMENT à l'écran ; "
+    "mutation ANNULABLE) ; cible='fichier' (défaut si « file » est fourni) = "
+    "coordonnées enregistrées dans le fichier (sauvegarde .bak créée). Aucun "
+    "effet sur l'exécution.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "x": {"type": "number", "description": "Nouvelle abscisse canvas."},
         "y": {"type": "number", "description": "Nouvelle ordonnée canvas."},
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "node_id", "x", "y"]),
+    }, ["node_id", "x", "y"]),
     "ecriture",
 )
 def _outil_node_move(arguments):
@@ -927,6 +1239,11 @@ def _outil_node_move(arguments):
     x = _arg_nombre(arguments, "x")
     y = _arg_nombre(arguments, "y")
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        return _sur_canvas("move_node", {
+            "id": node_id, "x": x, "y": y, "subgraph": scope,
+        })
     return _muter(arguments, lambda wf, _d: mcp_graph.deplacer_noeud(
         wf, node_id, x, y, scope
     ))
@@ -935,11 +1252,14 @@ def _outil_node_move(arguments):
 @outil_mcp(
     "node_set_mode",
     "Change le mode d'exécution d'un nœud — « always » (exécuté), « mute » "
-    "(ignoré, ses sorties deviennent vides) ou « bypass » (traversé) — puis "
-    "réécrit le fichier (sauvegarde .bak créée). Change le RÉSULTAT du "
-    "workflow à la prochaine exécution.",
+    "(ignoré, ses sorties deviennent vides) ou « bypass » (traversé). "
+    "cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT dans la page "
+    "ComfyUI (mutation ANNULABLE) ; cible='fichier' (défaut si « file » est "
+    "fourni) = réécrit le fichier (sauvegarde .bak créée). Change le RÉSULTAT "
+    "du workflow à la prochaine exécution.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "node_id": _PROP_NOEUD_ID,
         "mode": {
             "type": ["string", "integer"],
@@ -947,7 +1267,7 @@ def _outil_node_move(arguments):
         },
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "node_id", "mode"]),
+    }, ["node_id", "mode"]),
     "ecriture",
 )
 def _outil_node_set_mode(arguments):
@@ -956,6 +1276,11 @@ def _outil_node_set_mode(arguments):
         raise ArgumentsInvalides("argument requis manquant: mode")
     mode = arguments.get("mode")
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        return _sur_canvas("set_node_mode", {
+            "id": node_id, "mode": mode, "subgraph": scope,
+        })
     return _muter(arguments, lambda wf, _d: mcp_graph.definir_mode(
         wf, node_id, mode, scope
     ))
@@ -968,13 +1293,22 @@ def _outil_node_set_mode(arguments):
 
 @outil_mcp(
     "groups_list",
-    "Liste les groupes (cadres du canvas) d'un workflow sauvegardé. Lecture seule.",
-    _schema({"file": _PROP_FICHIER, "scope": _PROP_SCOPE}, ["file"]),
+    "Liste les groupes (cadres du canvas) du graphe visé. cible='actif' "
+    "(DÉFAUT, sans « file ») = le workflow OUVERT dans la page ComfyUI ; "
+    "cible='fichier' (défaut si « file » est fourni) = un workflow sauvegardé. "
+    "Lecture seule.",
+    _schema({
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
+        "scope": _PROP_SCOPE,
+    }),
     "lecture",
 )
 def _outil_groups_list(arguments):
-    fichier = _arg_texte(arguments, "file", max_longueur=512)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        return _sur_canvas("list_groups", {"subgraph": scope})
+    fichier = _arg_texte(arguments, "file", max_longueur=512)
     workflow, meta = mcp_comfy.lire_workflow(fichier)
     donnees = mcp_graph.lister_groupes(workflow, scope)
     return _resultat({"file": meta["path"], **donnees})
@@ -982,10 +1316,14 @@ def _outil_groups_list(arguments):
 
 @outil_mcp(
     "group_create",
-    "Crée un groupe (cadre visuel du canvas, sans aucun effet sur l'exécution), "
-    "puis réécrit le fichier (sauvegarde .bak créée).",
+    "Crée un groupe (cadre visuel du canvas, sans aucun effet sur l'exécution). "
+    "cible='actif' (DÉFAUT, sans « file ») = le workflow OUVERT dans la page "
+    "ComfyUI (le cadre apparaît VRAIMENT ; mutation ANNULABLE) ; "
+    "cible='fichier' (défaut si « file » est fourni) = réécrit le fichier "
+    "(sauvegarde .bak créée).",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "title": {"type": "string", "description": "Titre affiché du groupe."},
         "x": {"type": "number", "description": "Abscisse du cadre."},
         "y": {"type": "number", "description": "Ordonnée du cadre."},
@@ -994,7 +1332,7 @@ def _outil_groups_list(arguments):
         "color": {"type": "string", "description": "Couleur optionnelle (ex. « #3f789e »)."},
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "title", "x", "y", "width", "height"]),
+    }, ["title", "x", "y", "width", "height"]),
     "ecriture",
 )
 def _outil_group_create(arguments):
@@ -1005,6 +1343,15 @@ def _outil_group_create(arguments):
     hauteur = _arg_nombre(arguments, "height", mini=10)
     couleur = _arg_texte(arguments, "color", requis=False, max_longueur=64)
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        charge = {
+            "title": titre, "x": x, "y": y, "width": largeur,
+            "height": hauteur, "subgraph": scope,
+        }
+        if couleur:
+            charge["color"] = couleur
+        return _sur_canvas("create_group", charge)
     return _muter(arguments, lambda wf, _d: mcp_graph.creer_groupe(
         wf, titre, x, y, largeur, hauteur, couleur, scope
     ))
@@ -1012,11 +1359,14 @@ def _outil_group_create(arguments):
 
 @outil_mcp(
     "group_edit",
-    "Modifie un groupe existant (titre, position, taille, couleur) puis réécrit "
-    "le fichier (sauvegarde .bak créée). Seuls les champs fournis changent ; "
-    "index inexistant : refus.",
+    "Modifie un groupe existant (titre, position, taille, couleur). cible='actif' "
+    "(DÉFAUT, sans « file ») = le workflow OUVERT dans la page ComfyUI (le cadre "
+    "change VRAIMENT ; mutation ANNULABLE) ; cible='fichier' (défaut si « file » "
+    "est fourni) = réécrit le fichier (sauvegarde .bak créée). Seuls les champs "
+    "fournis changent ; index inexistant : refus.",
     _schema({
-        "file": _PROP_FICHIER,
+        "file": _PROP_FICHIER_OPTIONNEL,
+        "cible": _PROP_CIBLE,
         "index": {"type": "integer", "minimum": 0, "description": "Index du groupe (cf. groups_list)."},
         "title": {"type": "string", "description": "Nouveau titre."},
         "x": {"type": "number", "description": "Nouvelle abscisse."},
@@ -1026,7 +1376,7 @@ def _outil_group_create(arguments):
         "color": {"type": "string", "description": "Nouvelle couleur (chaîne vide = retirer)."},
         "scope": _PROP_SCOPE,
         "dry_run": _PROP_DRY_RUN,
-    }, ["file", "index"]),
+    }, ["index"]),
     "ecriture",
 )
 def _outil_group_edit(arguments):
@@ -1040,6 +1390,22 @@ def _outil_group_edit(arguments):
     if couleur is not None and not isinstance(couleur, str):
         raise ArgumentsInvalides("color doit être une chaîne")
     scope = _arg_texte(arguments, "scope", requis=False, defaut="root", max_longueur=200)
+    if _cible_graph(arguments) == CIBLE_ACTIF:
+        _refuser_dry_run(arguments)
+        charge = {"group": index, "subgraph": scope}
+        if titre is not None:
+            charge["title"] = titre
+        if x is not None:
+            charge["x"] = x
+        if y is not None:
+            charge["y"] = y
+        if largeur is not None:
+            charge["width"] = largeur
+        if hauteur is not None:
+            charge["height"] = hauteur
+        if couleur is not None:
+            charge["color"] = couleur
+        return _sur_canvas("edit_group", charge)
     return _muter(arguments, lambda wf, _d: mcp_graph.editer_groupe(
         wf, index, titre=titre, x=x, y=y, largeur=largeur, hauteur=hauteur,
         couleur=couleur, scope=scope,
@@ -1506,6 +1872,7 @@ def catalogue_outils():
 
 #: Noms déclarés par ce module (vérifié par les tests : aucun oubli silencieux).
 NOMS_OUTILS = (
+    "workflow_actif", "workflow_actif_json", "workflow_actif_save",
     "workflows_list", "workflow_read", "workflow_write", "workflow_create",
     "workflow_run", "workflow_summary",
     "nodes_list", "node_schema", "node_get", "node_widgets", "node_connections",

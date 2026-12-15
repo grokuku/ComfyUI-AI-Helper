@@ -1218,6 +1218,16 @@ def enregistrer_routes(r):
             "enabled": mcp_actif(),
         })
 
+    # Pont « canvas actif » (publication d'état par la page + file d'ordres) :
+    # les routes vivent dans ``aih/mcp_canvas.py`` et sont protégées par le
+    # middleware CSRF du pack (même origine), contrairement à ``/mcp``.
+    try:
+        from aih import mcp_canvas
+
+        mcp_canvas.enregistrer_routes(r)
+    except Exception:  # pragma: no cover - défense
+        logging.exception("[MCP] routes du pont canvas indisponibles")
+
     return r
 
 
@@ -1229,7 +1239,7 @@ def enregistrer_routes(r):
 # ``web_download``, permissions ``shell`` / ``web``). Un échec de chargement est
 # JOURNALISÉ (le transport reste debout, la liste d'outils est simplement plus
 # courte) : aucune passerelle à moitié cassée en silence.
-for _nom_module in ("mcp_outils", "mcp_shell", "mcp_web"):
+for _nom_module in ("mcp_canvas", "mcp_outils", "mcp_shell", "mcp_web"):
     try:
         try:
             __import__(f"aih.{_nom_module}")
