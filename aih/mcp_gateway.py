@@ -65,6 +65,7 @@ un jeton Bearer (aucun cookie, donc aucune surface CSRF).
 """
 
 import asyncio
+import contextvars
 import hmac
 import json
 import logging
@@ -349,6 +350,24 @@ def clients_connectes():
 def reinitialiser_clients():
     """Vide le compteur (tests, et redémarrage du serveur)."""
     _CLIENTS_VUS.clear()
+
+
+#: Identité du client MCP en cours de traitement (journal structuré des outils).
+#: Jamais le jeton : seulement le pair distant résolu par :func:`_identite_client`.
+_CLIENT_COURANT = contextvars.ContextVar("aih_mcp_client", default="")
+
+
+def client_courant():
+    """Identifiant du client qui a déclenché l'appel d'outil en cours (ou ``""``).
+
+    Alimenté par le transport (``POST /mcp``) puis lu par les outils qui
+    journalisent (``shell_run``, ``web_download``) pour répondre à « qui l'a
+    demandé ». Une valeur vide signifie « appel direct » (tests, script).
+    """
+    try:
+        return _CLIENT_COURANT.get() or ""
+    except Exception:  # pragma: no cover - contexte exotique
+        return ""
 
 
 # ── Permissions d'outils ────────────────────────────────────────────────
@@ -694,7 +713,7 @@ def _lister_outils(registre):
     return {"tools": outils}
 
 
-def _appeler_outil(params, registre):
+def _appeler_outil(params, registre, contexte=None):
     """Exécute un outil. Toute anomalie devient une erreur JSON-RPC PROPRE."""
     if not isinstance(params, dict):
         return _erreur(None, ERREUR_PARAMS, "params doit être un objet")
@@ -716,12 +735,18 @@ def _appeler_outil(params, registre):
     handler = entree.get("handler")
     if not callable(handler):
         return _erreur(None, ERREUR_INTERNE, "outil indisponible")
+    # Le client demandeur n'est connu que du transport : il est publié dans un
+    # ContextVar le temps de l'appel (journal structuré des outils, jamais le jeton).
+    client = (contexte or {}).get("client") if isinstance(contexte, dict) else ""
+    jeton_contexte = _CLIENT_COURANT.set(str(client or ""))
     try:
         contenu = handler(arguments)
     except Exception:
         # JAMAIS de trace dans la réponse : le détail reste dans le journal.
         logging.exception(f"[MCP] échec de l'outil '{nom}'")
         return _erreur(None, ERREUR_INTERNE, f"échec de l'outil: {nom}")
+    finally:
+        _CLIENT_COURANT.reset(jeton_contexte)
     if isinstance(contenu, dict):
         return {"jsonrpc": "2.0", "result": contenu}
     if not isinstance(contenu, list):
@@ -737,7 +762,7 @@ def _repondre(methode, params, id_message, contexte, registre):
     if methode == "tools/list":
         return _resultat(id_message, _lister_outils(registre))
     if methode == "tools/call":
-        reponse = _appeler_outil(params, registre)
+        reponse = _appeler_outil(params, registre, contexte)
         # L'erreur interne de ``_appeler_outil`` porte un id nul : on le recale.
         reponse["id"] = id_message
         return reponse
@@ -875,7 +900,8 @@ def enregistrer_routes(r):
                 statut_log = statut_acces
                 return _statut_vers_reponse(statut_acces)
 
-            noter_client(_identite_client(request))
+            identite = _identite_client(request)
+            noter_client(identite)
 
             try:
                 corps = await request.content.read(MAX_CORPS_OCTETS + 1)
@@ -894,7 +920,7 @@ def enregistrer_routes(r):
                     status=413,
                 )
 
-            contexte = {}
+            contexte = {"client": identite}
             # ⚠️ Les outils du lot ③ font des entrées/sorties BLOQUANTES (fichiers,
             # HTTP local borné) : le traitement tourne dans un thread pour ne
             # jamais figer la boucle d'événements du serveur ComfyUI.
@@ -963,8 +989,38 @@ def enregistrer_routes(r):
             # ⚠️ Permissions EFFECTIVES : l'onglet « AIH · MCP » affiche
             # exactement ce que la passerelle applique maintenant.
             "permissions": etat_permissions(),
+            # ⚠️ Réglages de l'outil shell (racine cwd, délais, plafond de
+            # sortie) : l'interface construit ses contrôles À PARTIR de cette
+            # liste — aucun réglage n'est éditable seulement à la main.
+            "shell": _etat_reglages_shell(),
             "tools_visible": sorted(outils_visibles()),
         })
+
+    @r.post("/aih/mcp/shell")
+    async def aih_mcp_shell_route(request):
+        """Écrit les réglages de l'outil ``shell_run`` (racine, délais, plafond).
+
+        Corps : ``{settings: {<id>: valeur}}`` (les identifiants sont ceux du
+        catalogue ``mcp_shell.REGLAGES_CATALOGUE``). Toutes les valeurs sont
+        validées AVANT la première écriture : aucun demi-état.
+        """
+        from aih import mcp_shell
+
+        try:
+            corps = await request.json()
+        except Exception:
+            return web.json_response({"error": "corps JSON invalide"}, status=400)
+        if not isinstance(corps, dict):
+            return web.json_response({"error": "corps JSON invalide"}, status=400)
+        demandes = corps.get("settings", corps)
+        try:
+            etat = mcp_shell.definir_reglages_shell(demandes)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        except Exception:  # pragma: no cover - écriture disque
+            logging.exception("[MCP] écriture des réglages shell impossible")
+            return web.json_response({"error": "écriture impossible"}, status=500)
+        return web.json_response({"shell": etat})
 
     @r.post("/aih/mcp/permissions")
     async def aih_mcp_permissions_route(request):
@@ -1027,16 +1083,30 @@ def enregistrer_routes(r):
     return r
 
 
-# ── Outils métier (lot ③) ──────────────────────────────────────────────
+# ── Outils métier (lot ③) et durcis (lot ④) ────────────────────────────
 #
 # ⚠️ Import en FIN de module : ``aih/mcp_outils.py`` utilise ``outil``,
 # ``OUTILS`` et ``PERMISSIONS`` définis plus haut, et s'enregistre au chargement.
-# Un échec de chargement est JOURNALISÉ (le transport reste debout, la liste
-# d'outils est simplement vide) : aucune passerelle à moitié cassée en silence.
-try:
+# ``mcp_shell`` / ``mcp_web`` font de même (outils ``shell_run`` et
+# ``web_download``, permissions ``shell`` / ``web``). Un échec de chargement est
+# JOURNALISÉ (le transport reste debout, la liste d'outils est simplement plus
+# courte) : aucune passerelle à moitié cassée en silence.
+for _nom_module in ("mcp_outils", "mcp_shell", "mcp_web"):
     try:
-        from aih import mcp_outils  # noqa: F401  (enregistre les outils métier)
-    except ImportError:  # pragma: no cover - import relatif (package aih)
-        from .. import mcp_outils  # type: ignore # noqa: F401
-except Exception:  # pragma: no cover - défense
-    logging.exception("[MCP] chargement des outils métier impossible")
+        try:
+            __import__(f"aih.{_nom_module}")
+        except ImportError:  # pragma: no cover - import relatif (package aih)
+            __import__(f"..{_nom_module}", globals(), locals(), [_nom_module], 1)
+    except Exception:  # pragma: no cover - défense
+        logging.exception("[MCP] chargement du module '%s' impossible", _nom_module)
+
+
+def _etat_reglages_shell():
+    """État des réglages shell pour l'interface (liste vide si module absent)."""
+    try:
+        from aih import mcp_shell
+
+        return mcp_shell.etat_reglages_shell()
+    except Exception:  # pragma: no cover - défense
+        logging.exception("[MCP] état des réglages shell indisponible")
+        return []

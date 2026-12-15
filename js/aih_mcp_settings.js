@@ -57,6 +57,8 @@ import { HolafFetch } from "./vendor/holaf/holaf-fetch.js";
         permLine: "display:flex; align-items:center; gap:8px; flex-wrap:wrap;",
         permHelp: "margin:4px 0 0 24px; font-size:11px; color:#888; line-height:1.5;",
         permState: "font-size:11px; color:#888;",
+        input:
+            "font-family:ui-monospace,monospace; font-size:12px; padding:4px 8px; border-radius:4px; background:#111; border:1px solid #444; color:#ddd; min-width:120px;",
     };
 
     function make(tag, css, text) {
@@ -266,10 +268,100 @@ import { HolafFetch } from "./vendor/holaf/holaf-fetch.js";
         sectionClients.appendChild(rowClients);
         sectionClients.appendChild(make("p", STYLE.hint, t("settings.mcpClientsHint")));
 
+        // ── Section 5 : réglages de l'outil shell (construits par le serveur) ──
+        // ⚠️ AUCUN réglage n'est nommé en dur ici : la liste (racine cwd,
+        // délai par défaut, délai maximal, plafond de sortie) vient de
+        // `data.shell` (catalogue serveur `aih/mcp_shell.py`). Ajouter un
+        // réglage côté serveur sans contrôle ici casse le test de couverture.
+        const sectionShell = make("div", STYLE.section);
+        sectionShell.appendChild(make("p", STYLE.title, t("settings.mcpShellTitle")));
+        sectionShell.appendChild(make("p", STYLE.hint, t("settings.mcpShellHint")));
+        const listeShell = make("div");
+        const etatShell = make("p", STYLE.permState, "—");
+        sectionShell.append(listeShell, etatShell);
+        // ⚠️ Le terminal interactif (PTY Holaf) n'est PAS exposé en MCP.
+        sectionShell.appendChild(make("p", STYLE.hint, t("settings.mcpPtyHint")));
+
+        const champsShell = new Map();
+
+        /** Un contrôle par réglage RENVOYÉ PAR LE SERVEUR, écrit immédiatement. */
+        function ligneReglageShell(info) {
+            const ligne = make("div", STYLE.permRow);
+            const entete = make("div", STYLE.permLine);
+            const idChamp = `aih-mcp-shell-${info.id}`;
+            const input = make("input", STYLE.input);
+            input.id = idChamp;
+            input.setAttribute("data-mcp-shell-setting", info.id);
+            if (info.type === "entier") {
+                input.type = "number";
+                input.min = String(info.min);
+                input.max = String(info.max);
+                input.step = "1";
+                input.value = String(info.value);
+            } else {
+                input.type = "text";
+                input.value = info.value === null || info.value === undefined ? "" : String(info.value);
+                input.placeholder = info.effective ? String(info.effective) : "";
+            }
+            const label = make("label", "font-size:12px; color:#ddd; cursor:pointer;",
+                t(info.label_key || info.id));
+            label.htmlFor = idChamp;
+            const enregistrer = button(t("settings.mcpShellSave"), STYLE.btnSecondary, async () => {
+                await envoyer();
+            });
+            async function envoyer() {
+                const brut = input.value;
+                const valeur = info.type === "entier" ? Number(brut) : String(brut);
+                input.disabled = true;
+                try {
+                    const data = await apiPost("/aih/mcp/shell", {
+                        settings: { [info.id]: valeur },
+                    });
+                    appliquerShell(data.shell);
+                } catch (err) {
+                    afficherErreur(err);
+                    input.disabled = false;
+                }
+            }
+            input.addEventListener("change", envoyer);
+            entete.append(input, label, enregistrer);
+            ligne.appendChild(entete);
+            ligne.appendChild(make("p", STYLE.permHelp, t(info.help_key || "")));
+            listeShell.appendChild(ligne);
+            return { input, info };
+        }
+
+        /** Reflète l'état EFFECTIF des réglages shell (jamais une supposition). */
+        function appliquerShell(reglages) {
+            if (!Array.isArray(reglages)) {
+                return;
+            }
+            for (const info of reglages) {
+                let champs = champsShell.get(info.id);
+                if (!champs) {
+                    champs = ligneReglageShell(info);
+                    champsShell.set(info.id, champs);
+                }
+                champs.input.disabled = false;
+                if (info.type === "entier") {
+                    champs.input.value = String(info.value);
+                } else {
+                    champs.input.value = info.value === null || info.value === undefined
+                        ? "" : String(info.value);
+                    champs.input.placeholder = info.effective ? String(info.effective) : "";
+                }
+            }
+            const racine = reglages.find((entree) => entree.effective && entree.type === "chemin");
+            etatShell.textContent = t("settings.mcpShellEffective", {
+                root: racine ? String(racine.effective) : "—",
+            });
+        }
+
         const erreurEl = make("p", STYLE.error, "");
         erreurEl.style.display = "none";
 
-        container.append(sectionEtat, sectionPerms, sectionJeton, sectionClients, erreurEl);
+        container.append(sectionEtat, sectionPerms, sectionJeton, sectionClients,
+            sectionShell, erreurEl);
 
         function afficherErreur(err) {
             erreurEl.textContent = t("settings.mcpError", { error: (err && err.message) || err });
@@ -297,6 +389,7 @@ import { HolafFetch } from "./vendor/holaf/holaf-fetch.js";
                 basculer.disabled = !data.token_present;
                 clientsEl.textContent = clientsLabel(data.clients);
                 appliquerPermissions(data.permissions);
+                appliquerShell(data.shell);
             } catch (err) {
                 afficherErreur(err);
             }

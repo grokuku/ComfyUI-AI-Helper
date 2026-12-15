@@ -411,11 +411,22 @@ def test_client_local_refuse_un_hote_externe(actif, monkeypatch):
 
 
 def test_liste_declaree_des_outils_correspond_au_registre(actif):
-    """Garde : la liste documentée du module = registre réel (aucun oubli)."""
+    """Garde : la liste documentée des modules = registre réel (aucun oubli)."""
     from aih import mcp_outils
+    from aih import mcp_shell
+    from aih import mcp_web
 
-    assert set(mcp_outils.NOMS_OUTILS) | {"server_info"} == set(actif.gateway.OUTILS)
+    declares = (
+        set(mcp_outils.NOMS_OUTILS)
+        | set(mcp_shell.NOMS_OUTILS)
+        | set(mcp_web.NOMS_OUTILS)
+        | {"server_info"}
+    )
+    assert declares == set(actif.gateway.OUTILS)
     assert len(mcp_outils.NOMS_OUTILS) == 34
+    # Lot ④ : deux outils durcis, un par permission barrière.
+    assert mcp_shell.NOMS_OUTILS == ("shell_run",)
+    assert mcp_web.NOMS_OUTILS == ("web_download",)
 
 
 def test_status_expose_l_etat_effectif_des_permissions(actif, mcp_app):
