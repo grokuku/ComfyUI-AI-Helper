@@ -695,39 +695,112 @@ def _apply_one_tonal_pass(buf, w, h, type_, zone, value):
     Le masque de bande est calculé sur l'image ENTRANTE de la passe (copie
     ``src``), puis composite, puis matérialisation : c'est la sémantique
     ``bandMaskSemantic = "pass-input"`` de la spec.
+
+    OPTIMISATIONS BIT-EXACTES (aucun flottant, aucune sémantique changée) :
+      * bande ``all`` + brightness/contrast : la sortie ne dépend que du canal
+        → LUT 256 + ``bytes.translate`` (C) par canal, alpha transporté ;
+      * tables pré-calculées 256×256 (``(m<<8)|c`` / ``(y<<8)|c``) pour les
+        bandes et la saturation, luma en arithmétique entière inline.
     """
     src = bytes(buf)  # entrée de la passe (lecture seule)
     weights = None if zone == "all" else ZONE_WEIGHTS.get(zone)
     f = milli(value)
     n = w * h
+
+    if weights is None and type_ == "brightness":
+        lut = bytes(clamp_int(rdiv(c * f, 1000), 0, 255) for c in range(256))
+        for c in range(3):
+            buf[c::4] = src[c::4].translate(lut)
+        return buf
+    if weights is None and type_ == "contrast":
+        lut = bytes(clamp_int(128 + rdiv((c - 128) * f, 1000), 0, 255) for c in range(256))
+        for c in range(3):
+            buf[c::4] = src[c::4].translate(lut)
+        return buf
+
+    if type_ == "brightness":
+        base = [clamp_int(rdiv(c * f, 1000), 0, 255) for c in range(256)]
+    elif type_ == "contrast":
+        base = [clamp_int(128 + rdiv((c - 128) * f, 1000), 0, 255) for c in range(256)]
+    else:
+        base = None
+
+    if base is not None and weights is not None:
+        # mix_channel(c, base[c], m) pré-calculé pour tous (m, c).
+        mix_lut = bytes(
+            rdiv(c * (255 - m) + base[c] * m, 255)
+            for m in range(256) for c in range(256)
+        )
+        for p in range(n):
+            i = p * 4
+            r = src[i]
+            g = src[i + 1]
+            b = src[i + 2]
+            m = weights[(299 * r + 587 * g + 114 * b + 500) // 1000]
+            if m == 0:
+                continue
+            if m == 255:
+                buf[i] = base[r]
+                buf[i + 1] = base[g]
+                buf[i + 2] = base[b]
+            else:
+                off = m << 8
+                buf[i] = mix_lut[off + r]
+                buf[i + 1] = mix_lut[off + g]
+                buf[i + 2] = mix_lut[off + b]
+            buf[i + 3] = src[i + 3]
+        return buf
+
+    if type_ == "saturation":
+        # out_c = clamp(rdiv(1000*y + (c-y)*f, 1000)) — table (y, c).
+        sat_lut = bytes(
+            clamp_int(rdiv(1000 * y + (c - y) * f, 1000), 0, 255)
+            for y in range(256) for c in range(256)
+        )
+        for p in range(n):
+            i = p * 4
+            r = src[i]
+            g = src[i + 1]
+            b = src[i + 2]
+            y = (299 * r + 587 * g + 114 * b + 500) // 1000
+            if weights is not None:
+                m = weights[y]
+                if m == 0:
+                    continue
+            else:
+                m = 255
+            row = y << 8
+            tr = sat_lut[row + r]
+            tg = sat_lut[row + g]
+            tb = sat_lut[row + b]
+            if m == 255:
+                buf[i] = tr
+                buf[i + 1] = tg
+                buf[i + 2] = tb
+            else:
+                buf[i] = mix_channel(r, tr, m)
+                buf[i + 1] = mix_channel(g, tg, m)
+                buf[i + 2] = mix_channel(b, tb, m)
+            buf[i + 3] = src[i + 3]
+        return buf
+
+    # Teinte (et tout type restant) : boucle par pixel, mêmes formules.
+    _hs = hue_shift
+    _mix = mix_channel
     for p in range(n):
         i = p * 4
         r = src[i]
         g = src[i + 1]
         b = src[i + 2]
-        if type_ == "brightness":
-            tr = clamp_int(rdiv(r * f, 1000), 0, 255)
-            tg = clamp_int(rdiv(g * f, 1000), 0, 255)
-            tb = clamp_int(rdiv(b * f, 1000), 0, 255)
-        elif type_ == "contrast":
-            # PIVOT FIXE 128 (jamais la moyenne de l'image).
-            tr = clamp_int(128 + rdiv((r - 128) * f, 1000), 0, 255)
-            tg = clamp_int(128 + rdiv((g - 128) * f, 1000), 0, 255)
-            tb = clamp_int(128 + rdiv((b - 128) * f, 1000), 0, 255)
-        elif type_ == "saturation":
-            y = luma(r, g, b)
-            tr = clamp_int(rdiv(1000 * y + (r - y) * f, 1000), 0, 255)
-            tg = clamp_int(rdiv(1000 * y + (g - y) * f, 1000), 0, 255)
-            tb = clamp_int(rdiv(1000 * y + (b - y) * f, 1000), 0, 255)
-        elif type_ == "hue":
-            hr, hg, hb = hue_shift(r, g, b, value)
+        if type_ == "hue":
+            hr, hg, hb = _hs(r, g, b, value)
             tr = clamp_int(hr, 0, 255)
             tg = clamp_int(hg, 0, 255)
             tb = clamp_int(hb, 0, 255)
         else:
             continue
         if weights is not None:
-            m = weights[luma(r, g, b)]
+            m = weights[(299 * r + 587 * g + 114 * b + 500) // 1000]
             if m == 0:
                 continue
         else:
@@ -737,9 +810,9 @@ def _apply_one_tonal_pass(buf, w, h, type_, zone, value):
             buf[i + 1] = tg
             buf[i + 2] = tb
         else:
-            buf[i] = mix_channel(r, tr, m)
-            buf[i + 1] = mix_channel(g, tg, m)
-            buf[i + 2] = mix_channel(b, tb, m)
+            buf[i] = _mix(r, tr, m)
+            buf[i + 1] = _mix(g, tg, m)
+            buf[i + 2] = _mix(b, tb, m)
         buf[i + 3] = src[i + 3]
     return buf
 
@@ -785,39 +858,60 @@ def box_blur_rgba(src, w, h, k):
     """BOX BLUR ENTIER séparable d'un tableau RGBA (R,G,B seuls, alpha transporté).
 
     Bords répliqués, une passe horizontale puis une passe verticale. Rend un
-    nouveau ``bytearray`` (l'entrée n'est jamais mutée).
+    nouveau ``bytearray`` (l'entrée n'est jamais mutée). Optimisé bit-exact :
+    lignes/colonnes extraites par tranches (C), fenêtre glissante locale.
     """
     out = bytearray(len(src))
     if k <= 1:
         out[:] = src
         return out
     half = (k - 1) >> 1
+    kh = k >> 1
     tmp = bytearray(len(src))
+    w4 = w * 4
     # Passe horizontale.
     for y in range(h):
-        row = y * w
+        base = y * w4
+        row_end = base + w4
         for c in range(3):
-            s = 0
+            row = src[base + c:row_end:4]
+            acc = 0
             for j in range(-half, half + 1):
-                s += src[(row + _clamp_idx(j, w)) * 4 + c]
+                jj = 0 if j < 0 else (w - 1 if j >= w else j)
+                acc += row[jj]
+            col = bytearray(w)
             for x in range(w):
-                tmp[(row + x) * 4 + c] = _box_mean(s, k)
-                s += src[(row + _clamp_idx(x + half + 1, w)) * 4 + c]
-                s -= src[(row + _clamp_idx(x - half, w)) * 4 + c]
-        for x in range(w):
-            tmp[(row + x) * 4 + 3] = src[(row + x) * 4 + 3]
-    # Passe verticale.
+                col[x] = (acc + kh) // k
+                xin = x + half + 1
+                if xin >= w:
+                    xin = w - 1
+                xout = x - half
+                if xout < 0:
+                    xout = 0
+                acc += row[xin] - row[xout]
+            tmp[base + c:row_end:4] = col
+        tmp[base + 3:row_end:4] = src[base + 3:row_end:4]
+    # Passe verticale (colonnes par tranches, fenêtre glissante).
     for x in range(w):
+        off = x * 4
         for c in range(3):
-            s = 0
+            col_in = tmp[off + c::w4]
+            acc = 0
             for j in range(-half, half + 1):
-                s += tmp[(_clamp_idx(j, h) * w + x) * 4 + c]
+                jj = 0 if j < 0 else (h - 1 if j >= h else j)
+                acc += col_in[jj]
+            col = bytearray(h)
             for y in range(h):
-                out[(y * w + x) * 4 + c] = _box_mean(s, k)
-                s += tmp[(_clamp_idx(y + half + 1, h) * w + x) * 4 + c]
-                s -= tmp[(_clamp_idx(y - half, h) * w + x) * 4 + c]
-        for y in range(h):
-            out[(y * w + x) * 4 + 3] = tmp[(y * w + x) * 4 + 3]
+                col[y] = (acc + kh) // k
+                yin = y + half + 1
+                if yin >= h:
+                    yin = h - 1
+                yout = y - half
+                if yout < 0:
+                    yout = 0
+                acc += col_in[yin] - col_in[yout]
+            out[off + c::w4] = col
+        out[off + 3::w4] = tmp[off + 3::w4]
     return out
 
 
@@ -826,25 +920,41 @@ def box_blur_gray(src, w, h, k):
     if k <= 1:
         return bytearray(src)
     half = (k - 1) >> 1
+    kh = k >> 1
     tmp = bytearray(len(src))
     out = bytearray(len(src))
     for y in range(h):
-        row = y * w
-        s = 0
+        base = y * w
+        row = src[base:base + w]
+        acc = 0
         for j in range(-half, half + 1):
-            s += src[row + _clamp_idx(j, w)]
+            jj = 0 if j < 0 else (w - 1 if j >= w else j)
+            acc += row[jj]
         for x in range(w):
-            tmp[row + x] = _box_mean(s, k)
-            s += src[row + _clamp_idx(x + half + 1, w)]
-            s -= src[row + _clamp_idx(x - half, w)]
+            tmp[base + x] = (acc + kh) // k
+            xin = x + half + 1
+            if xin >= w:
+                xin = w - 1
+            xout = x - half
+            if xout < 0:
+                xout = 0
+            acc += row[xin] - row[xout]
     for x in range(w):
-        s = 0
+        acc = 0
         for j in range(-half, half + 1):
-            s += tmp[_clamp_idx(j, h) * w + x]
+            jj = 0 if j < 0 else (h - 1 if j >= h else j)
+            acc += tmp[jj * w + x]
+        col = bytearray(h)
         for y in range(h):
-            out[y * w + x] = _box_mean(s, k)
-            s += tmp[_clamp_idx(y + half + 1, h) * w + x]
-            s -= tmp[_clamp_idx(y - half, h) * w + x]
+            col[y] = (acc + kh) // k
+            yin = y + half + 1
+            if yin >= h:
+                yin = h - 1
+            yout = y - half
+            if yout < 0:
+                yout = 0
+            acc += tmp[yin * w + x] - tmp[yout * w + x]
+        out[x::w] = col
     return out
 
 
@@ -871,6 +981,9 @@ def vignette(buf, w, h, intensity):
     ``d = isqrt(...)`` (4096), ``a = clamp(rdiv((d−2253)·255, 3686))``,
     ``m = clamp(rdiv(I·a·7, 10000))``, ``out = rdiv(c·(255−m), 255)``.
     Le centre est INTACT (``d = 0`` ⇒ ``m = 0``). Aucun ``sqrt`` flottant.
+
+    Optimisé bit-exact : composante ``ux`` pré-calculée (par x), table
+    ``(m, c) → rdiv(c·(255−m), 255)``, isqrt entier inline.
     """
     i_milli = max(0, milli(intensity))
     if i_milli <= 0:
@@ -879,44 +992,65 @@ def vignette(buf, w, h, intensity):
     h2 = h * h
     out = bytearray(len(buf))
     scale2 = _VIG_SCALE * _VIG_SCALE
+    uxs = [((2 * x + 1 - w) ** 2 * scale2) // w2 for x in range(w)]
+    shade_lut = bytes(
+        rdiv(c * (255 - m), 255)
+        for m in range(256) for c in range(256)
+    )
+    _isqrt = math.isqrt
     for y in range(h):
         qy = 2 * y + 1 - h
+        uy = (qy * qy * scale2) // h2
+        base = y * w * 4
         for x in range(w):
-            qx = 2 * x + 1 - w
-            ux = (qx * qx * scale2) // w2
-            uy = (qy * qy * scale2) // h2
-            d = isqrt(ux + uy)
-            a = clamp_int(rdiv((d - _VIG_INNER) * 255, _VIG_SPAN), 0, 255)
-            m = clamp_int(rdiv(i_milli * a * 7, 10000), 0, 255)
-            i = (y * w + x) * 4
+            d = _isqrt(uxs[x] + uy)
+            # a = clamp(rdiv((d - 2253) * 255, 3686), 0, 255)
+            num_a = (d - _VIG_INNER) * 255
+            qa = num_a // _VIG_SPAN
+            ra = num_a - qa * _VIG_SPAN
+            a = qa + (1 if 2 * ra >= _VIG_SPAN else 0)
+            if a < 0:
+                a = 0
+            elif a > 255:
+                a = 255
+            num_m = i_milli * a * 7
+            qm = num_m // 10000
+            rm = num_m - qm * 10000
+            m = qm + (1 if 2 * rm >= 10000 else 0)
+            if m > 255:
+                m = 255
+            i = base + x * 4
             if m == 0:
                 out[i] = buf[i]
                 out[i + 1] = buf[i + 1]
                 out[i + 2] = buf[i + 2]
             else:
-                keep = 255 - m
-                out[i] = rdiv(buf[i] * keep, 255)
-                out[i + 1] = rdiv(buf[i + 1] * keep, 255)
-                out[i + 2] = rdiv(buf[i + 2] * keep, 255)
+                off = m << 8
+                out[i] = shade_lut[off + buf[i]]
+                out[i + 1] = shade_lut[off + buf[i + 1]]
+                out[i + 2] = shade_lut[off + buf[i + 2]]
             out[i + 3] = buf[i + 3]
     return out
 
 
 def pixelate(buf, w, h, value):
     """Pixelate : blocs ``s×s`` (``s = max(2, round(value))``), représentant =
-    pixel SUPÉRIEUR GAUCHE, blocs de bord tronqués. Aucune moyenne."""
+    pixel SUPÉRIEUR GAUCHE, blocs de bord tronqués. Aucune moyenne.
+    Optimisé bit-exact : recopie des 4 octets par tranches de ligne."""
     s = max(2, px(value))
     out = bytearray(len(buf))
+    w4 = w * 4
     for y in range(h):
         by = y - (y % s)
-        for x in range(w):
-            bx = x - (x % s)
-            si = (by * w + bx) * 4
-            di = (y * w + x) * 4
-            out[di] = buf[si]
-            out[di + 1] = buf[si + 1]
-            out[di + 2] = buf[si + 2]
-            out[di + 3] = buf[si + 3]
+        src_base = by * w4
+        row = bytearray(w4)
+        x = 0
+        while x < w:
+            run = s if x + s <= w else w - x
+            si = src_base + x * 4
+            row[x * 4:(x + run) * 4] = buf[si:si + 4] * run
+            x += run
+        out[y * w4:(y + 1) * w4] = row
     return out
 
 
@@ -925,16 +1059,21 @@ def sharpen(buf, w, h, value):
 
     ``B = box_blur_rgba(k = 3)`` ; ``top = clamp(c + rdiv((c − B)·F, 1000))``
     avec ``F = milli(min(3, value))``. Rend un nouveau ``bytearray``.
+    Optimisé bit-exact : table ``(B, c) → sortie`` 256×256.
     """
     f = max(0, min(3000, milli(value)))
     if f <= 0:
         return bytearray(buf)
     blurred = box_blur_rgba(buf, w, h, 3)
+    lut = bytes(
+        clamp_int(v + rdiv((v - b) * f, 1000), 0, 255)
+        for b in range(256) for v in range(256)
+    )
     out = bytearray(len(buf))
     for i in range(0, len(buf), 4):
-        for c in range(3):
-            v = buf[i + c]
-            out[i + c] = clamp_int(v + rdiv((v - blurred[i + c]) * f, 1000), 0, 255)
+        out[i] = lut[(blurred[i] << 8) | buf[i]]
+        out[i + 1] = lut[(blurred[i + 1] << 8) | buf[i + 1]]
+        out[i + 2] = lut[(blurred[i + 2] << 8) | buf[i + 2]]
         out[i + 3] = buf[i + 3]
     return out
 
@@ -984,16 +1123,24 @@ def composite_mask(rgba, base, mask_gray, w, h, feather=0):
     for p in range(n):
         i = p * 4
         m = mask[p]
-        out[i] = mix_channel(base[i], rgba[i], m)
-        out[i + 1] = mix_channel(base[i + 1], rgba[i + 1], m)
-        out[i + 2] = mix_channel(base[i + 2], rgba[i + 2], m)
-        out[i + 3] = mix_channel(base[i + 3], rgba[i + 3], m)
+        if m == 0:
+            out[i] = base[i]
+            out[i + 1] = base[i + 1]
+            out[i + 2] = base[i + 2]
+            out[i + 3] = base[i + 3]
+        elif m == 255:
+            out[i] = rgba[i]
+            out[i + 1] = rgba[i + 1]
+            out[i + 2] = rgba[i + 2]
+            out[i + 3] = rgba[i + 3]
+        else:
+            w0 = 255 - m
+            # rdiv(base·(255−m) + top·m, 255) = (num + 127) // 255 (num >= 0).
+            out[i] = (base[i] * w0 + rgba[i] * m + 127) // 255
+            out[i + 1] = (base[i + 1] * w0 + rgba[i + 1] * m + 127) // 255
+            out[i + 2] = (base[i + 2] * w0 + rgba[i + 2] * m + 127) // 255
+            out[i + 3] = (base[i + 3] * w0 + rgba[i + 3] * m + 127) // 255
     return out
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# 9. RENDU
-# ═══════════════════════════════════════════════════════════════════════════
 
 
 def _crop_buffer(buf, w, h, rect):

@@ -41,6 +41,7 @@ from .routes.edit_routes import (
     load_edits_route,
     save_edits_route,
     delete_edits_route,
+    reset_edit_thumbnails_route,
     process_video_route,  # <-- NEW: Added
     rollback_video_route  # <-- NEW: Added
 )
@@ -94,6 +95,7 @@ __all__ = [
 
     # Image Editing
     'load_edits_route',
+    'reset_edit_thumbnails_route',
     'save_edits_route',
     'delete_edits_route',
     'process_video_route', # <-- NEW: Added

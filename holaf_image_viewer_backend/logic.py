@@ -55,6 +55,7 @@ except ImportError:
 from .. import holaf_database
 from .. import holaf_utils
 from . import dependency_manager
+from . import edit_renderer
 
 # --- Constants ---
 # MODIFIED: Expanded video format support to ensure FPS detection works for more files
@@ -1883,7 +1884,9 @@ def _create_thumbnail_blocking(original_path_abs, thumb_path_abs, image_path_can
             # sinon on resize directement (évite un décodage/copie complet inutile).
             if edit_data:
                 img_copy = img.copy()
-                img_copy = apply_edits_to_image(img_copy, edit_data, _load_edit_mask(edit_data, original_path_abs))
+                # Rendu par la brique (renderer unique, parité 0 LSB) — cf.
+                # edit_renderer et docs/RENDERER_CHANGE_NOTE.md.
+                img_copy = edit_renderer.render_edits_pil(img_copy, edit_data, _load_edit_mask(edit_data, original_path_abs))
             else:
                 img_copy = img
 

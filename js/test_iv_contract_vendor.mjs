@@ -101,6 +101,34 @@ console.log("1. Brique `gallery` vendue : identique à holaf-lib, version du man
     }
 }
 
+/* ══ 1bis. Brique vendue `imageeditor` = brique de holaf-lib (P0) ════════ */
+console.log("1bis. Brique `imageeditor` vendue : identique à holaf-lib, version du manifest");
+{
+    // La brique holaf-image-editor est un module PUR (aucun global) : elle est
+    // vendue mais exposée par un adaptateur de l'hôte. La copie vendorée ne
+    // doit JAMAIS être retouchée à la main → MUTANT M1 (identité non testée) :
+    // une retouche de la copie vendue doit faire rougir CE contrôle.
+    const EDITOR_BRICK = join(VENDOR_DIR, "holaf-image-editor.js");
+    const src = readFileSync(EDITOR_BRICK, "utf8");
+    const manifest = JSON.parse(readFileSync(MANIFEST, "utf8"));
+    assert.ok(Object.prototype.hasOwnProperty.call(manifest, "imageeditor"),
+        "holaf-manifest.json doit déclarer `imageeditor` (propagation via scripts/holaf)");
+    const declared = manifest.imageeditor;
+    const header = src.match(/Brique HolafImageEditor · version ([0-9]+\.[0-9]+\.[0-9]+)/);
+    assert.ok(header, "en-tête de version introuvable dans la brique image-editor vendue");
+    assert.strictEqual(header[1], declared,
+        `manifest (${declared}) ≠ en-tête de la brique image-editor (${header[1]})`);
+    if (existsSync(join(LIB_DIR, "holaf-image-editor.js"))) {
+        const lib = readFileSync(join(LIB_DIR, "holaf-image-editor.js"), "utf8");
+        assert.strictEqual(src, lib,
+            "la copie vendue de holaf-image-editor.js n'est pas BYTE-IDENTIQUE à " +
+            "holaf-lib/js/holaf-image-editor.js (propager par `scripts/holaf install imageeditor`, jamais à la main)");
+        ok(`brique imageeditor byte-identique à holaf-lib et à la version du manifest (${declared})`);
+    } else {
+        ok(`holaf-lib introuvable : contrôle imageeditor réduit à la version du manifest (${declared})`);
+    }
+}
+
 /* ══ 2. Aucune redéfinition locale d'un symbole du contrat ════════════════ */
 console.log("2. Aucune copie locale des symboles du contrat (boutons, tri)");
 {

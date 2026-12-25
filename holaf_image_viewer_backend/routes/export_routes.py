@@ -14,6 +14,7 @@ import folder_paths # ComfyUI global
 
 # Imports from sibling/parent modules
 from .. import logic
+from .. import edit_renderer
 from .. import path_validation
 from ... import holaf_utils
 
@@ -312,7 +313,9 @@ async def prepare_export_route(request: web.Request):
                     with Image.open(source_abs_path) as img:
                         img_to_save = img.copy()
                         if edit_data:
-                            img_to_save = logic.apply_edits_to_image(
+                            # Rendu par la brique (renderer unique) : même
+                            # adaptateur que la vignette (edit_renderer).
+                            img_to_save = edit_renderer.render_edits_pil(
                                 img_to_save, edit_data,
                                 logic._load_edit_mask(edit_data, source_abs_path),
                             )

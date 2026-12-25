@@ -465,3 +465,40 @@ async def rollback_video_route(request: web.Request):
     except Exception as e:
         traceback.print_exc()
         return web.json_response({"status": "error", "message": str(e)}, status=500)
+
+async def reset_edit_thumbnails_route(request: web.Request):
+    """Remet à zéro les vignettes des médias ÉDITÉS (one-shot, idempotent).
+
+    Pourquoi : le rendu des ``.edt`` passe au renderer UNIQUE (brique
+    ``holaf-image-editor`` via ``edit_renderer``). À ``thumb_hash`` égal
+    (``thumb_hash_for_path = sha1(path_canon)``, épinglé), le nom du fichier de
+    vignette ne change pas → sans remise à zéro, les vignettes déjà générées
+    par l'ancien rendu resteraient servies indéfiniment. Cette route réutilise
+    le mécanisme d'invalidation déjà consommé par le worker de vignettes
+    (``thumbnail_status = 0`` + ``thumbnail_priority_score = 1000``, même
+    prédicat que ``regenerate_failed_thumbnails_route``).
+
+    Effet : ``UPDATE images SET thumbnail_status = 0, thumbnail_priority_score = 1000
+    WHERE has_edit_file = 1`` — réponse ``{"status": "ok", "reset": <n>}``.
+    Aucune image n'est recalculée ici : le worker régénère (ordre de priorité
+    puis mtime). Rejouable sans risque (idempotent).
+    """
+    conn = None
+    current_exception = None
+    try:
+        conn = holaf_database.get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE images SET thumbnail_status = 0, thumbnail_priority_score = 1000 "
+            "WHERE has_edit_file = 1"
+        )
+        reset = cursor.rowcount
+        conn.commit()
+        return web.json_response({"status": "ok", "reset": reset})
+    except Exception as e:
+        current_exception = e
+        traceback.print_exc()
+        return web.json_response({"status": "error", "message": str(e)}, status=500)
+    finally:
+        if conn:
+            holaf_database.close_db_connection(exception=current_exception)

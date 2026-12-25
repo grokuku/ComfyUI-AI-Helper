@@ -1139,6 +1139,9 @@ async def iv_save_edits_route(r): return await holaf_image_viewer_backend.save_e
 @routes.post("/holaf/images/delete-edits")
 async def iv_delete_edits_route(r): return await holaf_image_viewer_backend.delete_edits_route(r)
 
+@routes.post("/holaf/images/edits/reset-thumbnails")
+async def iv_reset_edit_thumbnails_route(r): return await holaf_image_viewer_backend.reset_edit_thumbnails_route(r)
+
 @routes.post("/holaf/images/process-video") # <-- NEW: Register Process Video
 async def iv_process_video_route(r): return await holaf_image_viewer_backend.process_video_route(r)
 

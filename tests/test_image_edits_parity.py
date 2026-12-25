@@ -79,7 +79,7 @@ EMITTER = _first_existing(p / "holaf-lib" / "scripts" / "holaf-parity-emit.mjs" 
 
 # ── Empreintes FIGÉES (anti-dérive : à mettre à jour EN MÊME TEMPS que l'origine) ──
 # 1) identité des DEUX copies Python (duplication assumée entre deux dépôts) :
-MODULE_SHA256 = "b9a4e8236897f6f77824ea7f7f192d13b52fad6074ead470406aa59eec64cab7"
+MODULE_SHA256 = "e67e1f70cd087b0acdc66342952a94a2ad61f2671bc70e1425b5ee084a05157e"
 # 2) fixtures copiées depuis holaf-lib/js/fixtures (émises par holaf-parity-emit) :
 PARITY_FIXTURE_SHA256 = "1c56b898f5098a152c3a0dd00f9410ddd0b8903d6ed30fd107ac0db2b17ae26d"
 CONTROLS_FIXTURE_SHA256 = "61f6e39f516684a84912c42ea726605952b63c33e2d3ffc32525b074e54e4b8a"
@@ -440,3 +440,44 @@ def test_module_is_identical_to_the_peer_repository():
             f"  ici  : {ours_lines[first] if first < len(ours_lines) else '<fin>'}\n"
             f"  voisin: {peer_lines[first] if first < len(peer_lines) else '<fin>'}"
         )
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 6. IDENTITÉ OCTET DES BRIQUES VENDÉES (3 hôtes) AVEC holaf-lib (P0)
+# ═══════════════════════════════════════════════════════════════════════
+
+#: Les trois hôtes qui vendent la brique (web front, web public, pack ComfyUI).
+_VENDORED_RELPATHS = (
+    "AI-Helper/frontend/vendor/holaf/holaf-image-editor.js",
+    "AI-Helper/backend/public_web/vendor/holaf/holaf-image-editor.js",
+    "ComfyUI-AI-Helper/js/vendor/holaf/holaf-image-editor.js",
+)
+
+
+def test_vendored_bricks_are_byte_identical_to_holaf_lib():
+    """MUTANT M1 (P0) : une copie vendorée retouchée à la main ⇒ ROUGE.
+
+    La brique ``holaf-image-editor`` est vendue dans TROIS emplacements (les
+    deux hôtes web + le pack) ; seule ``holaf-lib/js/holaf-image-editor.js``
+    fait foi (propagation par ``holaf-lib/scripts/holaf install imageeditor``).
+    """
+    lib = _first_existing(
+        p / "holaf-lib" / "js" / "holaf-image-editor.js" for p in _ANCESTORS
+    )
+    if lib is None:
+        pytest.skip("holaf-lib absent : identité octet de la brique vendorée non vérifiée")
+    found = []
+    for rel in _VENDORED_RELPATHS:
+        p = _first_existing(anc / rel for anc in _ANCESTORS)
+        if p is not None and p not in found:
+            found.append(p)
+    if BRICK_PATH is not None and BRICK_PATH not in found:
+        found.append(BRICK_PATH)
+    assert found, "aucune copie vendorée de holaf-image-editor.js trouvée"
+    ref = lib.read_bytes()
+    divergent = sorted(str(p) for p in found if p.read_bytes() != ref)
+    assert divergent == [], (
+        "COPIE VENDÉE DIVERGENTE (MUTANT M1) — doit être byte-identique à "
+        f"{lib} (propagation par `scripts/holaf install imageeditor <dest>`, "
+        f"jamais à la main) : {', '.join(divergent)}"
+    )
