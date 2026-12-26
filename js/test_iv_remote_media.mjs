@@ -473,7 +473,16 @@ console.log("6. Édition en ligne (serveur) : volet miniPaint + PUT/DELETE Beare
         "AUCUN appel /holaf/images/* en mode serveur (mutant M20 : écriture locale interdite)");
     assert.ok(!captured.some((c) => c.url.includes("load-edits")),
         "aucun load-edits pour une IMAGE (les .edt sont rendus par le serveur)");
-    ok("serveur : panneau ouvert (edit:true), 0 appel local, aucun load-edits pour une image");
+    // Même garde pour une VIDÉO serveur : load-edits est une route LOCALE et la
+    // vidéo n'est pas éditable en mode serveur → aucun appel /holaf/images/*.
+    imageViewerState.setState({ images: remoteItems, activeImage: remoteItems[2], ui: { view_mode: "zoom" } });
+    await flush();
+    assert.strictEqual(localCalls.length, 0, "aucun /holaf/images/load-edits pour une vidéo serveur");
+    // On revient sur l'image pour la suite du scénario.
+    imageViewerState.setState({ images: remoteItems, activeImage: remoteItems[0], ui: { view_mode: "zoom" } });
+    await flush();
+    localCalls.length = 0; captured.length = 0;
+    ok("serveur : panneau ouvert (edit:true), 0 appel local, aucun load-edits (image ni vidéo)");
 
     // (b) Volet miniPaint : les deux boutons existent, « Envoyer » est ACTIF.
     const sendBtn = editor.panelEl.querySelector("#holaf-editor-minipaint-btn");

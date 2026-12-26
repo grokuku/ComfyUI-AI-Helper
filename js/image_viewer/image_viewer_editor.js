@@ -415,7 +415,11 @@ export class ImageEditor {
         // CÔTÉ SERVEUR (ordre édité > .edt > original) : le pack n'a plus rien
         // à charger pour une image → `load-edits` n'est JAMAIS appelé pour elle.
         // Seule une VIDÉO garde ce chemin (cadence native, RIFE, `.edt`).
-        if (!this._isVideoImage(this.activeImage)) {
+        //
+        // En source SERVEUR (capacité `remoteEdition`), `load-edits` n'est pas
+        // appelé non plus : c'est une route LOCALE, et la vidéo n'y est pas
+        // éditable (lecture plein média désactivée). Aucun appel /holaf/images/*.
+        if (!this._usesLocalEditRoutes() || !this._isVideoImage(this.activeImage)) {
             this._dispatchVideoOverride(null);
             this._updateUIFromState();
             this.applyPreview();
@@ -1686,7 +1690,8 @@ export class ImageEditor {
         };
         const resetFps = () => { if (this.nativeFps > 0) setFps(Math.round(this.nativeFps)); };
 
-        // (listeners FPS retirés par le mutant M25)
+        if (fs) { fs.addEventListener('input', e => setFps(e.target.value)); fs.addEventListener('dblclick', resetFps); }
+        if (fi) fi.addEventListener('change', e => setFps(e.target.value));
         if (this.panelEl.querySelector('#holaf-editor-video-section')) {
             this.panelEl.querySelector('#holaf-editor-video-section').addEventListener('dblclick', e => { if (e.target.tagName !== 'INPUT') resetFps(); });
         }
