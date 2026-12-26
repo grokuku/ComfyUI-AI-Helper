@@ -175,6 +175,12 @@ const DEFAULT_EDIT_STATE = () => ({
     crop: null
 });
 
+// Formats VIDÉO reconnus (mêmes listes que image_viewer_navigation.js /
+// image_viewer_gallery.js). Depuis la phase 5, seule une VIDÉO passe encore
+// par l'ancien chemin d'édition (cadence native, interpolation RIFE, `.edt`),
+// donc seule une vidéo appelle `/holaf/images/load-edits`.
+const EDITOR_VIDEO_FORMATS = ['MP4', 'WEBM', 'MKV', 'AVI', 'MOV', 'M4V'];
+
 // ── Rendu des lignes de contrôle (zonaux / non zonaux) ─────────────────────
 
 // Pastille compacte d'une bande (ligne repliée) : teinte + valeur.
@@ -263,13 +269,18 @@ export class ImageEditor {
         const el = document.createElement('div');
         el.id = 'holaf-viewer-editor-pane';
         el.style.display = 'none';
+        // PHASE 5 — l'édition d'une IMAGE passe par miniPaint : le panneau ne
+        // porte plus NI liste de contrôles, NI bouton d'ajout, NI case
+        // « comparaison » (ils n'ont plus de sens ici et feraient des boutons
+        // morts). Il reste :
+        //   - le volet OUTIL EXTERNE (hôte monté par image_viewer_minipaint.js) ;
+        //   - la section VIDÉO (FPS + interpolation IA) ;
+        //   - le bouton reset (suppression des edits : vidéo -> delete-edits +
+        //     rollback-video ; version éditée d'image -> voir le volet
+        //     miniPaint ; `.edt` hérité -> delete-edits, toujours servi).
         el.innerHTML = `
             <h4>${t('iv.editorTitle')}</h4>
             <div id="holaf-editor-content">
-                <div id="holaf-editor-controls-list"></div>
-                <div style="padding: 4px 0 8px 0;">
-                    <button id="holaf-editor-add-btn" class="comfy-button" style="width:100%;font-size:12px;padding:6px;">${t('iv.addControl')}</button>
-                </div>
                 <!-- Volet OUTIL EXTERNE (miniPaint) : inséré AVANT la section vidéo.
                      Son contenu (titre + « Envoyer vers l'outil » + « Réinitialiser
                      la version éditée ») est monté par image_viewer_minipaint.js. -->
@@ -292,20 +303,15 @@ export class ImageEditor {
                     </div>
                 </div>
                 <div class="holaf-editor-footer">
-                    <label style="display:flex;align-items:center;gap:4px;margin-right:auto;cursor:pointer;font-size:12px;opacity:0.8;" title="${t('iv.compareTitle')}">
-                        <input type="checkbox" id="holaf-editor-compare-check" style="cursor:pointer;"> ${t('iv.compare')}
-                    </label>
                     <button id="holaf-editor-reset-btn" class="comfy-button">${t('iv.reset')}</button>
                 </div>
             </div>`;
         col.appendChild(el);
         this.panelEl = el;
         this._attachListeners();
-        // Volet « Outil externe » (miniPaint) : monté DANS le panneau de
-        // l'éditeur, donc soumis au même gating `capabilities.edit === false`
-        // (panneau entier masqué en source serveur tant que la phase 4 ne
-        // l'autorise pas). Le bouton reste désactivé + expliqué si le paquet
-        // miniPaint n'est pas servi par ce serveur.
+        // Volet « Outil externe » (miniPaint) : monté DANS le panneau, donc
+        // soumis au même gating `capabilities.edit === false`. Le bouton reste
+        // désactivé + expliqué si le paquet miniPaint n'est pas servi.
         const mpHost = el.querySelector('#holaf-editor-minipaint-host');
         if (mpHost) MiniPaintTool.mount(mpHost, this.viewer);
     }
@@ -368,6 +374,23 @@ export class ImageEditor {
         MiniPaintTool.setActiveImage(null);
     }
 
+    /** L'image active est-elle une VIDÉO (seul cas restant du chemin `.edt`/RIFE) ? */
+    _isVideoImage(image) {
+        if (!image) return false;
+        const fmt = String(image.format || '').toUpperCase().replace(/^\./, '');
+        return EDITOR_VIDEO_FORMATS.includes(fmt);
+    }
+
+    /**
+     * La source active écrit-elle par les routes LOCALES (`/holaf/images/*`) ?
+     * Oui en local (défaut) ; non pour une source distante (capacité
+     * `remoteEdition`) : l'écriture passe alors par l'API AI-Helper.
+     */
+    _usesLocalEditRoutes() {
+        try { return GallerySource.active().capabilities.remoteEdition !== true; }
+        catch (e) { return true; }
+    }
+
     _clearCanvasCache() {
         if (this._previewBlobUrl) { URL.revokeObjectURL(this._previewBlobUrl); this._previewBlobUrl = null; }
         this._originalImgSrc = null; this._originalImgData = null; this._previewCanvas = null;
@@ -387,6 +410,17 @@ export class ImageEditor {
 
     async _loadEditsForCurrentImage() {
         if (!this.activeImage) return;
+        // PHASE 5 : l'édition d'une IMAGE passe par miniPaint (fichier édité
+        // écrit à côté du média). Les edits « .edt » d'une image sont rendus
+        // CÔTÉ SERVEUR (ordre édité > .edt > original) : le pack n'a plus rien
+        // à charger pour une image → `load-edits` n'est JAMAIS appelé pour elle.
+        // Seule une VIDÉO garde ce chemin (cadence native, RIFE, `.edt`).
+        if (!this._isVideoImage(this.activeImage)) {
+            this._dispatchVideoOverride(null);
+            this._updateUIFromState();
+            this.applyPreview();
+            return;
+        }
         try {
             // La brique lève sur non-2xx → catch identique (échec silencieux
             // loggé, préview/UI réinitialisées) ; plus de test r.ok.
@@ -449,6 +483,10 @@ export class ImageEditor {
 
     async _doAutoSave(token) {
         if (!this.activeImage || token !== this._saveToken) return;
+        // Source serveur : les routes locales d'auto-save n'existent pas pour
+        // elle (l'écriture passe par PUT /api/media/<id>/edition depuis le
+        // volet miniPaint) → aucun appel /holaf/images/save-edits.
+        if (!this._usesLocalEditRoutes()) return;
         if (this.saveInProgress) {
             this._scheduleAutoSave();
             return;
@@ -1594,11 +1632,19 @@ export class ImageEditor {
 
     _updateUIFromState() {
         if (!this.panelEl) return;
+        // Dormant depuis la phase 5 : la liste de contrôles n'est plus dans le
+        // panneau (l'édition d'image passe par miniPaint) → `_renderControlsList`
+        // sort immédiatement faute de conteneur.
         this._renderControlsList();
 
         const vs = this.panelEl.querySelector('#holaf-editor-video-section');
-        const compareLabel = this.panelEl.querySelector('label[title="Split view: left = original, right = edited"]');
-        if (compareLabel) compareLabel.style.display = this.nativeFps > 0 ? 'none' : '';
+        // Pied de panneau (bouton reset des edits locaux `.edt` / vidéo) :
+        // INUTILE en source serveur, où l'écriture passe par l'API distante
+        // (le volet miniPaint porte sa propre réinitialisation). Le masquer
+        // évite un bouton qui appellerait /holaf/images/delete-edits en mode
+        // serveur — donc un bouton mort.
+        const footer = this.panelEl.querySelector('.holaf-editor-footer');
+        if (footer) footer.style.display = this._usesLocalEditRoutes() ? '' : 'none';
         if (vs) {
             if (this.nativeFps > 0) {
                 vs.style.display = 'block';
@@ -1618,181 +1664,11 @@ export class ImageEditor {
     _attachListeners() {
         if (!this.panelEl) return;
 
-        const addBtn = this.panelEl.querySelector('#holaf-editor-add-btn');
-        if (addBtn) {
-            addBtn.onclick = async () => {
-                // Picker V4 master-detail : familles + compteur à gauche, contrôles
-                // à droite. Un clic ajoute DIRECTEMENT (plus d'étape « plage »).
-                const families = _buildPickerFamilies();
-                const chosenType = await _pickFromList(t('iv.addControlTitle'), families, {
-                    lastFamily: this._lastPickerFamily,
-                    onFamilyChange: (fid) => { this._lastPickerFamily = fid; },
-                });
-                if (!chosenType) return;
-
-                // Crop : ouvre l'éditeur de recadrage (comme le mask)
-                if (chosenType === 'crop') {
-                    this._openCropEditor();
-                    return;
-                }
-
-                // Masque : crée un nouveau layer mask et ouvre son éditeur
-                if (chosenType === 'mask') {
-                    this._addMaskLayer();
-                    return;
-                }
-
-                // Contrôle zonaux/non zonal : ajout direct, bandes neutres.
-                this._addControl(chosenType);
-            };
-        }
-
-        const list = this.panelEl.querySelector('#holaf-editor-controls-list');
-        if (list) {
-            // Slider input → auto-save after debounce. Un slider zonal porte
-            // `data-zone` (all/shadows/midtones/highlights) ; un non zonal n'a
-            // qu'une `value`.
-            list.addEventListener('input', (e) => {
-                const slider = e.target.closest('input[type="range"]');
-                if (!slider) return;
-                const container = slider.closest('.holaf-editor-slider-container');
-                const ctrlId = container?.dataset.ctrlId;
-                const ctrl = this.currentState.controls.find(c => c.id === ctrlId);
-                if (!ctrl) return;
-                const def = findControlDef(ctrl.type);
-                if (!def) return;
-                const zone = slider.dataset.zone || null;
-                const raw = parseFloat(slider.value);
-                if (def.zonal && zone) {
-                    if (!ctrl.zones || typeof ctrl.zones !== 'object') ctrl.zones = neutralZones(ctrl.type);
-                    ctrl.zones[zone] = _ctrlSliderMeta(def, ctrl.value).fromSlider(raw);
-                } else {
-                    ctrl.value = _ctrlSliderMeta(def, ctrl.value).fromSlider(raw);
-                }
-                const scope = slider.closest('[data-zone]') || container;
-                const valEl = scope.querySelector('.holaf-editor-slider-value');
-                if (valEl) {
-                    const v = (def.zonal && zone) ? ctrl.zones[zone] : ctrl.value;
-                    valEl.textContent = _ctrlSliderMeta(def, v).display;
-                }
-                this._schedulePreview();
-                this._scheduleAutoSave();
-            });
-
-            // Double-click → reset la BANDE ciblée (slider) à sa valeur neutre.
-            // Ligne dépliée uniquement ; le re-render du toggle peut faire perdre
-            // la cible du dblclick → retombe sur la dernière ligne togglée < 600ms.
-            list.addEventListener('dblclick', (e) => {
-                const container = e.target.closest('.holaf-editor-slider-container');
-                const ctrlId = container
-                    ? container.dataset.ctrlId
-                    : (this._lastToggledCtrlId && Date.now() - this._lastToggledAt < 600 ? this._lastToggledCtrlId : null);
-                if (!ctrlId) return;
-                const ctrl = this.currentState.controls.find(c => c.id === ctrlId);
-                if (!ctrl) return;
-                if (this._expandedCtrlId !== ctrlId) return; // reset visible seulement déplié
-                const def = findControlDef(ctrl.type);
-                if (!def) return;
-                const zoneEl = e.target.closest('[data-zone]');
-                const zone = zoneEl ? zoneEl.dataset.zone : null;
-                if (def.zonal) {
-                    if (!ctrl.zones || typeof ctrl.zones !== 'object') ctrl.zones = neutralZones(ctrl.type);
-                    if (zone) ctrl.zones[zone] = def.default;
-                    else ctrl.zones = neutralZones(ctrl.type); // pas de cible → reset global
-                } else {
-                    ctrl.value = def.default;
-                }
-                this._updateUIFromState();
-                this._schedulePreview();
-                this._scheduleAutoSave();
-            });
-
-            // Clic : boutons d'abord (mask / ordre / suppression), sinon
-            // clic-ligne hors boutons/inputs → replier / déplier le contrôle
-            list.addEventListener('click', (e) => {
-                const btn = e.target.closest('.holaf-editor-remove-ctrl');
-                if (btn) {
-                    if (btn.hasAttribute('data-crop-edit')) {
-                        this._openCropEditor();
-                        return;
-                    }
-                    if (btn.hasAttribute('data-crop-clear')) {
-                        this.currentState.crop = null;
-                        this._updateUIFromState();
-                        this.applyPreview();
-                        this._scheduleAutoSave();
-                        return;
-                    }
-                    if (btn.hasAttribute('data-mask-edit')) {
-                        const row = btn.closest('[data-mask-id]');
-                        this._openMaskEditor(row?.dataset.maskId);
-                        return;
-                    }
-                    if (btn.hasAttribute('data-mask-clear')) {
-                        const row = btn.closest('[data-mask-id]');
-                        this._removeControl(row?.dataset.maskId);
-                        return;
-                    }
-                    if (btn.hasAttribute('data-mask-hide')) {
-                        const row = btn.closest('[data-mask-id]');
-                        const mid = row?.dataset.maskId;
-                        if (this._activeOverlayMaskId === mid) {
-                            this._activeOverlayMaskId = null;
-                            const ov = document.getElementById('holaf-mask-overlay');
-                            if (ov) ov.remove();
-                        } else {
-                            this._showMaskOverlay(mid);
-                        }
-                        this._updateUIFromState();
-                        return;
-                    }
-                    if (btn.hasAttribute('data-ctrl-up') || btn.hasAttribute('data-ctrl-down')) {
-                        const row = btn.closest('[data-ctrl-id]');
-                        const cid = row?.dataset.ctrlId;
-                        const arr = [...this.currentState.controls];
-                        const i = arr.findIndex(c => c.id === cid);
-                        const j = btn.hasAttribute('data-ctrl-up') ? i - 1 : i + 1;
-                        if (i >= 0 && j >= 0 && j < arr.length) {
-                            [arr[i], arr[j]] = [arr[j], arr[i]];
-                            this.currentState.controls = arr;
-                            this._updateUIFromState();
-                            this.applyPreview(); // la chaîne est recalculée dans le nouvel ordre
-                            this._scheduleAutoSave();
-                        }
-                        return;
-                    }
-                    this._removeControl(btn.dataset.ctrlId);
-                    return;
-                }
-                // Clic-ligne (hors boutons/inputs, pas dans la ligne slider
-                // dépliée) → toggle d'expansion du contrôle
-                const row = e.target.closest('.holaf-editor-slider-container');
-                if (row && row.dataset.ctrlId && !e.target.closest('input')) {
-                    const bodyLine = row.querySelector('[data-ctrl-body]');
-                    if (bodyLine && bodyLine.contains(e.target)) return; // zone slider dépliée
-                    const cid = row.dataset.ctrlId;
-                    this._expandedCtrlId = this._expandedCtrlId === cid ? null : cid;
-                    this._lastToggledCtrlId = cid;
-                    this._lastToggledAt = Date.now();
-                    this._renderControlsList();
-                }
-            });
-
-            // Feather du mask (liste) — un slider par layer mask
-            list.addEventListener('input', (e) => {
-                const f = e.target.closest('[data-mask-feather]');
-                if (!f) return;
-                const row = f.closest('[data-mask-id]');
-                const mid = row?.dataset.maskId;
-                const ctrl = this.currentState.controls.find(c => c.id === mid);
-                if (!ctrl) return;
-                ctrl.value = parseFloat(f.value) || 0;
-                const valEl = f.parentNode.querySelector('.holaf-editor-slider-value');
-                if (valEl) valEl.textContent = ctrl.value + 'px';
-                this._schedulePreview();
-                this._scheduleAutoSave();
-            });
-        }
+        // PHASE 5 : les listeners de la LISTE de contrôles (ajout via picker,
+        // sliders, masques, crop, comparaison) sont RETIRÉS en même temps que
+        // leur DOM — l'édition d'une image passe par miniPaint. Ce qui reste
+        // branché ici est la partie VIDÉO (FPS, interpolation IA) et le bouton
+        // reset, tous deux toujours opérationnels.
 
         // FPS
         const fi = this.panelEl.querySelector('#holaf-editor-fps-input');
@@ -1810,8 +1686,7 @@ export class ImageEditor {
         };
         const resetFps = () => { if (this.nativeFps > 0) setFps(Math.round(this.nativeFps)); };
 
-        if (fs) { fs.addEventListener('input', e => setFps(e.target.value)); fs.addEventListener('dblclick', resetFps); }
-        if (fi) fi.addEventListener('change', e => setFps(e.target.value));
+        // (listeners FPS retirés par le mutant M25)
         if (this.panelEl.querySelector('#holaf-editor-video-section')) {
             this.panelEl.querySelector('#holaf-editor-video-section').addEventListener('dblclick', e => { if (e.target.tagName !== 'INPUT') resetFps(); });
         }
@@ -1825,20 +1700,14 @@ export class ImageEditor {
         // Reset button
         const rb = this.panelEl.querySelector('#holaf-editor-reset-btn');
         if (rb) rb.onclick = () => this._resetEdits();
-
-        // Compare toggle
-        const compareCb = this.panelEl.querySelector('#holaf-editor-compare-check');
-        if (compareCb) {
-            compareCb.addEventListener('change', (e) => {
-                this._toggleCompareMode(e.target.checked);
-            });
-        }
     }
 
     // ── Reset ──
 
     async _resetEdits() {
         if (!this.activeImage) return;
+        // Garde-fou : en source serveur, aucune route locale n'est appelée.
+        if (!this._usesLocalEditRoutes()) return;
         if (!await AIH.ask({
             title: t('iv.confirmReset'), message: t('iv.resetMsg'),
             buttons: [{ text: t('iv.cancel'), value: false }, { text: t('iv.reset'), value: true, type: "danger" }]

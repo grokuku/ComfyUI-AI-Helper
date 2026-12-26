@@ -72,7 +72,11 @@
  *   | mtime               | Date.parse(created_at) / 1000               |
  *   | size_bytes          | size                                        |
  *   | is_trashed          | trashed                                     |
- *   | has_edit_file       | false (pas d'édition serveur)               |
+ *   | has_edit_file       | has_edits (sidecar « .edt » hérité)         |
+ *   | has_edits           | has_edits (édition « .edt » côté serveur)   |
+ *   | has_edition         | has_edition (version éditée miniPaint)      |
+ *   | has_project         | has_project (projet à calques miniPaint)    |
+ *   | thumb_rev           | thumb_rev (révision de vignette, 0 si nul)  |
  *   | kind                | kind (image|video|audio)                     |
  *   | favorite            | favorite                                     |
  *   | tags                | tags (liste de chaînes)                      |
@@ -105,19 +109,20 @@
  * PLEIN ÉCRAN (étape 4)
  * ─────────────────────────────────────────────────────────────────────────────
  * resolveMediaUrl(image, {signal}) implémente la résolution du média PLEIN
- * ÉCRAN. Pour une IMAGE, il télécharge le BINAIRE ORIGINAL via le bridge
- * (remoteGet('media/<id>/download', {raw:true, signal})) — un `<img src>` ne
- * peut pas porter le Bearer, donc on récupère un blob puis on renvoie un
- * objectURL `{ url, revoke }`. L'hôte (image_viewer_navigation.js) appelle
- * revoke() à chaque changement d'image et à la fermeture de la visionneuse.
+ * ÉCRAN. Pour une IMAGE, il télécharge le BINAIRE via le bridge
+ * (remoteGet(..., {raw:true, signal})) — un `<img src>` ne peut pas porter le
+ * Bearer, donc on récupère un blob puis on renvoie un objectURL `{ url, revoke }`.
+ * L'hôte (image_viewer_navigation.js) appelle revoke() à chaque changement
+ * d'image et à la fermeture de la visionneuse.
  *
- *   Endpoint choisi : /download (binaire ORIGINAL) et NON la grande vignette.
- *   Justification : la vignette serveur est plafonnée à 512 px (inadaptée au
- *   plein écran) ; le mode LOCAL charge déjà l'original via /holaf/images/full,
- *   donc la parité de fidélité est conservée. Conséquence : pour une très
- *   grande image le blob + objectURL restent en mémoire jusqu'à la révocation
- *   (faite au changement/fermeture), et le téléchargement est annulable via
- *   signal.
+ *   Endpoint choisi : /download (binaire ORIGINAL) et NON la grande vignette ;
+ *   /preview (version ÉDITÉE, priorité éditée > .edt > original) dès que
+ *   l'item porte une édition — cf. « ÉDITION EN LIGNE » ci-dessous. La
+ *   vignette serveur est plafonnée à 512 px (inadaptée au plein écran) ; le
+ *   mode LOCAL charge déjà l'original via /holaf/images/full, donc la parité de
+ *   fidélité est conservée. Conséquence : pour une très grande image le blob +
+ *   objectURL restent en mémoire jusqu'à la révocation (faite au
+ *   changement/fermeture), et le téléchargement est annulable via signal.
  *
  *   Pour un média VIDÉO/AUDIO : lecture DÉSACTIVÉE en phase 1 (décision
  *   validée : vignette seulement). resolveMediaUrl REFUSE alors AVANT tout
@@ -141,7 +146,8 @@
  *                                   poll passe par fetchDelta/tête de page 1) ;
  *   - fetchThumbnailStats  → null  (pas de stats/priorisation côté serveur) ;
  *   - reportViewerActivity → no-op (pas de heartbeat serveur) ;
- *   - loadEdits            → null  (pas d'édition serveur) ;
+ *   - loadEdits            → null  (les edits « .edt » sont rendus CÔTÉ
+ *                                   SERVEUR : /preview les sert déjà) ;
  *   - prioritizeThumbnails → no-op (pas de priorisation serveur) ;
  *   - extract/inject/export → null (non supportés) ;
  *   - emptyTrashcan        → null  (route existante mais SANS point d'entrée UI
@@ -164,6 +170,34 @@
  * lecture Delta (cf. _noteCollectionChanged) — motif EXISTANT de l'étape 6.
  * `favorite` et `download` SONT supportés par le serveur et implémentés
  * (capabilities favorite/serverDownload = true).
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ÉDITION EN LIGNE (PHASE 4) — la version éditée miniPaint du serveur
+ * ─────────────────────────────────────────────────────────────────────────────
+ * La galerie web AI-Helper sait déjà attacher un FICHIER édité à un média
+ * existant (l'original n'est jamais écrasé). Le provider expose donc la même
+ * capacité (`capabilities.edit = true` ET `capabilities.remoteEdition = true`,
+ * qui dit à l'outil externe que l'écriture passe par l'API DISTANTE et non par
+ * les routes locales /holaf/images/*) :
+ *
+ *   - resolveMediaUrl (IMAGE) : sert /api/media/<id>/preview — qui applique la
+ *     PRIORITÉ serveur éditée > « .edt » > original — dès que l'item porte
+ *     `has_edition` ou `has_edits`, avec repli HONNÊTE sur /download quand la
+ *     route d'aperçu ne peut rien rendre (202 render_pending, 503
+ *     render_failed/edition_unavailable, 404) ; sinon /download (inchangé) ;
+ *   - saveEdition(path, {blob, ext, project}) : PUT /api/media/<id>/edition
+ *     (multipart `data` + `ext` + `project`, Bearer du pack) → le média à jour
+ *     (`has_edits`, `has_edition`, `has_project`, `thumb_rev`) ;
+ *   - resetEdition(path) : DELETE /api/media/<id>/edition → l'original
+ *     redevient la source ;
+ *   - resolveEditionProject(path) : GET /api/media/<id>/project (JSON du projet
+ *     à calques, `no-store`) → la réouverture repart des CALQUES ; `null` si
+ *     aucun projet (404/503) afin de retomber sur l'image.
+ *
+ * La vignette porte le cache-buster du serveur : `?v=<thumb_rev>` (dès que
+ * `thumb_rev` > 0), comme l'URL `thumb` de `_media_json`. Après une écriture,
+ * l'appelant applique le retour (`thumb_rev` renvoyé) → la vignette ET la vue
+ * sont rechargées sans attendre un re-poll.
  */
 
 import { HolafThumbCache } from '../vendor/holaf/holaf-thumbcache.js';
@@ -171,7 +205,7 @@ import { HolafCollection } from '../vendor/holaf/holaf-collection.js';
 // UNION FERMÉE des tris = contrat `holaf-gallery` (brique VENDUE) : le provider
 // serveur N'A PAS sa propre liste, il publie celle du contrat.
 import { SORT_OPTIONS } from '../vendor/holaf/holaf-gallery.js';
-import { remoteGet, remotePost, getRemoteConfig, HolafFetchError } from '../aih_fetch_bridge.js';
+import { remoteGet, remotePost, remoteDelete, remoteRequest, getRemoteConfig, HolafFetchError } from '../aih_fetch_bridge.js';
 import { GallerySource } from './image_viewer_source.js';
 import { imageViewerState, REMOTE_FILTER_UI_KEYS } from './image_viewer_state.js';
 
@@ -187,6 +221,14 @@ export const REMOTE_ENDPOINTS = Object.freeze({
     download: (id) => `media/${id}/download`,
     thumbnail: (id) => `media/${id}/thumbnail`,
     metadata: (id) => `media/${id}/metadata`,
+    // ── ÉDITION (PHASE 4) ───────────────────────────────────────────────
+    // Mêmes routes que la galerie web (backend/routes/media.py) : `/preview`
+    // sert la version ÉDITÉE (priorité éditée > .edt > original, jamais
+    // l'original édité en place), `project` le projet à calques miniPaint,
+    // `edition` l'écriture (PUT multipart) et la réinitialisation (DELETE).
+    preview: (id) => `media/${id}/preview`,
+    project: (id) => `media/${id}/project`,
+    edition: (id) => `media/${id}/edition`,
     // ── ÉCRITURES (P2) ──────────────────────────────────────────────────
     // Mêmes routes que celles déjà servies par AI-Helper (backend/routes/
     // media.py) : `media/tags` est ici le POST GROUPÉ `{ids, add, remove}`
@@ -368,6 +410,26 @@ export function isPlayableImage(image) {
 }
 
 /**
+ * Racine de nom de fichier envoyée dans le multipart de l'édition : le nom
+ * d'origine sans extension, sans composant de chemin (le serveur ne garde que
+ * l'extension, mais un nom propre évite tout nom de fichier douteux).
+ * @param {string} filename
+ * @returns {string}
+ */
+function _editionStem(filename) {
+    const base = String(filename || '').replace(/^.*[\\/]/, '');
+    const stem = base.replace(/\.[A-Za-z0-9]+$/, '');
+    return stem || 'image';
+}
+
+/** Extension normalisée avec son point ('' si vide). */
+function _dotExt(ext) {
+    const e = String(ext || '').trim();
+    if (!e) return '';
+    return e.startsWith('.') ? e : `.${e}`;
+}
+
+/**
  * Helper i18n local (même convention que image_viewer_actions.js) : la clé
  * brute est rendue telle quelle si le dictionnaire n'est pas chargé (Node,
  * tests unitaires) — jamais une exception.
@@ -481,7 +543,15 @@ export function normalizeItem(raw) {
         mtime: mtimeFromCreatedAt(src.created_at),
         size_bytes: Number(src.size) || 0,
         is_trashed: !!src.trashed,
-        has_edit_file: false,
+        // ÉDITION : le serveur expose l'état RÉEL de l'édition. `has_edit_file`
+        // est le miroir local du sidecar « .edt » (has_edits) : la pastille
+        // « édition » de la grille (has_edit_file || has_edition) s'allume donc
+        // pour les DEUX formes d'édition, comme en local.
+        has_edit_file: !!src.has_edits,
+        has_edits: !!src.has_edits,
+        has_edition: !!src.has_edition,
+        has_project: !!src.has_project,
+        thumb_rev: Number(src.thumb_rev) > 0 ? Number(src.thumb_rev) : 0,
         kind: src.kind || '',
         favorite: !!src.favorite,
         tags: Array.isArray(src.tags) ? src.tags : [],
@@ -633,8 +703,8 @@ export function buildMediaListQuery(filters) {
 /**
  * Télécharge le binaire ORIGINAL d'un média via le bridge (Bearer) et renvoie
  * le Blob. Gère l'annulation (signal → AbortError) et les erreurs typées.
- * Partagé par resolveMediaUrl (plein média image) et resolvePreviewMediaUrl
- * (aperçu vidéo/audio au survol).
+ * Partagé par resolveMediaUrl (plein média image), son repli, et
+ * resolvePreviewMediaUrl (aperçu vidéo/audio au survol).
  */
 async function _downloadOriginalBlob(image, { signal = undefined } = {}) {
     const id = (image && image.server_id != null) ? image.server_id : serverIdFromPath(image && image.path_canon);
@@ -662,6 +732,69 @@ async function _downloadOriginalBlob(image, { signal = undefined } = {}) {
     return blob;
 }
 
+// Statuts de /preview qui ne rendent AUCUN binaire — mais qui ne sont pas une
+// erreur d'accès : 202 « render_pending » (rendu du « .edt » en cours), 503
+// « render_failed » / « edition_unavailable » (stockage illisible), 404 (aucun
+// aperçu). Ils déclenchent le repli HONNÊTE sur l'original (/download) :
+// jamais un corps JSON servi comme image, jamais un échec sec.
+const REMOTE_PREVIEW_FALLBACK_STATUSES = Object.freeze([202, 404, 503]);
+
+/**
+ * Télécharge l'APERÇU ÉDITÉ d'un média : GET /api/media/<id>/preview (Bearer).
+ *
+ * C'est la route qui applique la PRIORITÉ serveur « version éditée miniPaint >
+ * rendu « .edt » > original » : elle sert donc la bonne image dès qu'une
+ * édition existe, sans que le pack ait à savoir laquelle. L'original
+ * (/download) n'est jamais modifié.
+ *
+ * @returns {Promise<Blob|null>} le binaire, ou `null` si la route ne peut rien
+ *   rendre (cf. REMOTE_PREVIEW_FALLBACK_STATUSES) → l'appelant retombe sur
+ *   /download ; les erreurs d'accès (401/403), réseau ou annulation LÈVENT.
+ */
+async function _downloadPreviewBlob(image, { signal = undefined } = {}) {
+    const id = (image && image.server_id != null) ? image.server_id : serverIdFromPath(image && image.path_canon);
+    if (id == null) return null;
+    if (signal && signal.aborted) throw _abortError();
+
+    let resp;
+    try {
+        resp = await remoteGet(REMOTE_ENDPOINTS.preview(id), { raw: true, signal });
+    } catch (err) {
+        if (signal && signal.aborted) throw _abortError();
+        throw err;
+    }
+    if (signal && signal.aborted) throw _abortError();
+    if (!resp) return null;
+
+    // 200 SEUL porte le binaire : un 202 est un JSON « render_pending » (ok=true
+    // en HTTP) — le lire comme un blob pousserait du JSON dans un <img>.
+    if (resp.status !== 200) {
+        if (REMOTE_PREVIEW_FALLBACK_STATUSES.includes(resp.status)) return null;
+        throw _mediaError(resp.status);
+    }
+
+    let blob;
+    try {
+        blob = await resp.blob();
+    } catch (err) {
+        if (signal && signal.aborted) throw _abortError();
+        throw _mediaError(0);
+    }
+    if (signal && signal.aborted) throw _abortError();
+    return (blob && blob.size > 0) ? blob : null;
+}
+
+/**
+ * L'item porte-t-il une ÉDITION que /preview doit servir en priorité ?
+ * `has_edition` = version éditée miniPaint, `has_edits` = édition « .edt »
+ * héritée. Les deux sont rendues CÔTÉ SERVEUR : le pack n'a rien à recomposer.
+ * @param {object} image
+ * @returns {boolean}
+ */
+export function hasServerEdition(image) {
+    return !!(image && (image.has_edition || image.has_edits));
+}
+
 /** Taille d'affichage de vignette courante (state.ui.thumbnail_size). */
 function currentThumbSize() {
     try {
@@ -682,6 +815,20 @@ function currentThumbSize() {
 export function createRemoteSource(overrides = {}) {
     // Cache-buster des vignettes (benchmark interne / rechargement forcé).
     let _thumbnailCacheBuster = '';
+
+    /**
+     * Cache-buster EFFECTIF d'une vignette : le forçage explicite
+     * (`setThumbnailCacheBuster`) PRIME ; sinon la RÉVISION du média
+     * (`thumb_rev`, celle que `_media_json` met dans l'URL `thumb`) ; 0 ou
+     * absent → aucun buster (URL minimale, comportement d'avant).
+     * @param {object} image item normalisé
+     * @returns {string}
+     */
+    function thumbBusterOf(image) {
+        if (_thumbnailCacheBuster) return String(_thumbnailCacheBuster);
+        const rev = Number(image && image.thumb_rev);
+        return (Number.isFinite(rev) && rev > 0) ? String(rev) : '';
+    }
 
     function serverUrl() {
         if (overrides.serverUrl != null) return String(overrides.serverUrl).replace(/\/+$/, '');
@@ -733,7 +880,16 @@ export function createRemoteSource(overrides = {}) {
         id: REMOTE_SOURCE_ID,
         label: 'Server',
         capabilities: Object.freeze({
-            edit: false,          // pas d'édition serveur (l'éditeur reste fermé)
+            // ÉDITION (PHASE 4) : la version éditée miniPaint du serveur est
+            // accessible — l'outil externe (miniPaint) écrit par
+            // PUT /api/media/<id>/edition, réinitialise par DELETE et relit les
+            // calques par GET /project (cf. « ÉDITION EN LIGNE » en tête).
+            edit: true,
+            // Discriminant d'ÉCRITURE : true = l'écriture de la version éditée
+            // passe par l'API DISTANTE (Bearer, /api/media/<id>/edition) et
+            // JAMAIS par les routes locales /holaf/images/*. Absent côté local
+            // (fail-closed → routes locales, comportement historique).
+            remoteEdition: true,
             // ── ÉCRITURES (P2) : trois capacités pilotent TOUTE l'UI ───────
             // Corbeille/restauration/tags sont servis par l'API online
             // (POST /api/media/delete|restore|tags) : l'UI se réactive donc par
@@ -987,7 +1143,7 @@ export function createRemoteSource(overrides = {}) {
             const size = snapThumbSize(thumbSize(opts));
             const url = new URL(`${serverUrl()}/api/${REMOTE_ENDPOINTS.thumbnail(id)}`);
             url.searchParams.set('size', String(size));
-            const buster = (opts.cacheBuster !== undefined) ? opts.cacheBuster : _thumbnailCacheBuster;
+            const buster = (opts.cacheBuster !== undefined) ? opts.cacheBuster : thumbBusterOf(image);
             if (buster) url.searchParams.set('v', String(buster));
             return url.href;
         },
@@ -1001,7 +1157,8 @@ export function createRemoteSource(overrides = {}) {
         loadThumbnail(image, { signal = undefined, priority = undefined, size = undefined } = {}) {
             const id = (image && image.server_id != null) ? image.server_id : serverIdFromPath(image && image.path_canon);
             let path = `${REMOTE_ENDPOINTS.thumbnail(id)}?size=${snapThumbSize(thumbSize({ size }))}`;
-            if (_thumbnailCacheBuster) path += `&v=${encodeURIComponent(_thumbnailCacheBuster)}`;
+            const buster = thumbBusterOf(image);
+            if (buster) path += `&v=${encodeURIComponent(buster)}`;
             return remoteGet(path, { raw: true, signal });
         },
 
@@ -1034,12 +1191,16 @@ export function createRemoteSource(overrides = {}) {
 
         // ── Média / infos (étape 4) ───────────────────────────────────────
         /**
-         * URL du média plein écran. Pour une IMAGE, récupère le binaire ORIGINAL
-         * via le bridge (Bearer) et renvoie `{ url, revoke }` : `url` = objectURL,
+         * URL du média plein écran. Pour une IMAGE, récupère le binaire via le
+         * bridge (Bearer) et renvoie `{ url, revoke }` : `url` = objectURL,
          * `revoke()` libère l'objectURL (à appeler au changement d'image / à la
-         * fermeture par l'hôte). Pour un VIDÉO/AUDIO, REFUSE avant tout fetch
-         * (lecture désactivée en phase 1) — l'hôte ne l'appelle d'ailleurs jamais
-         * pour ces formats (capability mediaPlayback:false).
+         * fermeture par l'hôte). Route choisie : `/api/media/<id>/preview` quand
+         * l'item porte une édition (`has_edition` ou `has_edits`) — priorité
+         * serveur éditée > « .edt » > original — avec repli sur `/download`
+         * (202/404/503 ou blob vide) ; sinon `/download` (original). Pour un
+         * VIDÉO/AUDIO, REFUSE avant tout fetch (lecture désactivée en phase 1) —
+         * l'hôte ne l'appelle d'ailleurs jamais pour ces formats (capability
+         * mediaPlayback:false).
          *
          * Erreurs typées (HolafFetchError) : status 401/403 (jeton), 404
          * (introuvable), 0 (réseau) ; annulation = AbortError (signal).
@@ -1052,7 +1213,15 @@ export function createRemoteSource(overrides = {}) {
                 // Vidéo/audio : AUCUN téléchargement du binaire complet (plein écran).
                 throw new HolafFetchError('lecture vidéo/audio indisponible en mode serveur', { status: -1 });
             }
-            const blob = await _downloadOriginalBlob(image, { signal });
+            // IMAGE ÉDITÉE (version éditée miniPaint ou « .edt ») : /preview
+            // d'abord — c'est la route qui applique la priorité serveur
+            // éditée > .edt > original. Repli honnête sur /download si elle ne
+            // peut rien rendre (202/404/503) ; sinon l'original, inchangé.
+            let blob = null;
+            if (hasServerEdition(image)) {
+                blob = await _downloadPreviewBlob(image, { signal });
+            }
+            if (!blob) blob = await _downloadOriginalBlob(image, { signal });
             const url = URL.createObjectURL(blob);
             return { url, revoke: () => { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } } };
         },
@@ -1240,6 +1409,85 @@ export function createRemoteSource(overrides = {}) {
         /** Alias du vocabulaire de la brique (`ACTION_CAPABILITIES.setTags`). */
         setTags(paths, delta) {
             return provider.updateTags(paths, delta);
+        },
+
+        // ── ÉDITION EN LIGNE (PHASE 4) ──────────────────────────────────────────
+        /**
+         * Enregistre la VERSION ÉDITÉE d'un média : `PUT /api/media/<id>/edition`
+         * (multipart : `data` = rendu de l'outil, `ext` = .png|.jpg|.webp,
+         * `project` = projet à calques miniPaint, optionnel).
+         *
+         * Le Bearer du pack est injecté par le bridge (auth `bearer`) et
+         * HolafFetch laisse passer le `FormData` TEL QUEL : aucun `Content-Type`
+         * JSON n'est forcé, la frontière multipart est posée par le navigateur.
+         * La route exige le propriétaire du jeton (`_media_owner_guard`).
+         *
+         * L'ORIGINAL n'est JAMAIS écrasé : le serveur attache un fichier édité
+         * au média, incrémente `thumb_rev` et renvoie `_media_json` à jour
+         * (`has_edits`, `has_edition`, `has_project`, `thumb_rev`, `thumb`).
+         *
+         * @param {string} pathCanon clé métier `srv:<id>`
+         * @param {{blob?: Blob, ext?: string, project?: Blob|null, filename?: string}} payload
+         * @returns {Promise<object|null>} `_media_json` du média à jour
+         */
+        async saveEdition(pathCanon, { blob = null, ext = '', project = null, filename = '' } = {}) {
+            const id = serverIdFromPath(pathCanon);
+            if (id == null) throw _mediaError(404);
+            if (!blob || !(blob.size > 0)) {
+                throw new HolafFetchError(t('iv.mpNoBlob'), { status: -1 });
+            }
+            const dotExt = _dotExt(ext);
+            const fd = new FormData();
+            fd.append('data', blob, `${_editionStem(filename)}${dotExt}`);
+            if (dotExt) fd.append('ext', dotExt);
+            if (project) fd.append('project', project, `${_editionStem(filename)}.json`);
+            const data = await remoteRequest(REMOTE_ENDPOINTS.edition(id), { method: 'PUT', body: fd });
+            return data || null;
+        },
+
+        /**
+         * « Réinitialiser les modifications » : `DELETE /api/media/<id>/edition`.
+         * Le serveur efface le fichier édité ET son projet à calques : l'original
+         * redevient la source (l'original n'a jamais été touché).
+         *
+         * @param {string} pathCanon clé métier `srv:<id>`
+         * @returns {Promise<object|null>} `_media_json` du média à jour
+         */
+        async resetEdition(pathCanon) {
+            const id = serverIdFromPath(pathCanon);
+            if (id == null) throw _mediaError(404);
+            const data = await remoteDelete(REMOTE_ENDPOINTS.edition(id));
+            return data || null;
+        },
+
+        /**
+         * Projet à calques miniPaint du média : `GET /api/media/<id>/project`
+         * (JSON, `Cache-Control: no-store`) → la réouverture de l'outil repart
+         * des CALQUES et non du rendu aplati.
+         *
+         * @param {string} pathCanon clé métier `srv:<id>`
+         * @param {{signal?: AbortSignal}} [opts]
+         * @returns {Promise<Blob|null>} le JSON, ou `null` si la route n'en a pas
+         *   (404 `project_absent`, 503 `project_unavailable`) → repli sur l'image.
+         */
+        async resolveEditionProject(pathCanon, { signal = undefined } = {}) {
+            const id = serverIdFromPath(pathCanon);
+            if (id == null) return null;
+            if (signal && signal.aborted) throw _abortError();
+            const resp = await remoteGet(REMOTE_ENDPOINTS.project(id), { raw: true, signal }).catch((err) => {
+                if (signal && signal.aborted) throw _abortError();
+                throw err;
+            });
+            if (signal && signal.aborted) throw _abortError();
+            if (!resp) return null;
+            const status = resp.status;
+            if (status === 404 || status === 503) return null;
+            if (status !== 200) throw _mediaError(status);
+            let blob = null;
+            try { blob = await resp.blob(); }
+            catch (err) { if (signal && signal.aborted) throw _abortError(); throw _mediaError(0); }
+            if (signal && signal.aborted) throw _abortError();
+            return (blob && blob.size > 0) ? blob : null;
         },
 
         /**

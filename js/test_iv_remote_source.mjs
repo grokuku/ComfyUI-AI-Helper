@@ -14,11 +14,14 @@
 //   6. createThumbCache (strategy 'blob', capacity 1000, concurrence 4-6) ;
 //   7. fetchFilterOptions (dossiers → {path,count}, tags, formats vide) ;
 //   8. non supporté → null / no-op ; resolveMediaUrl/resolveInfo → fail-fast ;
+//  11. ÉDITION EN LIGNE (phase 4) : /preview préféré dès qu'une édition existe
+//      (+ repli /download sur 202/503/404), PUT multipart de /edition AVEC
+//      Bearer, DELETE /edition, GET /project, buster ?v=<thumb_rev> ;
 //   9. enregistrement CONDITIONNEL du provider (config serveur requise) ;
 //  10. bascule local→remote (garde-fou étape 1) → PAGE_SIZE passe à 200, la
 //      grille se remplit de médias serveur et les vignettes sont demandées avec
 //      le bon size + Authorization (grille réelle, jsdom) ;
-//  11. contrôles négatifs (snap vers le bas, mapping absent, provider sans config).
+//  12. contrôles négatifs (snap vers le bas, mapping absent, provider sans config).
 //
 // jsdom est résolu par le loader partagé ; introuvable = SKIP bruyant (exit 2).
 import assert from "node:assert";
@@ -126,7 +129,11 @@ assert.strictEqual(norm.format, "PNG", "format = extension MAJUSCULE");
 assert.strictEqual(norm.mtime, Date.parse("2024-05-01T10:00:00Z") / 1000, "mtime dérivé de created_at");
 assert.strictEqual(norm.size_bytes, 1234);
 assert.strictEqual(norm.is_trashed, true, "trashed → is_trashed");
-assert.strictEqual(norm.has_edit_file, false, "pas d'édition serveur");
+assert.strictEqual(norm.has_edit_file, false, "sans has_edits : has_edit_file false");
+assert.strictEqual(norm.has_edits, false, "has_edits mappé (faux ici)");
+assert.strictEqual(norm.has_edition, false, "has_edition mappé (faux ici)");
+assert.strictEqual(norm.has_project, false, "has_project mappé (faux ici)");
+assert.strictEqual(norm.thumb_rev, 0, "thumb_rev absent → 0");
 assert.strictEqual(norm.kind, "image");
 assert.strictEqual(norm.favorite, false);
 assert.deepStrictEqual(norm.tags, ["x"]);
@@ -138,6 +145,25 @@ assert.strictEqual(norm.duration_ms, null);
 assert.strictEqual(norm.codec, null);
 assert.strictEqual(norm.created_at, "2024-05-01T10:00:00Z");
 assert.strictEqual(norm.server_status, "trashed");
+
+// PHASE 4 — l'état d'édition RÉEL du serveur est mappé (plus de `false` en dur) :
+// has_edits (`.edt` hérité) → has_edit_file (miroir local) ET has_edits ;
+// has_edition (version éditée miniPaint) ; has_project (calques) ; thumb_rev.
+const normEd = normalizeItem(mediaItem({
+    id: 43, filename: "ed.png",
+    has_edits: true, has_edition: true, has_project: true, thumb_rev: 7,
+}));
+assert.strictEqual(normEd.has_edits, true, "has_edits mappé");
+assert.strictEqual(normEd.has_edition, true, "has_edition mappé");
+assert.strictEqual(normEd.has_project, true, "has_project mappé");
+assert.strictEqual(normEd.thumb_rev, 7, "thumb_rev mappé (cache-buster de vignette)");
+assert.strictEqual(normEd.has_edit_file, true,
+    "has_edit_file = has_edits (miroir local du sidecar .edt → pastille d'édition)");
+const normMini = normalizeItem(mediaItem({ id: 44, filename: "mp.png", has_edition: true, thumb_rev: "3" }));
+assert.strictEqual(normMini.has_edition, true);
+assert.strictEqual(normMini.has_edit_file, false, "version éditée seule → has_edit_file false (has_edition porte le voyant)");
+assert.strictEqual(normMini.thumb_rev, 3, "thumb_rev numérique (chaîne serveur → nombre)");
+ok("normalisation : état d'édition serveur mappé (has_edits/has_edition/has_project/thumb_rev)");
 assert.strictEqual(extOfFilename("a/b/c.mp4"), "mp4", "extension sans point");
 assert.strictEqual(extOfFilename("noext"), "", "sans extension → ''");
 assert.strictEqual(mtimeFromCreatedAt("pas une date"), 0, "date illisible → 0");
@@ -277,7 +303,13 @@ src.setThumbnailCacheBuster("bench42");
 const tu4 = new URL(src.buildThumbnailUrl({ server_id: 5 }, { size: 256 }));
 assert.strictEqual(tu4.searchParams.get("v"), "bench42", "cache-buster ajouté");
 src.setThumbnailCacheBuster("");
-ok("buildThumbnailUrl : size snappé + cache-buster optionnel");
+// PHASE 4 : la RÉVISION serveur (`thumb_rev`) est le cache-buster de la vignette
+// (mutant M22 : sans elle, une vignette éditée resterait l'ancienne).
+const tu5 = new URL(src.buildThumbnailUrl({ server_id: 5, thumb_rev: 4 }, { size: 256 }));
+assert.strictEqual(tu5.searchParams.get("v"), "4", "thumb_rev → ?v=4");
+const tu6 = new URL(src.buildThumbnailUrl({ server_id: 5, thumb_rev: 0 }, { size: 256 }));
+assert.strictEqual(tu6.searchParams.get("v"), null, "thumb_rev 0 → aucun ?v= (URL minimale)");
+ok("buildThumbnailUrl : size snappé + cache-buster (forçage explicite OU thumb_rev)");
 
 /* ─── 5. loadThumbnail (raw → Response, Bearer, signal) ────────────────── */
 console.log("5. loadThumbnail");
@@ -343,7 +375,8 @@ console.log("8. Non supporté / fail-fast");
 assert.strictEqual(await src.fetchLastUpdateTime(), null, "pas de last-update-time (étape 6)");
 assert.strictEqual(await src.fetchThumbnailStats(), null, "pas de stats serveur");
 assert.strictEqual(await src.reportViewerActivity(true), null, "pas de heartbeat");
-assert.strictEqual(src.loadEdits, null, "pas d'édition serveur");
+assert.strictEqual(src.loadEdits, null,
+    "loadEdits null : les edits « .edt » sont rendus CÔTÉ SERVEUR (/preview)");
 assert.strictEqual(await src.prioritizeThumbnails(["srv:1"]), null, "priorisation = no-op");
 for (const m of ["runMetadataOperation", "extractMetadata", "injectMetadata", "prepareExport", "exportChunkUrl", "fetchExportChunk", "emptyTrashcan"]) {
     assert.strictEqual(src[m], null, `action ${m} = null (non supportée)`);
@@ -354,7 +387,9 @@ for (const m of ["deleteImages", "restoreImages", "updateTags", "setTags"]) {
 }
 assert.strictEqual(typeof src.resolveMediaUrl, "function", "resolveMediaUrl implémenté (étape 4)");
 assert.strictEqual(typeof src.resolveInfo, "function", "resolveInfo implémenté (étape 4)");
-assert.strictEqual(src.capabilities.edit, false);
+assert.strictEqual(src.capabilities.edit, true, "édition serveur (phase 4)");
+assert.strictEqual(src.capabilities.remoteEdition, true,
+    "l'écriture passe par l'API distante (JAMAIS par /holaf/images/*)");
 assert.strictEqual(src.capabilities.trash, true, "corbeille serveur (P2)");
 assert.strictEqual(src.capabilities.restore, true, "restauration serveur (P2)");
 assert.strictEqual(src.capabilities.tags, true, "écriture de tags serveur (P2)");
@@ -491,8 +526,175 @@ assert.strictEqual(GallerySource.activeId(), "local");
 assert.strictEqual(dataMod.PAGE_SIZE, 500, "PAGE_SIZE revenu à 500 en local (mode local inchangé)");
 ok("retour local : source et PAGE_SIZE (500) restaurés");
 
-/* ─── 11. Contrôles négatifs ───────────────────────────────────────────── */
-console.log("11. Contrôles négatifs");
+/* ─── 11. ÉDITION EN LIGNE (phase 4) ──────────────────────────────────── */
+console.log("11. Édition en ligne : preview préféré, PUT/DELETE édition, project, buster");
+{
+    const pngBytes = () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
+    const imageResponse = () => new Response(pngBytes(), { status: 200, headers: { "content-type": "image/png" } });
+
+    // (a) IMAGE ÉDITÉE : /preview est servi EN PRIORITÉ (mutant M21 : servir
+    //     encore /download après édition laisserait l'original s'afficher).
+    for (const flag of [{ has_edition: true }, { has_edits: true }]) {
+        captured.length = 0;
+        fetchRoutes = {
+            "/api/media/1/preview": () => imageResponse(),
+            "/api/media/1/download": () => imageResponse(),
+        };
+        const res = await src.resolveMediaUrl(normalizeItem(mediaItem({ id: 1, ...flag })), {});
+        assert.ok(String(res.url).startsWith("blob:"), "objectURL rendu");
+        const paths = captured.map((c) => new URL(c.url).pathname);
+        assert.ok(paths.some((p) => p.endsWith("/api/media/1/preview")),
+            `édition (${Object.keys(flag)[0]}) → /preview servi`);
+        assert.ok(!paths.some((p) => p.endsWith("/download")),
+            `édition (${Object.keys(flag)[0]}) → /download NON appelé (M21)`);
+        assert.strictEqual(captured.at(-1).init.headers.Authorization, `Bearer ${API_KEY}`,
+            "Bearer sur /preview");
+    }
+    ok("resolveMediaUrl : /preview servi dès qu'une édition existe (has_edition OU has_edits), avec Bearer");
+
+    // (b) SANS édition : /download (comportement inchangé, aucun /preview inutile).
+    captured.length = 0;
+    fetchRoutes = {
+        "/api/media/1/preview": () => imageResponse(),
+        "/api/media/1/download": () => imageResponse(),
+    };
+    await src.resolveMediaUrl(normalizeItem(mediaItem({ id: 1 })), {});
+    {
+        const paths = captured.map((c) => new URL(c.url).pathname);
+        assert.ok(paths.some((p) => p.endsWith("/api/media/1/download")), "sans édition → /download");
+        assert.ok(!paths.some((p) => p.endsWith("/preview")), "sans édition → aucun /preview");
+    }
+    ok("resolveMediaUrl : sans édition, /download seul (aucun appel d'aperçu inutile)");
+
+    // (c) Repli HONNÊTE : 202 (render_pending), 503 (render_failed /
+    //     edition_unavailable) et 404 → l'original est servi, jamais le JSON.
+    for (const status of [202, 503, 404]) {
+        captured.length = 0;
+        fetchRoutes = {
+            "/api/media/1/preview": () => new Response(
+                JSON.stringify({ code: "render_pending", status: "pending" }),
+                { status, headers: { "content-type": "application/json" } }),
+            "/api/media/1/download": () => imageResponse(),
+        };
+        const res = await src.resolveMediaUrl(normalizeItem(mediaItem({ id: 1, has_edition: true })), {});
+        const paths = captured.map((c) => new URL(c.url).pathname);
+        assert.ok(paths.some((p) => p.endsWith("/preview")), `préview tenté (${status})`);
+        assert.ok(paths.some((p) => p.endsWith("/download")), `repli /download sur ${status}`);
+        // Le blob servi est bien l'IMAGE (jamais le corps JSON du 202/503).
+        assert.ok(String(res.url).startsWith("blob:"));
+        assert.strictEqual(captured.at(-1).init.headers.Authorization, `Bearer ${API_KEY}`,
+            "Bearer sur le repli aussi");
+    }
+    ok("resolveMediaUrl : 202/503/404 sur /preview → repli /download (jamais un JSON servi comme image)");
+
+    // (d) 401/403 sur /preview : erreur typée (aucun repli silencieux).
+    captured.length = 0;
+    fetchRoutes = {
+        "/api/media/1/preview": () => new Response("nope", { status: 401 }),
+        "/api/media/1/download": () => imageResponse(),
+    };
+    await assert.rejects(() => src.resolveMediaUrl(normalizeItem(mediaItem({ id: 1, has_edition: true })), {}),
+        (e) => e.status === 401, "401 sur /preview → erreur typée 401");
+    assert.ok(!captured.some((c) => c.url.includes("/download")), "aucun repli sur 401");
+    ok("resolveMediaUrl : 401/403 → erreur typée (pas de repli silencieux)");
+
+    // (e) PUT /api/media/<id>/edition : multipart data + ext + project, Bearer,
+    //     FormData NON sérialisé en JSON (aucun Content-Type forcé) → mutant M19.
+    captured.length = 0;
+    fetchRoutes = {
+        "/api/media/12/edition": () => jsonResponse({
+            id: 12, has_edits: true, has_edition: true, has_project: true, thumb_rev: 5,
+        }),
+    };
+    const saved = await src.saveEdition("srv:12", {
+        blob: pngBytes(),
+        ext: ".png",
+        project: new Blob([JSON.stringify({ info: {}, layers: [] })], { type: "application/json" }),
+        filename: "chat.png",
+    });
+    {
+        const req = captured.at(-1);
+        assert.strictEqual(new URL(req.url).pathname, "/api/media/12/edition", "PUT /api/media/<id>/edition");
+        assert.strictEqual(req.init.method, "PUT", "méthode PUT (la route accepte PUT|POST)");
+        assert.strictEqual(req.init.headers.Authorization, `Bearer ${API_KEY}`, "Bearer du pack (M19)");
+        assert.ok(req.init.body instanceof FormData, "corps multipart (FormData)");
+        assert.strictEqual(req.init.body.get("ext"), ".png", "part ext");
+        assert.ok(req.init.body.get("data") instanceof Blob, "part data (le rendu)");
+        assert.ok(req.init.body.get("project") instanceof Blob, "part project (calques)");
+        assert.strictEqual(req.init.headers["Content-Type"], undefined,
+            "aucun Content-Type JSON forcé (frontière multipart posée par le navigateur)");
+        assert.strictEqual(saved.thumb_rev, 5, "le retour _media_json est rendu à l'appelant");
+        assert.strictEqual(saved.has_edition, true);
+    }
+    // Sans project : la part « project » est absente (l'ancien projet est oublié).
+    captured.length = 0;
+    await src.saveEdition("srv:12", { blob: pngBytes(), ext: "png", filename: "chat.png" });
+    assert.strictEqual(captured.at(-1).init.body.get("project"), null, "project absent quand aucun calque");
+    assert.strictEqual(captured.at(-1).init.body.get("ext"), ".png", "ext normalisée avec son point");
+    ok("saveEdition : PUT multipart (data/ext/project) AVEC Bearer, FormData brut, retour _media_json");
+
+    // (f) DELETE /api/media/<id>/edition : « Réinitialiser les modifications ».
+    captured.length = 0;
+    fetchRoutes = {
+        "/api/media/12/edition": () => jsonResponse({
+            id: 12, has_edits: false, has_edition: false, has_project: false, thumb_rev: 6,
+        }),
+    };
+    const reset = await src.resetEdition("srv:12");
+    {
+        const req = captured.at(-1);
+        assert.strictEqual(new URL(req.url).pathname, "/api/media/12/edition");
+        assert.strictEqual(req.init.method, "DELETE", "DELETE /api/media/<id>/edition");
+        assert.strictEqual(req.init.headers.Authorization, `Bearer ${API_KEY}`, "Bearer sur le DELETE");
+        assert.strictEqual(reset.has_edition, false, "retour : has_edition false");
+        assert.strictEqual(reset.thumb_rev, 6, "thumb_rev incrémenté par le serveur");
+    }
+    ok("resetEdition : DELETE /api/media/<id>/edition avec Bearer, retour _media_json");
+
+    // (g) GET /api/media/<id>/project : projet à calques (200) ou null (404/503).
+    captured.length = 0;
+    fetchRoutes = { "/api/media/12/project": () => jsonResponse({ info: {}, layers: [{ id: 1 }] }) };
+    const proj = await src.resolveEditionProject("srv:12");
+    assert.ok(proj instanceof Blob && proj.size > 0, "projet à calques rendu en Blob");
+    assert.strictEqual(new URL(captured.at(-1).url).pathname, "/api/media/12/project");
+    assert.strictEqual(captured.at(-1).init.headers.Authorization, `Bearer ${API_KEY}`, "Bearer sur /project");
+    for (const status of [404, 503]) {
+        fetchRoutes = { "/api/media/12/project": () => jsonResponse({ code: "project_absent" }, status) };
+        assert.strictEqual(await src.resolveEditionProject("srv:12"), null,
+            `${status} sur /project → null (repli image)`);
+    }
+    fetchRoutes = { "/api/media/12/project": () => new Response("nope", { status: 401 }) };
+    await assert.rejects(() => src.resolveEditionProject("srv:12"), (e) => e.status === 401,
+        "401 sur /project → erreur typée");
+    ok("resolveEditionProject : GET /project (Bearer) → Blob ; 404/503 → null ; 401 → erreur typée");
+
+    // (h) loadThumbnail porte le cache-buster thumb_rev (mutant M22).
+    captured.length = 0;
+    fetchRoutes = { "/thumbnail": thumbResponse };
+    await src.loadThumbnail({ server_id: 5, thumb_rev: 9 }, {});
+    {
+        const u = new URL(captured.at(-1).url);
+        assert.strictEqual(u.searchParams.get("v"), "9", "loadThumbnail : ?v=<thumb_rev>");
+        assert.strictEqual(u.searchParams.get("size"), "256");
+    }
+    captured.length = 0;
+    await src.loadThumbnail({ server_id: 5, thumb_rev: 0 }, {});
+    assert.strictEqual(new URL(captured.at(-1).url).searchParams.get("v"), null,
+        "sans révision : aucun ?v=" );
+    ok("loadThumbnail : cache-buster = thumb_rev (vignette éditée rechargée)");
+
+    // (i) Endpoints exposés (le volet miniPaint s'appuie dessus).
+    assert.strictEqual(remoteMod.REMOTE_ENDPOINTS.preview(3), "media/3/preview");
+    assert.strictEqual(remoteMod.REMOTE_ENDPOINTS.project(3), "media/3/project");
+    assert.strictEqual(remoteMod.REMOTE_ENDPOINTS.edition(3), "media/3/edition");
+    assert.strictEqual(remoteMod.hasServerEdition({ has_edition: true }), true);
+    assert.strictEqual(remoteMod.hasServerEdition({ has_edits: true }), true);
+    assert.strictEqual(remoteMod.hasServerEdition({}), false);
+    ok("REMOTE_ENDPOINTS : preview/project/edition + hasServerEdition");
+}
+
+/* ─── 12. Contrôles négatifs ───────────────────────────────────────────── */
+console.log("12. Contrôles négatifs");
 // (a) snap vers le bas → rouge : la valeur 129 doit être 256, jamais 128.
 assert.notStrictEqual(snapThumbSize(129), 128);
 // (b) mapping absent → rouge : path_canon doit être srv:<id> (pas l'id brut).

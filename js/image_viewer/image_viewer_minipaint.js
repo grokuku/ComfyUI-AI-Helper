@@ -38,11 +38,28 @@
  * de l'image est mis à jour sur place (has_edition / edit_rev) et la vignette
  * est rafraîchie avec le nouveau cache-buster `?mtime=<hash>_<rev>`.
  *
- * « Réinitialiser la version éditée » (`DELETE /holaf/images/edition`) supprime
+ * "Réinitialiser la version éditée" (`DELETE /holaf/images/edition`) supprime
  * le fichier édité ET le projet à calques : l'original redevient la source.
  * Le bouton n'est JAMAIS un bouton mort : désactivé + expliqué (`title`) quand
  * le paquet miniPaint n'est pas installé, quand l'image n'est pas une image,
  * ou quand aucune version éditée n'existe.
+ *
+ * ── PHASE 4 : SOURCE SERVEUR (galerie AI-Helper) ───────────────────────────
+ * Le même volet fonctionne quand la source active est le serveur AI-Helper.
+ * La CAPACITÉ `remoteEdition` du provider (et non une identité de source)
+ * choisit le canal d'écriture :
+ *
+ *   - source de l'image : `GallerySource.active().resolveMediaUrl(item)` —
+ *     `/api/media/<id>/preview` (priorité éditée > .edt > original) ou
+ *     `/download`, toujours AVEC le Bearer, puis libération de l'objectURL ;
+ *   - réouverture : `GET /api/media/<id>/project` (projet à calques) ;
+ *   - `on_save` : `PUT /api/media/<id>/edition` (multipart `data` + `ext` +
+ *     `project`) via le transport du pack (Bearer, FormData non sérialisé) ;
+ *     le retour `_media_json` est APPLIQUÉ localement (has_edition, has_edits,
+ *     has_project, thumb_rev) puis la vignette et la vue sont rafraîchies ;
+ *   - « Réinitialiser » : `DELETE /api/media/<id>/edition`.
+ * En mode serveur, AUCUN appel `/holaf/images/*` n'est émis ; en local, les
+ * routes `/holaf/images/{edition,project}` restent utilisées telles quelles.
  * ----------------------------------------------------------------------------
  */
 
@@ -263,6 +280,30 @@ function _updateImageState(pathCanon, patch) {
     if (mp.item && mp.item.path_canon === pathCanon) Object.assign(mp.item, patch);
     if (mp.viewer && mp.viewer.gallery && typeof mp.viewer.gallery.refreshThumbnail === 'function') {
         mp.viewer.gallery.refreshThumbnail(pathCanon);
+    }
+    _refreshCurrentView(pathCanon);
+}
+
+/**
+ * Re-rend la VUE courante (zoom / plein écran) quand elle porte l'image dont
+ * l'édition vient de changer : sans cela la vue garderait l'ancienne source
+ * (original ou édition précédente) jusqu'à la prochaine navigation.
+ *
+ * Les deux entrées de l'hôte sont OPTIONNELLES (harnais de test, vue non
+ * ouverte) : sans elles on ne fait rien — jamais d'erreur.
+ */
+function _refreshCurrentView(pathCanon) {
+    const viewer = mp.viewer;
+    if (!viewer) return;
+    const s = imageViewerState.getState();
+    if (!s) return;
+    const mode = (s.ui && s.ui.view_mode) || '';
+    const active = s.activeImage;
+    if (!active || active.path_canon !== pathCanon) return;
+    if (mode === 'zoom' && typeof viewer._showZoomedView === 'function') {
+        viewer._showZoomedView(active);
+    } else if (mode === 'fullscreen' && typeof viewer._showFullscreenView === 'function') {
+        viewer._showFullscreenView(active);
     }
 }
 
@@ -603,21 +644,80 @@ export function watchTick() {
 
 // ── Pousser l'image dans l'outil ───────────────────────────────────────────
 
-/** URL du projet à calques du média (source de la ré-édition). */
+/** URL du projet à calques du média (source de la ré-édition) — routes LOCALES. */
 export function minipaintProjectUrl(pathCanon) {
     return `${PROJECT_ENDPOINT}?path_canon=${encodeURIComponent(pathCanon)}`;
 }
 
-/** URL (same-origin) de l'image à pousser : média de la source ACTIVE. */
-async function _resolveSourceUrl(item) {
+/**
+ * Provider de la source ACTIVE quand l'écriture de la version éditée passe par
+ * l'API DISTANTE (capacité `remoteEdition`), sinon `null` → routes locales
+ * `/holaf/images/edition` (comportement historique).
+ *
+ * Aucune identité de source n'est testée en dur : c'est la CAPACITÉ qui décide
+ * (une source sans `remoteEdition` garde les routes locales). En mode serveur,
+ * la capacité `edit` vaut true et l'écriture se fait par
+ * `PUT /api/media/<id>/edition` AVEC le Bearer du pack (`saveEdition`).
+ * @returns {object|null}
+ */
+function _remoteEditionProvider() {
+    let provider = null;
+    try { provider = GallerySource.active(); } catch (e) { return null; }
+    const caps = (provider && provider.capabilities) || {};
+    if (caps.remoteEdition !== true) return null;
+    if (typeof provider.saveEdition !== 'function') return null;
+    return provider;
+}
+
+/**
+ * Télécharge le blob de l'IMAGE à pousser via la source ACTIVE
+ * (`resolveMediaUrl`), en libérant l'objectURL éventuel (source distante :
+ * `{ url, revoke }`) APRÈS lecture — aucune fuite de blob.
+ */
+async function _fetchActiveSourceBlob(item) {
     const provider = GallerySource.active();
     let resolved = provider.resolveMediaUrl(item);
     if (resolved && typeof resolved.then === 'function') resolved = await resolved;
-    if (resolved && typeof resolved === 'object') resolved = resolved.url;
-    if (typeof resolved !== 'string' || !resolved) {
+    let url = resolved;
+    let revoke = null;
+    if (resolved && typeof resolved === 'object') {
+        url = resolved.url;
+        revoke = (typeof resolved.revoke === 'function') ? resolved.revoke : null;
+    }
+    if (typeof url !== 'string' || !url) {
+        if (revoke) { try { revoke(); } catch (e) { /* ignoré */ } }
         throw new Error(t('iv.mpNoBlob'));
     }
-    return resolved;
+    try {
+        const res = await fetch(url, { credentials: 'same-origin' });
+        if (!res || res.status !== 200) {
+            throw new Error(t('iv.mpFetchFailed', { status: res ? res.status : '?' }));
+        }
+        return await res.blob();
+    } finally {
+        if (revoke) { try { revoke(); } catch (e) { /* ignoré */ } }
+    }
+}
+
+/**
+ * Projet à calques du média (source de la ré-édition) : `GET /project` distant
+ * quand la source écrit en ligne, sinon `GET /holaf/images/project` local.
+ * @returns {Promise<Blob|null>} `null` quand il n'y en a pas (repli image).
+ */
+async function _fetchEditionProject(item) {
+    const provider = _remoteEditionProvider();
+    if (provider) {
+        if (typeof provider.resolveEditionProject !== 'function') return null;
+        const blob = await provider.resolveEditionProject(item.path_canon);
+        return (blob && blob.size > 0) ? blob : null;
+    }
+    const res = await fetch(minipaintProjectUrl(item.path_canon), {
+        credentials: 'same-origin',
+        cache: 'no-store',
+    });
+    if (!res || res.status !== 200) return null; // 404 project_absent → repli
+    const blob = await res.blob();
+    return (blob && blob.size > 0) ? blob : null;
 }
 
 function _makeFile(blob, name, type) {
@@ -631,28 +731,24 @@ function _makeFile(blob, name, type) {
 
 /**
  * Télécharge la source à pousser : le PROJET À CALQUES d'abord (quand une
- * version éditée existe : la ré-édition repart des calques), sinon l'IMAGE
- * `/holaf/images/full` — qui sert déjà la version éditée si elle existe, sinon
- * l'original. Jamais `/view`, jamais une URL cross-origin.
+ * version éditée existe : la ré-édition repart des calques), sinon l'IMAGE de
+ * la source ACTIVE (`resolveMediaUrl`) — /holaf/images/full en local (qui sert
+ * déjà la version éditée si elle existe), /api/media/<id>/preview en serveur
+ * (priorité éditée > .edt > original) avec repli /download. Jamais `/view`,
+ * jamais une URL cross-origin.
  */
 export async function fetchSource(item) {
     if (item && item.has_edition) {
-        const res = await fetch(minipaintProjectUrl(item.path_canon), {
-            credentials: 'same-origin',
-            cache: 'no-store',
-        });
-        if (res && res.status === 200) {
-            const blob = await res.blob();
-            return { blob: _makeFile(blob, _stem(item.filename) + '.json', 'application/json'), project: true };
+        const project = await _fetchEditionProject(item);
+        if (project) {
+            return {
+                blob: _makeFile(project, _stem(item.filename) + '.json', 'application/json'),
+                project: true,
+            };
         }
-        // 404 project_absent → repli silencieux sur l'image.
+        // Aucun projet (404 project_absent) → repli silencieux sur l'image.
     }
-    const url = await _resolveSourceUrl(item);
-    const res = await fetch(url, { credentials: 'same-origin' });
-    if (!res || res.status !== 200) {
-        throw new Error(t('iv.mpFetchFailed', { status: res ? res.status : '?' }));
-    }
-    const blob = await res.blob();
+    const blob = await _fetchActiveSourceBlob(item);
     const ext = minipaintExtForType(blob.type) || _extFromName(item.filename) || '.png';
     const name = _stem(item.filename) + ext;
     return { blob: _makeFile(blob, name, blob.type || 'image/png'), project: false };
@@ -710,6 +806,47 @@ function _exportProject(api) {
     });
 }
 
+/**
+ * Patch d'état après un enregistrement LOCAL (`POST /holaf/images/edition`) :
+ * l'image porte une version éditée, la révision locale (`edit_rev`) incrémente
+ * le cache-buster `?mtime=<hash>_<rev>`.
+ */
+function _localSavePatch(data, item) {
+    const rev = (data && typeof data.edit_rev === 'number') ? data.edit_rev : ((item && item.edit_rev || 0) + 1);
+    return { has_edition: 1, edit_rev: rev };
+}
+
+/**
+ * Patch d'état après un enregistrement DISTANT (`PUT /api/media/<id>/edition`) :
+ * le serveur renvoie `_media_json` à jour. On applique SON `thumb_rev` (c'est
+ * lui le cache-buster `?v=` de la vignette distante), `has_edition`,
+ * `has_edits` et `has_project`.
+ */
+function _remoteSavePatch(data, item) {
+    const rev = Number(data && data.thumb_rev);
+    const fallback = Number((item && item.thumb_rev) || 0);
+    return {
+        has_edition: 1,
+        has_edits: (data && data.has_edits != null) ? (data.has_edits ? 1 : 0) : 1,
+        has_project: !!(data && data.has_project),
+        thumb_rev: (Number.isFinite(rev) && rev > 0) ? rev : (Number.isFinite(fallback) ? fallback : 0),
+    };
+}
+
+/** Patch d'état après une RÉINITIALISATION distante (`DELETE /edition`). */
+function _remoteResetPatch(data, item) {
+    const rev = Number(data && data.thumb_rev);
+    const fallback = Number((item && item.thumb_rev) || 0);
+    return {
+        has_edition: 0,
+        has_project: false,
+        // Un « .edt » hérité peut subsister après le retrait de la version
+        // éditée : l'état vient du serveur, jamais d'une supposition.
+        has_edits: (data && data.has_edits != null) ? (data.has_edits ? 1 : 0) : 0,
+        thumb_rev: (Number.isFinite(rev) && rev > 0) ? rev : (Number.isFinite(fallback) ? fallback : 0),
+    };
+}
+
 async function _onSave(file) {
     const item = mp.item;
     mp.saving = true;
@@ -725,32 +862,47 @@ async function _onSave(file) {
         }
 
         const stem = _stem(item.filename);
-        const fd = new FormData();
-        fd.append('path_canon', item.path_canon);
-        fd.append('ext', v.ext);
-        fd.append('data', v.blob, stem + v.ext);
-        if (project) fd.append('project', project, stem + '.json');
+        const remote = _remoteEditionProvider();
+        let data = null;
+        if (remote) {
+            // SOURCE SERVEUR : l'écriture passe par l'API DISTANTE (Bearer) —
+            // PUT /api/media/<id>/edition multipart data + ext + project.
+            // AUCUN appel /holaf/images/* en mode serveur.
+            data = await remote.saveEdition(item.path_canon, {
+                blob: v.blob,
+                ext: v.ext,
+                project,
+                filename: item.filename,
+            });
+            if (data && data.error) throw new Error(String(data.error));
+            _updateImageState(item.path_canon, _remoteSavePatch(data, item));
+        } else {
+            const fd = new FormData();
+            fd.append('path_canon', item.path_canon);
+            fd.append('ext', v.ext);
+            fd.append('data', v.blob, stem + v.ext);
+            if (project) fd.append('project', project, stem + '.json');
 
-        const res = await fetch(EDITION_ENDPOINT, {
-            method: 'POST',
-            credentials: 'same-origin',
-            body: fd,
-        });
-        const data = await _jsonOf(res);
-        if (!res.ok || (data && data.status === 'error')) {
-            const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
-            throw new Error(message);
+            const res = await fetch(EDITION_ENDPOINT, {
+                method: 'POST',
+                credentials: 'same-origin',
+                body: fd,
+            });
+            data = await _jsonOf(res);
+            if (!res.ok || (data && data.status === 'error')) {
+                const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+                throw new Error(message);
+            }
+            // Retour LOCAL : l'image porte désormais une version éditée.
+            _updateImageState(item.path_canon, _localSavePatch(data, item));
         }
 
-        // Retour LOCAL : l'image porte désormais une version éditée.
-        const rev = (data && typeof data.edit_rev === 'number') ? data.edit_rev : ((item.edit_rev || 0) + 1);
-        _updateImageState(item.path_canon, { has_edition: 1, edit_rev: rev });
         mp.saving = false;
         _setOverlayBanner(null);
         _setOverlayState('');
         _toast(t('iv.mpSaved'), 'success');
         refreshButtons();
-        return data || { status: 'ok', edit_rev: rev };
+        return data || { status: 'ok' };
     } catch (err) {
         mp.saving = false;
         const message = (err && err.message) ? err.message : String(err || '?');
@@ -782,7 +934,11 @@ async function _confirmReset() {
     return true;
 }
 
-/** « Réinitialiser la version éditée » : `DELETE /holaf/images/edition`. */
+/**
+ * « Réinitialiser la version éditée » : `DELETE /holaf/images/edition` en local,
+ * `DELETE /api/media/<id>/edition` (Bearer) en source serveur. Dans les deux
+ * cas l'original redevient la source : il n'a JAMAIS été écrasé.
+ */
 export async function resetEdition() {
     const item = _activeImage();
     if (!item || !item.path_canon || !item.has_edition) {
@@ -791,19 +947,27 @@ export async function resetEdition() {
     }
     if (!(await _confirmReset())) return false;
     try {
-        const res = await fetch(EDITION_ENDPOINT, {
-            method: 'DELETE',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path_canon: item.path_canon }),
-        });
-        const data = await _jsonOf(res);
-        if (!res.ok || (data && data.status === 'error')) {
-            const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
-            throw new Error(message);
+        const remote = _remoteEditionProvider();
+        if (remote) {
+            // SOURCE SERVEUR : aucune route locale /holaf/images/*.
+            if (typeof remote.resetEdition !== 'function') throw new Error(t('iv.mpUnavailable'));
+            const data = await remote.resetEdition(item.path_canon);
+            _updateImageState(item.path_canon, _remoteResetPatch(data, item));
+        } else {
+            const res = await fetch(EDITION_ENDPOINT, {
+                method: 'DELETE',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path_canon: item.path_canon }),
+            });
+            const data = await _jsonOf(res);
+            if (!res.ok || (data && data.status === 'error')) {
+                const message = (data && (data.error || data.message)) || `HTTP ${res.status}`;
+                throw new Error(message);
+            }
+            const rev = (data && typeof data.edit_rev === 'number') ? data.edit_rev : ((item.edit_rev || 0) + 1);
+            _updateImageState(item.path_canon, { has_edition: 0, edit_rev: rev });
         }
-        const rev = (data && typeof data.edit_rev === 'number') ? data.edit_rev : ((item.edit_rev || 0) + 1);
-        _updateImageState(item.path_canon, { has_edition: 0, edit_rev: rev });
         _toast(t('iv.mpResetDone'), 'success');
         refreshButtons();
         return true;

@@ -17,7 +17,12 @@
  *     sérialisation du workflow ; ils sont MASQUÉS à l'écran (``widget.hidden``
  *     ET ``widget.options.hidden``, sans toucher au type ni à ``serialize``) ;
  *   - un seul DOM widget ``aih_image_canvas_ui`` (``serialize:false``) affiche
- *     3 lignes compactes + l'aperçu en bas (hauteur qui suit ``node.size``) ;
+ *     3 lignes compactes + l'aperçu en bas. Il est « growable » : il DÉCLARE
+ *     une hauteur minimale/maximale CONSTANTES (getMinHeight/getMaxHeight) et
+ *     ne surcharge JAMAIS ``computeSize`` — la hauteur de l'aperçu est la part
+ *     d'espace libre que le frontend lui attribue, jamais une valeur relue de
+ *     ``node.size`` (sinon boucle : le widget demande la hauteur de la node →
+ *     LiteGraph agrandit la node → le widget redemande, indéfiniment) ;
  *   - « Edit image » : résolution cible → image existante (ou canvas blanc
  *     opaque) → ``window.open`` sur ``/minipaint/`` (same-origin), avec repli
  *     en overlay iframe sandboxé si le navigateur bloque la fenêtre ;
@@ -76,8 +81,13 @@ const t = (key, params) => {
     // Nom de BASE d'une image de node (miroir de aih/node_image.py NAME_RE).
     const NAME_RX = /^[A-Za-z0-9_-]{1,64}\.png$/;
 
-    // Hauteur minimale de la zone DOM widget (3 lignes + aperçu minimal).
-    const MIN_DOM_HEIGHT = 132;
+    // Hauteur minimale DÉCLARÉE de la zone DOM widget (3 lignes + aperçu
+    // minimal). C'est une CONSTANTE : c'est la seule hauteur que le frontend
+    // lit pour dimensionner la ligne du widget (getMinHeight).
+    const MIN_DOM_HEIGHT = 160;
+    // Plafond de la zone (l'aperçu cesse de grandir au-delà, même si
+    // l'utilisateur étire la node démesurément).
+    const MAX_DOM_HEIGHT = 1024;
 
     // ── Petits utilitaires ───────────────────────────────────────────────
 
@@ -789,11 +799,6 @@ const t = (key, params) => {
         markDirty(node);
     }
 
-    function domHeight(node) {
-        const total = (node.size && node.size[1]) || 240;
-        return Math.max(MIN_DOM_HEIGHT, total - titleBarHeight() - 8);
-    }
-
     function buildDom(node) {
         if (uiOf(node)) return uiOf(node);
 
@@ -917,7 +922,9 @@ const t = (key, params) => {
         row3.appendChild(resetButton);
         row3.appendChild(status);
 
-        // ── Aperçu (hauteur libre, en BAS de la node) ──
+        // ── Aperçu : en BAS de la node, dans la part d'espace libre restante
+        // (hauteur bornée par getMinHeight / getMaxHeight ; l'image est en
+        // object-fit: contain, donc jamais de débordement) ──
         const previewBox = document.createElement("div");
         Object.assign(previewBox.style, {
             position: "relative", width: "100%", flex: "1 1 auto", minHeight: "40px",
@@ -996,6 +1003,7 @@ const t = (key, params) => {
                             serialize: false,
                             hideOnZoom: false,
                             getMinHeight: () => MIN_DOM_HEIGHT,
+                            getMaxHeight: () => MAX_DOM_HEIGHT,
                         });
                         const domWidget = (typeof domWidgetIdx === "number")
                             ? node.widgets[domWidgetIdx]
@@ -1004,10 +1012,15 @@ const t = (key, params) => {
                             domWidget.serialize = false;
                             domWidget.options = domWidget.options || {};
                             domWidget.options.serialize = false;
-                            domWidget.computeSize = function (width) {
-                                const w = width || (node.size && node.size[0]) || 240;
-                                return [w, domHeight(node)];
-                            };
+                            // ⚠️ AUCUN ``computeSize`` ici. Un ``computeSize`` dont la
+                            // valeur relit ``node.size`` crée une boucle : LiteGraph
+                            // (LGraphNode._arrangeWidgets) compare la fin du dernier
+                            // widget à la hauteur de la node et appelle setSize dès
+                            // qu'elle dépasse → la node grandit de la barre de titre
+                            // + des slots à CHAQUE frame. Sans ``computeSize``, le
+                            // widget suit le chemin « growable » du frontend :
+                            // hauteur = part de l'espace libre, bornée par
+                            // getMinHeight / getMaxHeight (constantes).
                         }
 
                         // Le wrapper créé par addDOMWidget DOIT être en
@@ -1067,17 +1080,12 @@ const t = (key, params) => {
                             setStatus(node, t("ic.missing"));
                         });
 
-                        // 7. Taille : la hauteur du DOM suit celle de la node.
-                        const applyHeight = () => {
-                            ui.container.style.height = domHeight(node) + "px";
-                        };
-                        const originalOnResize = node.onResize;
-                        node.onResize = function () {
-                            const res = originalOnResize ? originalOnResize.apply(this, arguments) : undefined;
-                            applyHeight();
-                            return res;
-                        };
-                        setTimeout(applyHeight, 50);
+                        // 7. Taille : AUCUN pilotage JS de la hauteur. Le conteneur
+                        // reste en ``height: 100%`` de la ligne allouée par le
+                        // frontend (ComfyUI dimensionne le wrapper du DOM widget à
+                        // partir de getMinHeight/getMaxHeight). Écrire ici une
+                        // hauteur en px déduite de ``node.size`` rendrait la boucle
+                        // de rétroaction possible à nouveau.
 
                         // 8. Nettoyage au retrait de la node (aucun minuteur orphelin).
                         const originalOnRemoved = node.onRemoved;

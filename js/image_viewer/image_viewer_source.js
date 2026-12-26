@@ -36,6 +36,11 @@
  *                   resolveMediaUrl. `preloadFull` : le plein média est une URL
  *                   directement utilisable par <img src> (préchargement possible).
  *                   Les DEUX à false signalent une source distante (Bearer, blob).
+ *                   `remoteEdition` : l'écriture de la VERSION ÉDITÉE passe par
+ *                   l'API DISTANTE (`saveEdition`/`resetEdition`/
+ *                   `resolveEditionProject` du provider) et non par les routes
+ *                   locales /holaf/images/{edition,project} — absent (donc faux)
+ *                   côté local, qui garde ses routes historiques.
  *   pageSize      : number — taille de fenêtre du tableau creux.
  *   mode          : string — mode de la collection vendue ('window').
  *   itemKey(item) : string|null — clé métier stable (path_canon en local).

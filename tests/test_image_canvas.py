@@ -40,6 +40,7 @@ import ast
 import asyncio
 import io
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -1024,3 +1025,24 @@ class TestWorkflowRepairAndFront:
         assert 'widgetOf(node, "image_file")' in source
         assert 'widgetOf(node, "revision")' in source
         assert "refreshPreview(node)" in source
+
+    def test_front_dom_widget_height_is_decoupled_from_node_size(self):
+        """MUTANT X13 : un computeSize qui relit node.size fait grandir la node
+        indéfiniment (LGraphNode._arrangeWidgets : setSize dès que la fin du
+        dernier widget dépasse la hauteur de la node). Le widget DOM doit donc
+        déclarer des bornes CONSTANTES et ne jamais imposer de computeSize."""
+        source = (PACKAGE_DIR / "js" / "holaf_image_canvas.js").read_text(encoding="utf-8")
+        assert "getMinHeight: () => MIN_DOM_HEIGHT" in source
+        assert "getMaxHeight: () => MAX_DOM_HEIGHT" in source
+        # Le seul computeSize du fichier est celui des widgets natifs masqués
+        # (hauteur nulle) : le DOM widget n'en porte AUCUN.
+        assert "domWidget.computeSize" not in source
+        assert source.count("computeSize =") == 1
+        # Aucune hauteur de widget déduite de node.size (l'ancien domHeight).
+        assert "domHeight" not in source
+        assert "- titleBarHeight() - 8" not in source
+        assert "style.height = " not in source
+        # Les bornes sont des constantes numériques positives et ordonnées.
+        bornes = dict(re.findall(r"const (MIN_DOM_HEIGHT|MAX_DOM_HEIGHT) = (\d+);", source))
+        assert set(bornes) == {"MIN_DOM_HEIGHT", "MAX_DOM_HEIGHT"}
+        assert 0 < int(bornes["MIN_DOM_HEIGHT"]) < int(bornes["MAX_DOM_HEIGHT"])

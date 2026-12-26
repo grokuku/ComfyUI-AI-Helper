@@ -1,10 +1,17 @@
-// Tests jsdom du front de l'éditeur v2 :
-//   - rendu d'une ligne zonale : 4 sliders étiquetés + pastilles des SEULES
-//     bandes ≠ neutre (ligne repliée) ;
-//   - double-clic = reset du slider CIBLÉ (et pas des autres bandes) ;
-//   - picker V4 master-detail : clic famille + clic contrôle = ajout direct
-//     (UNE seule boîte de dialogue, plus d'étape « plage ») ;
-//   - mémorisation de la dernière famille + navigation clavier (↑↓ / ↵).
+// Tests jsdom du panneau de l'éditeur APRÈS LA PHASE 5 (éditeur d'images
+// désactivé au profit de miniPaint) :
+//   1. sur une IMAGE : le panneau ne contient PLUS l'ancienne UI (ni liste de
+//      contrôles `#holaf-editor-controls-list`, ni bouton d'ajout
+//      `#holaf-editor-add-btn`, ni case « comparaison »
+//      `#holaf-editor-compare-check`, ni ligne `[data-ctrl-id]`, ni overlay
+//      masque/crop) ; il porte le volet miniPaint (hôte + 2 boutons) ;
+//   2. AUCUN bouton mort : chaque bouton du panneau est soit branché, soit
+//      désactivé ET expliqué (`title`) ;
+//   3. la partie VIDÉO est INTACTE : `#holaf-editor-video-section` +
+//      FPS/interpolation + bouton reset ;
+//   4. `load-edits` n'est JAMAIS appelé pour une image, toujours pour une vidéo ;
+//   5. vidéo : FPS → `save-edits`, interpolation IA → `process-video`,
+//      reset → `delete-edits` + `rollback-video`.
 //
 // jsdom est résolu par le loader partagé js/test_helpers/jsdom_loader.mjs ;
 // introuvable = SKIP bruyant (exit 2), jamais compté PASS.
@@ -14,7 +21,7 @@ import { loadJsdomOrSkip } from "./test_helpers/jsdom_loader.mjs";
 const JSDOM = await loadJsdomOrSkip("test_iv_editor_dom");
 
 const dom = new JSDOM(`<!doctype html><html><body>
-  <div id="holaf-viewer-zoom-view"></div>
+  <div id="holaf-viewer-zoom-view"><img src="" draggable="false" /></div>
   <div id="holaf-viewer-right-column"></div>
 </body></html>`, { pretendToBeVisual: true, url: "http://localhost/" });
 
@@ -27,201 +34,220 @@ globalThis.Image = window.Image;
 globalThis.localStorage = window.localStorage;
 globalThis.HTMLElement = window.HTMLElement;
 globalThis.CustomEvent = window.CustomEvent;
+globalThis.Event = window.Event;
 globalThis.ResizeObserver = window.ResizeObserver;
 globalThis.MouseEvent = window.MouseEvent;
+globalThis.KeyboardEvent = window.KeyboardEvent;
+globalThis.Blob = window.Blob;
+globalThis.File = window.File;
+globalThis.FormData = window.FormData;
+globalThis.requestAnimationFrame = window.requestAnimationFrame?.bind(window) || ((cb) => setTimeout(cb, 0));
 
-// AIH.Dialog stub : reproduit le contrat minimal utilisé par _pickFromList
-// (open → content(body) → { el, close }), sans fenêtre réelle.
-const openedDialogs = [];
-window.AIH = window.AIH || {};
-const dialogStub = {
-    open(opts) {
-        const el = document.createElement("div");
-        const body = document.createElement("div");
-        el.appendChild(body);
-        document.body.appendChild(el);
-        if (typeof opts.content === "function") opts.content(body);
-        let closed = false;
-        const api = {
-            el, body, opts,
-            close(value) {
-                if (closed) return;
-                closed = true;
-                el.remove();
-                if (typeof opts._onResolve === "function") opts._onResolve(value);
-            },
-        };
-        openedDialogs.push(api);
-        return api;
-    },
+// Empêche holaf_api_compat.js de poller window.comfyAPI pendant 5 s.
+window.comfyAPI = {
+    app: { app: { registerExtension() {}, loadGraphData: () => {} } },
+    api: { api: { api_base: "/" } },
 };
-window.AIH.Dialog = dialogStub;
-
-const { ImageEditor } = await import("./image_viewer/image_viewer_editor.js");
-window.AIH.I18n = window.AIH.I18n || { t: (k) => k };
-globalThis.AIH = window.AIH; // les modules référencent AIH (global) ET window.AIH
 
 let n = 0;
 const ok = (msg) => { n++; console.log(`  ✓ ${msg}`); };
-const click = (el) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-const dblclick = (el) => el.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
-const key = (el, k) => el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
-
-const viewer = { gallery: null, zoomViewState: null, elements: {} };
-const ed = new ImageEditor(viewer);
-ed.createPanel();
-assert.ok(ed.panelEl, "panneau éditeur créé");
-
-/* ─── 1. Ligne zonale dépliée = 4 sliders ──────────────────────────────── */
-console.log("1. Ligne de contrôle zonale");
-
-ed.currentState = {
-    v: 2,
-    controls: [{ id: "c_1", type: "brightness", zones: { all: 1.2, shadows: 1.5, midtones: 1, highlights: 1 } }],
-    targetFps: null, playbackRate: 1, interpolate: false, crop: null,
+const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
 };
-ed._expandedCtrlId = "c_1";
-ed._renderControlsList();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const list = document.getElementById("holaf-editor-controls-list");
-const zonal = list.querySelector('[data-ctrl-id="c_1"]');
-assert.ok(zonal.classList.contains("holaf-editor-zonal"), "classe zonal posée");
-const rows = zonal.querySelectorAll(".holaf-editor-zone-row");
-assert.strictEqual(rows.length, 4, "4 lignes de bande");
-assert.deepStrictEqual(
-    Array.from(zonal.querySelectorAll("input[data-zone]")).map((i) => i.dataset.zone),
-    ["all", "shadows", "midtones", "highlights"],
-    "4 sliders data-zone (all/shadows/midtones/highlights)"
-);
-// Les labels des bandes sont affichés.
-assert.strictEqual(zonal.querySelectorAll(".holaf-editor-zone-label").length, 4, "4 labels de bande");
-// Colonne étroite (58px) : libellé COURT affiché, forme LONGUE en `title`.
-// On compare aux traductions réellement chargées (la langue dépend de
-// navigator.language) plutôt qu'à des chaînes en dur.
-const tkey = (k) => window.AIH.I18n.t(k);
-const zoneLabels = Array.from(zonal.querySelectorAll(".holaf-editor-zone-label"));
-assert.deepStrictEqual(
-    zoneLabels.map((el) => el.textContent),
-    ["iv.zoneShortAll", "iv.zoneShortShadows", "iv.zoneShortMidtones", "iv.zoneShortHighlights"].map(tkey),
-    "libellés courts affichés"
-);
-assert.deepStrictEqual(
-    zoneLabels.map((el) => el.getAttribute("title")),
-    ["iv.all", "iv.shadows", "iv.midtones", "iv.highlights"].map(tkey),
-    "formes longues en title (tooltip)"
-);
-// Le libellé court diffère bien du long pour les bandes tronquées.
-assert.notStrictEqual(tkey("iv.zoneShortMidtones"), tkey("iv.midtones"), "midtones court ≠ long");
-assert.notStrictEqual(tkey("iv.zoneShortHighlights"), tkey("iv.highlights"), "highlights court ≠ long");
-// Contrainte : chaque input range + valeur reste dans un .holaf-editor-slider-container.
-assert.strictEqual(zonal.querySelectorAll(".holaf-editor-slider-container input[type=range]").length, 4);
-assert.strictEqual(zonal.querySelectorAll(".holaf-editor-slider-value").length, 4);
-ok("déplié : 4 sliders (Tout/Ombres/Tons/Hautes) + tooltips longs (iv.all/iv.shadows/…)");
+/* ── Stubs réseau : routes /holaf/images/* (routes LOCALES) ─────────────── */
+const calls = [];
+let processedVideoUrl = null;
+const json = (body, status = 200) => new Response(JSON.stringify(body), {
+    status, headers: { "content-type": "application/json" },
+});
+globalThis.fetch = window.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || "GET").toUpperCase();
+    calls.push({ url: u, method, init });
+    if (u.includes("/minipaint/") && method === "HEAD") return new Response("", { status: 404 });
+    if (u.includes("/holaf/images/load-edits")) {
+        if (u.includes(".mp4")) {
+            return json({
+                status: "ok",
+                native_fps: 24,
+                edits: { v: 2, controls: [], targetFps: null, playbackRate: 1, interpolate: false, crop: null },
+                processed_video_url: processedVideoUrl,
+            });
+        }
+        return json({ status: "empty" });
+    }
+    if (u.includes("/holaf/images/save-edits")) return json({ status: "ok" });
+    if (u.includes("/holaf/images/delete-edits")) return json({ status: "ok" });
+    if (u.includes("/holaf/images/rollback-video")) return json({ status: "ok" });
+    if (u.includes("/holaf/images/process-video")) {
+        processedVideoUrl = "/holaf/images/processed/clip.mp4";
+        return json({ status: "ok", stats: { duration: 3 } });
+    }
+    return json({ status: "ok" });
+};
 
-/* ─── 2. Ligne repliée = pastilles des bandes ≠ neutre ─────────────────── */
-console.log("2. Ligne repliée");
+/* ── AIH : i18n réelle + ask() stubé ────────────────────────────────────── */
+window.AIH = window.AIH || {};
+const askCalls = [];
+window.AIH.ask = async (opts) => { askCalls.push(opts); return true; };
+window.AIH.Dialog = window.AIH.Dialog || { open: () => ({ el: document.createElement("div"), close() {} }) };
+globalThis.AIH = window.AIH;
+await import("./aih_i18n.js");
+await import("./aih_strings.js");
+const I18n = window.AIH.I18n;
+I18n.setLocale("fr");
 
-ed._expandedCtrlId = null;
-ed._renderControlsList();
-const collapsed = list.querySelector('[data-ctrl-id="c_1"]');
-const pills = collapsed.querySelectorAll(".holaf-editor-zone-pill");
-assert.strictEqual(pills.length, 2, "2 pastilles (all + shadows non neutres)");
-assert.deepStrictEqual(Array.from(pills).map((p) => p.dataset.zone), ["all", "shadows"], "seules les bandes ≠ neutre");
-assert.strictEqual(collapsed.querySelectorAll(".holaf-editor-zone-row").length, 0, "aucun slider en replié");
-ok("replié : nom + pastilles des SEULES bandes ≠ neutre (all, shadows)");
+const { ImageEditor } = await import("./image_viewer/image_viewer_editor.js");
+const { imageViewerState } = await import("./image_viewer/image_viewer_state.js");
+const { GallerySource } = await import("./image_viewer/image_viewer_source.js");
+assert.strictEqual(GallerySource.activeId(), "local", "source par défaut : local");
 
-// Un contrôle entièrement neutre n'affiche aucune pastille (placeholder —).
-ed.currentState.controls = [{ id: "c_2", type: "contrast", zones: { all: 1, shadows: 1, midtones: 1, highlights: 1 } }];
-ed._expandedCtrlId = null;
-ed._renderControlsList();
-assert.strictEqual(list.querySelectorAll('[data-ctrl-id="c_2"] .holaf-editor-zone-pill').length, 0, "neutre → 0 pastille");
-ok("contrôle neutre : aucune pastille");
+const rightCol = document.getElementById("holaf-viewer-right-column");
+const refreshed = [];
+const viewer = {
+    elements: { rightColumn: rightCol },
+    gallery: { refreshThumbnail: (p) => refreshed.push(p) },
+};
+const ed = new ImageEditor(viewer);
+ed.init();
+assert.ok(ed.panelEl, "panneau éditeur créé");
+const panel = ed.panelEl;
 
-/* ─── 3. Double-clic = reset du slider CIBLÉ ───────────────────────────── */
-console.log("3. Double-clic = reset de la bande ciblée");
+const IMAGE = { path_canon: "out/img.png", filename: "img.png", format: "PNG", mtime: 10, edit_rev: 1 };
+const VIDEO = { path_canon: "out/clip.mp4", filename: "clip.mp4", format: "MP4", mtime: 20, edit_rev: 0 };
 
-ed.currentState.controls = [{ id: "c_1", type: "brightness", zones: { all: 1.2, shadows: 1.5, midtones: 1.1, highlights: 1.3 } }];
-ed._expandedCtrlId = "c_1";
-ed._renderControlsList();
-const ctrlRef = ed.currentState.controls[0];
-const shadowsInput = list.querySelector('[data-ctrl-id="c_1"] input[data-zone="shadows"]');
-dblclick(shadowsInput);
-assert.strictEqual(ctrlRef.zones.shadows, 1, "shadows reset à la valeur neutre (1)");
-assert.strictEqual(ctrlRef.zones.all, 1.2, "all NON touché");
-assert.strictEqual(ctrlRef.zones.midtones, 1.1, "midtones NON touché");
-assert.strictEqual(ctrlRef.zones.highlights, 1.3, "highlights NON touché");
-ok("double-clic sur shadows → seul shadows reset (1), les autres bandes intactes");
+/* ─── 1. IMAGE : le panneau ne porte plus l'ancienne UI ─────────────────── */
+console.log("1. Panneau IMAGE = miniPaint (plus d'ancienne UI)");
+calls.length = 0;
+imageViewerState.setState({ images: [IMAGE], totalCount: 1, activeImage: IMAGE, ui: { view_mode: "zoom" } });
+await flush(); await flush();
 
-// Non zonal : double-clic reset la value.
-ed.currentState.controls = [{ id: "c_9", type: "blur", value: 20 }];
-ed._expandedCtrlId = "c_9";
-ed._renderControlsList();
-const blurInput = list.querySelector('[data-ctrl-id="c_9"] input[type=range]');
-dblclick(blurInput);
-assert.strictEqual(ed.currentState.controls[0].value, 8, "blur reset à son défaut (8)");
-ok("non zonal : double-clic reset la value au défaut");
+assert.notStrictEqual(panel.style.display, "none", "panneau affiché en vue zoom");
+// Ancienne UI image : RETIRÉE (mutant M24 : tout retour de l'ancien éditeur).
+assert.strictEqual(panel.querySelector("#holaf-editor-controls-list"), null,
+    "plus de liste de contrôles (#holaf-editor-controls-list)");
+assert.strictEqual(panel.querySelector("#holaf-editor-add-btn"), null,
+    "plus de bouton d'ajout de contrôle (#holaf-editor-add-btn)");
+assert.strictEqual(panel.querySelector("#holaf-editor-compare-check"), null,
+    "plus de case « comparaison » (#holaf-editor-compare-check)");
+assert.strictEqual(panel.querySelectorAll("[data-ctrl-id]").length, 0, "aucune ligne [data-ctrl-id]");
+assert.strictEqual(panel.querySelectorAll("[data-zone]").length, 0, "aucun slider zonal");
+assert.strictEqual(panel.querySelectorAll("[data-mask-id]").length, 0, "aucune ligne de masque");
+assert.strictEqual(panel.querySelector("[data-crop-row]"), null, "aucune ligne de recadrage");
+// Le volet miniPaint est bien là, monté DANS le panneau.
+const mpSection = panel.querySelector("#holaf-editor-minipaint-section");
+assert.ok(mpSection, "volet miniPaint monté dans le panneau");
+assert.ok(panel.querySelector("#holaf-editor-minipaint-btn"), "bouton « Envoyer vers l'outil » présent");
+assert.ok(panel.querySelector("#holaf-editor-minipaint-reset-btn"), "bouton « Réinitialiser la version éditée » présent");
+ok("image : ni liste/ajout/comparaison, ni [data-ctrl-id]/masque/crop — volet miniPaint présent");
 
-/* ─── 4. Picker V4 : ajout direct (pas d'étape plage) ──────────────────── */
-console.log("4. Picker V4 master-detail");
+/* ─── 2. Aucun overlay d'édition, aucun appel load-edits ────────────────── */
+console.log("2. Aucun overlay masque/crop, aucun load-edits pour une image");
+assert.strictEqual(document.getElementById("holaf-mask-overlay"), null, "aucun overlay de masque");
+assert.strictEqual(document.getElementById("holaf-crop-overlay"), null, "aucun overlay de recadrage");
+assert.strictEqual(document.getElementById("holaf-compare-canvas"), null, "aucun canvas de comparaison");
+assert.ok(!calls.some((c) => c.url.includes("load-edits")),
+    "load-edits JAMAIS appelé pour une image (les .edt sont rendus par le serveur)");
+// La section vidéo reste masquée pour une image.
+assert.strictEqual(panel.querySelector("#holaf-editor-video-section").style.display, "none",
+    "section vidéo masquée pour une image");
+ok("image : aucun overlay masque/crop/comparaison, aucun load-edits, section vidéo masquée");
 
-ed.currentState = { v: 2, controls: [], targetFps: null, playbackRate: 1, interpolate: false, crop: null };
-ed._lastPickerFamily = null;
-const addBtn = document.getElementById("holaf-editor-add-btn");
+/* ─── 3. Aucun bouton mort ──────────────────────────────────────────────── */
+console.log("3. Aucun bouton mort dans le panneau");
+{
+    const buttons = Array.from(panel.querySelectorAll("button"));
+    assert.ok(buttons.length > 0, "le panneau porte des boutons");
+    for (const btn of buttons) {
+        if (btn.disabled) {
+            assert.ok((btn.title || "").length > 0,
+                `bouton désactivé sans explication : ${btn.id || btn.textContent}`);
+            assert.ok((btn.getAttribute("aria-label") || "").length > 0,
+                `bouton désactivé sans aria-label : ${btn.id || btn.textContent}`);
+        } else {
+            assert.strictEqual(typeof btn.onclick, "function",
+                `bouton actif sans handler : ${btn.id || btn.textContent}`);
+        }
+    }
+}
+ok("chaque bouton du panneau est branché, ou désactivé ET expliqué (title + aria-label)");
 
-const dialogsBefore = openedDialogs.length;
-const flow1 = addBtn.onclick();
-assert.strictEqual(openedDialogs.length, dialogsBefore + 1, "une seule boîte ouverte");
-let dlg = openedDialogs[openedDialogs.length - 1];
-// Master-detail : familles + contrôles, et pas de choix de plage.
-assert.ok(dlg.el.querySelector(".aih-picker-families"), "colonne familles présente");
-assert.ok(dlg.el.querySelector(".aih-picker-controls"), "colonne contrôles présente");
-assert.strictEqual(dlg.el.querySelectorAll(".aih-picker-family").length, 5, "5 familles");
-assert.ok(dlg.el.querySelector(".aih-picker-family-count").textContent === "1", "compteur famille affiché");
-assert.ok(!dlg.el.querySelector('[data-pick="all"]') && !dlg.el.querySelector('[data-pick="shadows"]'), "aucun item de plage");
-ok("picker : master-detail (5 familles + compteurs), aucune étape plage");
+/* ─── 4. VIDÉO : section + FPS → save-edits, RIFE → process-video ───────── */
+console.log("4. Vidéo : section intacte, FPS → save-edits, interpolation → process-video");
+calls.length = 0;
+imageViewerState.setState({ images: [IMAGE, VIDEO], totalCount: 2, activeImage: VIDEO, ui: { view_mode: "zoom" } });
+await flush(); await flush();
 
-// Basculer vers « basic » (clic famille) puis ajouter brightness (clic contrôle).
-click(dlg.el.querySelector('[data-family="basic"]'));
-assert.ok(dlg.el.querySelector('.aih-picker-family[data-family="basic"]').classList.contains("active"), "famille active = basic");
-assert.ok(dlg.el.querySelector('[data-pick="brightness"]'), "contrôles de basic affichés");
-click(dlg.el.querySelector('[data-pick="brightness"]'));
-await flow1;
-assert.strictEqual(openedDialogs.length, dialogsBefore + 1, "toujours UNE seule boîte (pas de 2e picker plage)");
-assert.strictEqual(ed.currentState.controls.length, 1, "un contrôle ajouté");
-assert.deepStrictEqual(ed.currentState.controls[0].zones, { all: 1, shadows: 1, midtones: 1, highlights: 1 }, "contrôle zonaux à bandes neutres");
-assert.ok(!("value" in ed.currentState.controls[0]) && !("range" in ed.currentState.controls[0]), "ni value ni range");
-ok("clic contrôle → ajout direct d'un contrôle zonaux (zones neutres, pas de value/range)");
+assert.ok(calls.some((c) => c.url.includes("/holaf/images/load-edits") && c.url.includes("clip.mp4")),
+    "load-edits APPELÉ pour une vidéo (cadence native + rendu RIFE + .edt)");
+const videoSection = panel.querySelector("#holaf-editor-video-section");
+assert.ok(videoSection, "section vidéo présente");
+assert.strictEqual(videoSection.style.display, "block", "section vidéo AFFICHÉE pour une vidéo");
+const fpsInput = videoSection.querySelector("#holaf-editor-fps-input");
+const fpsSlider = videoSection.querySelector("#holaf-editor-fps-slider");
+const interp = videoSection.querySelector("#holaf-editor-interpolate-check");
+assert.ok(fpsInput && fpsSlider && interp, "contrôles FPS + interpolation présents");
+assert.strictEqual(ed.nativeFps, 24, "cadence native lue depuis load-edits");
+assert.strictEqual(String(fpsInput.value), "24", "FPS affiché = cadence native");
 
-/* ─── 5. Mémorisation de la dernière famille ───────────────────────────── */
-console.log("5. Mémorisation de la famille");
+// FPS : 24 → 48 puis auto-save débouncé (500 ms) → POST /holaf/images/save-edits.
+calls.length = 0;
+fpsSlider.value = "48";
+fpsSlider.dispatchEvent(new window.Event("input", { bubbles: true }));
+assert.strictEqual(ed.currentState.targetFps, 48, "targetFps mis à jour par le slider");
+await sleep(750); await flush();
+assert.ok(calls.some((c) => c.method === "POST" && c.url === "/holaf/images/save-edits"),
+    "FPS → POST /holaf/images/save-edits (M25 : la vidéo perdrait sa cadence sinon)");
+// Une cadence ≠ cadence native demande un RE-TIMING (rendu) : process-video.
+assert.ok(calls.some((c) => c.method === "POST" && c.url === "/holaf/images/process-video"),
+    "cadence ≠ native → POST /holaf/images/process-video (rendu de la vidéo)");
+ok("vidéo : FPS 24 → 48 → save-edits puis process-video (re-timing)");
 
-assert.strictEqual(ed._lastPickerFamily, "basic", "dernière famille mémorisée");
-const flow2 = addBtn.onclick();
-dlg = openedDialogs[openedDialogs.length - 1];
-assert.ok(dlg.el.querySelector('.aih-picker-family[data-family="basic"]').classList.contains("active"), "réouverture sur basic");
-// Échap simulé : fermeture sans ajout.
-dlg.close(null);
-await flow2;
-assert.strictEqual(ed.currentState.controls.length, 1, "aucun contrôle ajouté après annulation");
-ok("réouverture sur la dernière famille + annulation sans effet");
+// Interpolation IA (RIFE) : case cochée → FPS ×2 + nouveau process-video.
+calls.length = 0;
+interp.checked = true;
+interp.dispatchEvent(new window.Event("change", { bubbles: true }));
+assert.strictEqual(ed.currentState.interpolate, true, "interpolate activé");
+assert.strictEqual(ed.currentState.targetFps, 48, "FPS porté à 2× la cadence native");
+await sleep(750); await flush();
+assert.ok(calls.some((c) => c.method === "POST" && c.url === "/holaf/images/save-edits"),
+    "interpolation → save-edits");
+assert.ok(calls.some((c) => c.method === "POST" && c.url === "/holaf/images/process-video"),
+    "interpolation IA → POST /holaf/images/process-video (M25/M26 : sinon la vidéo est morte)");
+ok("vidéo : interpolation IA → save-edits + process-video déclenchés");
 
-/* ─── 6. Navigation clavier du picker ──────────────────────────────────── */
-console.log("6. Navigation clavier");
+/* ─── 5. Reset vidéo : delete-edits + rollback-video ────────────────────── */
+console.log("5. Reset vidéo : delete-edits + rollback-video");
+calls.length = 0;
+askCalls.length = 0;
+const resetBtn = panel.querySelector("#holaf-editor-reset-btn");
+assert.ok(resetBtn, "bouton reset présent");
+assert.strictEqual(resetBtn.disabled, false, "bouton reset actif");
+resetBtn.onclick();
+await sleep(50); await flush();
+assert.strictEqual(askCalls.length, 1, "confirmation demandée (AIH.ask)");
+assert.ok(calls.some((c) => c.method === "POST" && c.url === "/holaf/images/delete-edits"),
+    "reset → POST /holaf/images/delete-edits (M26)");
+assert.ok(calls.some((c) => c.method === "POST" && c.url === "/holaf/images/rollback-video"),
+    "reset d'une vidéo traitée → POST /holaf/images/rollback-video (retour à l'original)");
+assert.ok(refreshed.includes("out/clip.mp4"), "la vignette de la vidéo est rafraîchie");
+ok("reset vidéo : confirmation → delete-edits + rollback-video + vignette rafraîchie");
 
-ed._lastPickerFamily = null;
-const flow3 = addBtn.onclick();
-dlg = openedDialogs[openedDialogs.length - 1];
-const activeFamily = () => dlg.el.querySelector(".aih-picker-family.active").dataset.family;
-const firstFamily = activeFamily();
-key(dlg.el.querySelector(`.aih-picker-family[data-family="${firstFamily}"]`), "ArrowDown");
-assert.notStrictEqual(activeFamily(), firstFamily, "↑↓ change la famille active");
-// → focus le premier contrôle, ↵ l'ajoute.
-key(dlg.el.querySelector(".aih-picker-family.active"), "ArrowRight");
-const focusedItem = document.activeElement;
-assert.ok(focusedItem && focusedItem.classList.contains("aih-picker-item"), "→ place le focus sur un contrôle");
-key(focusedItem, "Enter");
-await flow3;
-assert.strictEqual(ed.currentState.controls.length, 2, "↵ ajoute le contrôle focalisé");
-ok("clavier : ↑↓ (familles), → (contrôle), ↵ (ajout)");
+/* ─── 6. Le code de l'ancien éditeur dort (pas de bouton mort) ──────────── */
+console.log("6. Ancien éditeur image : code dormant, inatteignable depuis le DOM");
+assert.strictEqual(typeof ed._renderControlsList, "function", "rendu de liste conservé (dormant)");
+assert.strictEqual(typeof ed._addControl, "function", "ajout de contrôle conservé (dormant)");
+// Dormant ≠ cassé : sans conteneur, le rendu de liste ne lève pas.
+assert.doesNotThrow(() => ed._renderControlsList(), "_renderControlsList sans conteneur : no-op");
+// Aucun point d'entrée DOM ne réveille l'ancien chemin : pas de #holaf-editor-add-btn.
+assert.strictEqual(panel.querySelector("#holaf-editor-add-btn"), null, "aucun point d'entrée vers l'ancien picker");
+ok("_renderControlsList/_addControl dormants, aucun point d'entrée DOM");
 
-console.log(`\n✅ Test jsdom éditeur v2 : TOUS LES TESTS PASSENT (${n} assertions de groupe)`);
+console.log(`\n✅ Test jsdom éditeur (phase 5 : panneau image = miniPaint, vidéo intacte) : ${n} groupes PASSENT`);
+
+dom.window.close();
+process.exit(0);

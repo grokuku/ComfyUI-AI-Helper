@@ -439,4 +439,114 @@ assert.ok(repairPy.includes('"aih_image_canvas_ui"'),
     "le widget est listé dans CURRENT_EXTENSION_WIDGETS (aih/repair_workflow.py)");
 ok("aih_image_canvas_ui : hors préfixe legacy ET listé dans CURRENT_EXTENSION_WIDGETS");
 
+console.log("14. Pas de boucle de hauteur (widget DOM découplé de node.size)");
+// ── Simulateur FIDÈLE du layout du frontend ComfyUI ───────────────────────
+// LGraphNode._arrangeWidgets (src/lib/litegraph/src/LGraphNode.ts) :
+//   - un widget qui porte un `computeSize` est une ligne de hauteur FIXE :
+//     hauteur = computeSize(largeur)[1] + 4 ;
+//   - sinon le widget est « growable » : l'espace libre restant lui est
+//     distribué entre getMinHeight() et getMaxHeight() (distributeSpace) ;
+//   - enfin, si la fin du dernier widget dépasse la hauteur de la node,
+//     la node est agrandie (setSize) → c'est LA boucle du bug.
+const NODE_SLOT_HEIGHT = 20;         // LiteGraph.NODE_SLOT_HEIGHT
+const SLOT_ROWS = 2;                 // sorties « image » et « mask »
+const TITLE_HEIGHT = 30;             // LiteGraph.NODE_TITLE_HEIGHT
+const WIDGET_START_Y = TITLE_HEIGHT + SLOT_ROWS * NODE_SLOT_HEIGHT + 2;
+
+function distributeSpace(totalSpace, requests) {  // miroir de utils/spaceDistribution.ts
+    if (!requests.length) return [];
+    const totalMin = requests.reduce((s, r) => s + r.minSize, 0);
+    if (totalSpace < totalMin) return requests.map((r) => r.minSize);
+    const allocs = requests.map((r) => ({
+        h: r.minSize,
+        remaining: (r.maxSize ?? Infinity) - r.minSize,
+    }));
+    let left = totalSpace - totalMin;
+    while (left > 0 && allocs.some((a) => a.remaining > 0)) {
+        const growable = allocs.filter((a) => a.remaining > 0);
+        const share = left / growable.length;
+        let used = 0;
+        for (const a of allocs) {
+            if (a.remaining <= 0) continue;
+            const growth = Math.min(share, a.remaining);
+            used += growth;
+            a.h += growth;
+            a.remaining -= growth;
+        }
+        left -= used;
+        if (used === 0) break;
+    }
+    return allocs.map((a) => a.h);
+}
+
+function layoutTick(target) {
+    const visible = (target.widgets || []).filter((w) => !w.hidden && !(w.options && w.options.hidden));
+    let fixed = 0;
+    const growable = [];
+    for (const w of visible) {
+        if (typeof w.computeSize === "function") {
+            w.computedHeight = w.computeSize(target.size[0])[1] + 4;
+            fixed += w.computedHeight;
+        } else {
+            const options = w.options || {};
+            growable.push({
+                w,
+                minSize: typeof options.getMinHeight === "function" ? options.getMinHeight() : 50,
+                maxSize: typeof options.getMaxHeight === "function" ? options.getMaxHeight() : undefined,
+            });
+        }
+    }
+    const free = target.size[1] - WIDGET_START_Y - fixed;
+    const allocations = distributeSpace(Math.max(0, free),
+        growable.map(({ minSize, maxSize }) => ({ minSize, maxSize })));
+    growable.forEach((g, i) => { g.w.computedHeight = allocations[i]; });
+    let y = WIDGET_START_Y;
+    for (const w of visible) y += w.computedHeight || 0;
+    if (y > target.size[1]) target.setSize([target.size[0], y]); // setSize du frontend
+    return { y, height: target.size[1] };
+}
+
+// (a) la hauteur DÉCLARÉE par le widget DOM ne dépend pas de node.size
+const nodeLoop = await attachFor("AIHImageCanvas");
+await tick(30);
+const loopWidget = domWidgetOf(nodeLoop);
+const declaredAt = (nodeSize) => {
+    nodeLoop.size = [320, nodeSize];
+    return typeof loopWidget.computeSize === "function"
+        ? loopWidget.computeSize(320)[1]
+        : loopWidget.options.getMinHeight();
+};
+assert.strictEqual(typeof loopWidget.computeSize, "undefined",
+    "aucun computeSize imposé au DOM widget (sinon la hauteur redemande node.size)");
+assert.strictEqual(declaredAt(260), declaredAt(4000),
+    "la hauteur déclarée au frontend est CONSTANTE (indépendante de node.size)");
+const minH = loopWidget.options.getMinHeight();
+const maxH = loopWidget.options.getMaxHeight();
+assert.ok(minH > 0 && Number.isFinite(minH), `getMinHeight constant (${minH})`);
+assert.ok(Number.isFinite(maxH) && maxH > minH, `getMaxHeight borné (${maxH} > ${minH})`);
+// Le conteneur suit la ligne allouée par le frontend, jamais node.size en px.
+assert.strictEqual(uiOf(nodeLoop).style.height, "100%",
+    "conteneur en height:100% (aucune hauteur px déduite de node.size)");
+
+// (b) un cycle de layout répété ne fait PAS croître la node (ni ne la déforme)
+// Départ volontairement SOUS le minimum (node restaurée d'un workflow ancien) :
+// la node doit atteindre le minimum UNE fois puis se stabiliser.
+nodeLoop.size = [320, 120];
+const heights = [];
+for (let i = 0; i < 60; i++) heights.push(layoutTick(nodeLoop).height);
+assert.strictEqual(heights[59], heights[1],
+    `la hauteur de la node se stabilise (t=1 : ${heights[1]} → t=59 : ${heights[59]})`);
+assert.ok(heights[2] === heights[59], "plus aucune croissance après le premier ajustement");
+assert.ok(heights[59] <= maxH + WIDGET_START_Y + 4,
+    `hauteur bornée après 60 layouts (${heights[59]} px ≤ ${maxH + WIDGET_START_Y + 4})`);
+// (c) le redimensionnement manuel reste possible et BORNÉ (plafond de l'aperçu)
+nodeLoop.setSize([320, 3000]);
+const tall = layoutTick(nodeLoop);
+assert.ok(tall.y - WIDGET_START_Y <= maxH,
+    `aperçu plafonné à getMaxHeight (${tall.y - WIDGET_START_Y} ≤ ${maxH})`);
+nodeLoop.setSize([320, 900]);
+assert.strictEqual(layoutTick(nodeLoop).height, 900, "la node garde la taille choisie par l'utilisateur");
+ok(`aucune boucle de hauteur : hauteur déclarée constante (${minH}/${maxH}), `
+    + `node stable à ${heights[59]} px après 60 cycles de layout`);
+
 console.log(`✅ AIH Image Canvas (UI) : TOUS LES TESTS PASSENT (${n} assertions)`);

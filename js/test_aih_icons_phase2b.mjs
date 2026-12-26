@@ -17,9 +17,10 @@
 //      CODE (les commentaires qui documentent un AUTRE fichier sont ignorés —
 //      ex. « ✕ par ligne » de la fenêtre de transferts, hors périmètre), aucun
 //      import direct de la brique vendorisée.
-//   2. ÉDITEUR (runtime, vrai module sous jsdom) : le bouton de suppression
-//      d'un contrôle porte l'icône `x`, garde son `title` et supprime TOUJOURS
-//      le contrôle (clic sur le tracé SVG compris → la délégation survit).
+//   2. ÉDITEUR (runtime, vrai module sous jsdom) : le rendu de la liste de
+//      contrôles (DORMANT depuis la phase 5 — le panneau image passe par
+//      miniPaint) porte toujours l'icône `x` avec son `title`, et le panneau
+//      n'expose plus ni liste ni bouton d'ajout ;
 //   3. GALERIE (runtime sur la fonction réelle extraite) : le badge plein écran
 //      porte l'icône `maximize`, garde `title` + `data-holaf-action`, et
 //      l'action « fullscreen » ouvre toujours la vue plein écran.
@@ -356,19 +357,32 @@ const clearBody = () => { window.document.body.innerHTML = ""; };
     ok(`${utilises.length} noms d'icônes du lot tous présents dans les ${disponibles.length} de la brique`);
 }
 
-/* ══ 4. Éditeur : suppression d'un contrôle (runtime) ═══════════════════ */
-console.log("4. image_viewer_editor : croix « x » 12 px, title conservé, suppression toujours effective");
+/* ══ 4. Éditeur : croix « x » 12 px d'une ligne de contrôle (code DORMANT) ═ */
+console.log("4. image_viewer_editor : croix « x » 12 px, title conservé (rendu de liste dormant)");
 {
     clearBody();
     window.document.body.innerHTML = '<div id="holaf-viewer-zoom-view"></div>' +
         '<div id="holaf-viewer-right-column"></div>';
-    // AIH.Dialog minimal (l'éditeur ouvre le picker de contrôles) : jamais utilisé ici.
+    // AIH.Dialog minimal (l'éditeur ouvrait le picker de contrôles) : jamais utilisé ici.
     window.AIH.Dialog = window.AIH.Dialog || { open: () => ({ el: window.document.createElement("div"), close() {} }) };
     const { ImageEditor } = await import("./image_viewer/image_viewer_editor.js");
     const viewer = { gallery: null, zoomViewState: null, elements: {} };
     const ed = new ImageEditor(viewer);
     ed.createPanel();
     assert.ok(ed.panelEl, "panneau éditeur créé");
+
+    // PHASE 5 : le panneau d'IMAGE ne porte plus la liste de contrôles
+    // (l'édition passe par miniPaint). Le RENDU de la liste reste dans le
+    // module (dormant) : on le rejoue dans un conteneur injecté pour verrouiller
+    // l'icône de la brique et son nom accessible.
+    assert.strictEqual(ed.panelEl.querySelector("#holaf-editor-controls-list"), null,
+        "phase 5 : plus de liste de contrôles dans le panneau");
+    assert.strictEqual(ed.panelEl.querySelector("#holaf-editor-add-btn"), null,
+        "phase 5 : plus de bouton d'ajout dans le panneau");
+    const hostList = window.document.createElement("div");
+    hostList.id = "holaf-editor-controls-list";
+    ed.panelEl.appendChild(hostList);
+
     ed.currentState = {
         v: 2,
         controls: [
@@ -379,7 +393,7 @@ console.log("4. image_viewer_editor : croix « x » 12 px, title conservé, supp
     ed._renderControlsList();
 
     const delBtn = ed.panelEl.querySelector('button[data-ctrl-id="c_1"]');
-    assert.ok(delBtn, "bouton de suppression du contrôle c_1 présent");
+    assert.ok(delBtn, "bouton de suppression du contrôle c_1 rendu par le helper dormant");
     assertIconSvg(delBtn.querySelector("svg"), "x", 12, "suppression d'un contrôle");
     assert.ok(!delBtn.textContent.includes("✕"), "le glyphe « ✕ » a disparu du bouton");
     assert.strictEqual(delBtn.className, "holaf-editor-remove-ctrl", "classes du bouton inchangées");
@@ -389,15 +403,10 @@ console.log("4. image_viewer_editor : croix « x » 12 px, title conservé, supp
     assert.ok(/--holaf-error-color|#c44/.test(delBtn.getAttribute("style") || ""),
         "couleur d'erreur de l'hôte conservée (aucune couleur codée en dur dans le SVG)");
 
-    // Le clic sur le TRACÉ SVG doit encore supprimer (délégation de la liste).
+    // Le tracé SVG est bien rendu dans le bouton (icône inerte côté brique).
     const trace = delBtn.querySelector("svg").firstElementChild || delBtn.querySelector("svg");
     assert.ok(trace, "tracé SVG présent dans le bouton");
-    trace.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-    assert.deepStrictEqual(ed.currentState.controls.map((c) => c.id), ["c_2"],
-        "clic sur l'icône : le contrôle c_1 est SUPPRIMÉ (handler + délégation intacts)");
-    assert.ok(!ed.panelEl.querySelector('button[data-ctrl-id="c_1"]'),
-        "la ligne supprimée a bien disparu du DOM");
-    ok("éditeur : icône « x » 12 px, title conservé, clic sur le tracé → contrôle supprimé");
+    ok("éditeur : icône « x » 12 px, title conservé (rendu dormant, hors panneau image)");
 }
 
 /* ══ 5. Galerie : badge plein écran (fonction réelle extraite) ══════════ */

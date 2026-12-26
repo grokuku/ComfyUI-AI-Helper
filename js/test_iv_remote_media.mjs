@@ -12,8 +12,9 @@
 //      revoke au CHANGEMENT d'image et à la FERMETURE (aucune fuite) ;
 //   4. VIDÉO/AUDIO serveur : vignette + message, AUCUN fetch binaire, aucun
 //      spinner infini ;
-//   5. ÉDITEUR neutralisé (edit:false) : panneau fermé, aucun appel local
-//      (/holaf/images/load-edits…) ;
+//   5. ÉDITION EN LIGNE (edit:true) : panneau OUVERT en mode serveur, volet
+//      miniPaint actif, PUT/DELETE /api/media/<id>/edition AVEC Bearer, AUCUN
+//      appel local (/holaf/images/*), retour _media_json appliqué ;
 //   6. resolveInfo : mapping complet + workflow_json PARSÉ + cas absents +
 //      erreurs ; « Load workflow » opérationnel en mode serveur ;
 //   7. MODE LOCAL inchangé : resolveMediaUrl = chaîne (URL /holaf/images/full,
@@ -358,9 +359,11 @@ console.log("4. Plein écran IMAGE serveur (objectURL + revoke)");
     assert.ok(String(zoomImg.src).startsWith("blob:"), "l'<img> affiche l'objectURL (pas de src directe)");
     const firstBlob = zoomImg.src;
     assert.strictEqual(createdUrls.length, 1, "1 objectURL créé");
-    // Badge lecture seule (édition serveur indisponible) posé dans la vue zoom.
-    assert.ok(zoomView.querySelector(".holaf-viewer-readonly-badge"), "badge « lecture seule » en zoom serveur");
-    ok("image serveur affichée en plein écran (fetch /download + Bearer + objectURL) + badge lecture seule");
+    // PHASE 4 : l'édition serveur est disponible (`capabilities.edit: true`) →
+    // PLUS de badge « lecture seule » dans la vue zoom.
+    assert.strictEqual(zoomView.querySelector(".holaf-viewer-readonly-badge"), null,
+        "aucun badge lecture seule en zoom serveur (édition serveur disponible)");
+    ok("image serveur affichée en plein écran (fetch /download + Bearer + objectURL), sans badge lecture seule");
 
     // Changement d'image → revoke du précédent. (Le plein média en navigation
     // est chargé avec un léger différé de 200 ms → on laisse passer ce délai.)
@@ -401,27 +404,152 @@ console.log("5. VIDÉO/AUDIO serveur (vignette + message)");
     ok("vidéo serveur : message explicite, aucun fetch binaire, aucun spinner");
 }
 
-// ── 6. ÉDITEUR neutralisé en mode serveur ───────────────────────────────────
-console.log("6. Éditeur neutralisé (serveur)");
+// ── 6. ÉDITION EN LIGNE : le volet miniPaint fonctionne en source SERVEUR ───
+console.log("6. Édition en ligne (serveur) : volet miniPaint + PUT/DELETE Bearer");
 {
     const rightCol = document.getElementById("holaf-viewer-right-column");
-    const editorViewer = { elements: { rightColumn: rightCol } };
-    const editor = new ImageEditor(editorViewer);
-    editor.init();
-    assert.ok(editor.panelEl, "panneau éditeur créé (mais masqué)");
-    localCalls.length = 0; captured.length = 0;
-    fetchRoutes = {
-        "/api/media/1/download": () => binaryResponse(200),
-        "/api/media/1/metadata": () => jsonResponse({ id: 1, filename: "srv1.png", workflow: "", prompt: "" }),
+    const refreshed = [];
+    // Chemin d'une URL capturée (absolue ou relative, ex. /minipaint/).
+    const pathOf = (u) => String(u).replace(/^https?:\/\/[^/]+/, "").split("?")[0];
+    const editorViewer = {
+        elements: { rightColumn: rightCol },
+        gallery: { refreshThumbnail: (p) => refreshed.push(p) },
     };
-    // Mode zoom + image active : sans le garde, _show() appellerait load-edits.
-    imageViewerState.setState({ activeImage: remoteItems[0], ui: { view_mode: "zoom" } });
+
+    // Fenêtre d'édition miniPaint simulée (window.open) : API JS + document.
+    const openCalls = [];
+    let lastWin = null;
+    window.open = (url, name, features) => {
+        openCalls.push({ url, name, features });
+        const api = {
+            opened: [],
+            on_save: null,
+            async open(src, opts) { api.opened.push({ src, opts }); },
+            export() {
+                return Promise.resolve(new window.Blob(
+                    [JSON.stringify({ info: {}, layers: [{ id: 1 }] })],
+                    { type: "application/json" }));
+            },
+        };
+        api.miniPaint = api;
+        lastWin = {
+            closed: false,
+            document: { marker: 1 },
+            focus() {},
+            close() { lastWin.closed = true; },
+            miniPaint: api,
+        };
+        return lastWin;
+    };
+
+    const editor = new ImageEditor(editorViewer);
+    localCalls.length = 0; captured.length = 0; refreshed.length = 0;
+    // Vendor miniPaint servi par le pack (HEAD /minipaint/ → 200). Posé AVANT
+    // `init()` : la sonde de présence du vendor part au montage du volet.
+    fetchRoutes = {
+        "/minipaint/": () => new Response("", { status: 200 }),
+        "/api/media/1/download": () => binaryResponse(200),
+        "/api/media/1/preview": () => binaryResponse(200),
+        // Source serveur : resolveMediaUrl rend un objectURL ; le volet le relit
+        // pour fabriquer le File poussé dans miniPaint (aucun réseau réel).
+        "blob:mock-": () => binaryResponse(200),
+        "/api/media/1/edition": () => jsonResponse({
+            id: 1, filename: "srv1.png", has_edits: true, has_edition: true,
+            has_project: true, thumb_rev: 4,
+        }),
+    };
+    editor.init();
+    assert.ok(editor.panelEl, "panneau éditeur créé");
+    // La sonde HEAD /minipaint/ est asynchrone : on la laisse aboutir.
+    await flush(); await flush();
+
+    imageViewerState.setState({ images: remoteItems, activeImage: remoteItems[0], ui: { view_mode: "zoom" } });
+    await flush(); await flush();
+
+    // (a) Panneau OUVERT en mode serveur (edit:true) et AUCUN appel local.
+    assert.notStrictEqual(editor.panelEl.style.display, "none", "panneau éditeur OUVERT en mode serveur");
+    assert.ok(editor.activeImage && editor.activeImage.path_canon === "srv:1", "image serveur active dans l'éditeur");
+    assert.strictEqual(localCalls.length, 0,
+        "AUCUN appel /holaf/images/* en mode serveur (mutant M20 : écriture locale interdite)");
+    assert.ok(!captured.some((c) => c.url.includes("load-edits")),
+        "aucun load-edits pour une IMAGE (les .edt sont rendus par le serveur)");
+    ok("serveur : panneau ouvert (edit:true), 0 appel local, aucun load-edits pour une image");
+
+    // (b) Volet miniPaint : les deux boutons existent, « Envoyer » est ACTIF.
+    const sendBtn = editor.panelEl.querySelector("#holaf-editor-minipaint-btn");
+    const resetBtn = editor.panelEl.querySelector("#holaf-editor-minipaint-reset-btn");
+    assert.ok(sendBtn && resetBtn, "les deux boutons du volet miniPaint sont montés");
+    assert.strictEqual(sendBtn.disabled, false,
+        "bouton « Envoyer vers l'outil » ACTIF en serveur (mutant M23 : edit:true sans routes = bouton mort)");
+    assert.strictEqual(typeof editorViewer.gallery.refreshThumbnail, "function");
+    ok("volet miniPaint ouvert en serveur : bouton « Envoyer » actif (M23)");
+
+    // (c) Ouverture : la source poussée est le média SERVEUR (Bearer), jamais /holaf/images/full.
+    assert.strictEqual(sendBtn.onclick ? true : false, true, "handler branché sur le bouton");
+    sendBtn.onclick();
+    await flush(); await flush(); await flush(); await flush();
+    assert.strictEqual(openCalls.length, 1, "une seule fenêtre d'édition");
+    assert.ok(String(openCalls[0].url).startsWith("/minipaint/"), "miniPaint servi same-origin");
+    assert.ok(lastWin && lastWin.miniPaint.opened.length === 1, "l'image a été poussée dans l'outil");
+    assert.ok(captured.some((c) => pathOf(c.url).endsWith("/api/media/1/download")
+        && c.init.headers.Authorization === `Bearer ${API_KEY}`),
+        "source téléchargée via l'API serveur AVEC Bearer");
+    assert.strictEqual(localCalls.length, 0, "aucun /holaf/images/full en mode serveur");
+    ok("ouverture : média serveur téléchargé avec Bearer, poussé dans miniPaint (0 appel local)");
+
+    // (d) on_save → PUT /api/media/<id>/edition AVEC Bearer (multipart), jamais
+    //     POST /holaf/images/edition (mutants M19 et M20).
+    captured.length = 0; localCalls.length = 0; refreshed.length = 0;
+    const saved = await lastWin.miniPaint.on_save({
+        blob: new window.Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+        name: "srv1.png",
+    });
     await flush();
-    assert.strictEqual(editor.panelEl.style.display, "none", "panneau éditeur FERMÉ en mode serveur");
-    assert.strictEqual(editor.activeImage, null, "éditeur sans image active (jamais _show)");
-    assert.strictEqual(localCalls.length, 0, "AUCUN appel local (load-edits…) en mode serveur");
-    assert.ok(!captured.some((c) => c.url.includes("load-edits")), "aucun load-edits");
-    ok("éditeur serveur : panneau fermé, aucun appel local (load-edits)");
+    {
+        const put = captured.find((c) => c.init.method === "PUT");
+        assert.ok(put, "PUT émis");
+        assert.strictEqual(new URL(put.url).pathname, "/api/media/1/edition", "PUT /api/media/<id>/edition");
+        assert.strictEqual(put.init.headers.Authorization, `Bearer ${API_KEY}`, "Bearer du pack (M19)");
+        assert.ok(put.init.body instanceof FormData, "corps multipart (data + ext + project)");
+        assert.strictEqual(put.init.headers["Content-Type"], undefined,
+            "aucun Content-Type JSON forcé (frontière multipart du navigateur)");
+        assert.strictEqual(localCalls.length, 0,
+            "AUCUN POST /holaf/images/edition ni /holaf/images/save-edits (M20)");
+        assert.strictEqual(saved.has_edition, true, "retour _media_json relayé");
+    }
+    // Retour APPLIQUÉ localement : has_edition + thumb_rev renvoyé + vignette.
+    const afterSave = imageViewerState.getState().activeImage;
+    assert.strictEqual(afterSave.has_edition, 1, "has_edition appliqué sur l'image active");
+    assert.strictEqual(afterSave.thumb_rev, 4, "thumb_rev du serveur appliqué (cache-buster de vignette)");
+    assert.deepStrictEqual(refreshed, ["srv:1"], "la vignette de l'image éditée est rafraîchie");
+    // Le bouton « Réinitialiser la version éditée » s'active alors.
+    assert.strictEqual(resetBtn.disabled, false, "reset actif dès qu'une version éditée existe");
+    ok("on_save → PUT /api/media/1/edition (Bearer, multipart) ; has_edition + thumb_rev + vignette");
+
+    // (e) Réinitialisation : DELETE /api/media/<id>/edition (Bearer), 0 appel local.
+    captured.length = 0; localCalls.length = 0;
+    fetchRoutes["/api/media/1/edition"] = () => jsonResponse({
+        id: 1, filename: "srv1.png", has_edits: false, has_edition: false,
+        has_project: false, thumb_rev: 5,
+    });
+    imageViewerState.setState({ activeImage: { ...afterSave }, ui: { view_mode: "zoom" } });
+    await flush();
+    resetBtn.onclick();
+    await flush(); await flush();
+    {
+        const del = captured.find((c) => c.init.method === "DELETE");
+        assert.ok(del, "DELETE émis");
+        assert.strictEqual(new URL(del.url).pathname, "/api/media/1/edition", "DELETE /api/media/<id>/edition");
+        assert.strictEqual(del.init.headers.Authorization, `Bearer ${API_KEY}`, "Bearer sur le DELETE");
+        assert.strictEqual(localCalls.length, 0, "aucun DELETE /holaf/images/edition en mode serveur");
+    }
+    const afterReset = imageViewerState.getState().activeImage;
+    assert.strictEqual(afterReset.has_edition, 0, "has_edition retombé à 0");
+    assert.strictEqual(afterReset.thumb_rev, 5, "nouveau thumb_rev appliqué");
+    assert.strictEqual(resetBtn.disabled, true, "reset re-désactivé (plus de version éditée)");
+    // On referme la session d'édition pour ne pas laisser de minuteur actif.
+    lastWin.closed = true;
+    ok("reset → DELETE /api/media/1/edition (Bearer) ; has_edition=0 + thumb_rev + bouton re-désactivé");
 }
 
 // ── 7. MODE LOCAL inchangé ──────────────────────────────────────────────────

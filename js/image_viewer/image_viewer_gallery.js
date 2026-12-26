@@ -677,7 +677,11 @@ function attachVideoHoverListeners(placeholder, image) {
         }
 
         let editData = null;
-        if (image.has_edit_file) {
+        // `loadEdits` n'existe que sur les sources qui rendent les edits côté
+        // client (local). En source serveur les edits « .edt » sont rendus PAR
+        // LE SERVEUR (/preview) : `loadEdits` vaut null et il n'y a rien à
+        // charger ici (aucun avertissement parasite).
+        if (image.has_edit_file && typeof GallerySource.active().loadEdits === 'function') {
             try {
                 // La brique lève sur non-2xx → catch identique (warning console).
                 const result = await GallerySource.active().loadEdits(image.path_canon);
