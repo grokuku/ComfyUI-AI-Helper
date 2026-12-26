@@ -296,9 +296,12 @@ export const CONTROLS_EXPORT = Object.freeze({
 function rdiv(n, d) {
     if (d < 0) { n = -n; d = -d; }
     if (d === 0) return 0;
-    const q = Math.floor(n / d);
-    const r = n - q * d;
-    return (2 * r >= d) ? q + 1 : q;
+    // ÉGALITÉ STRICTE avec `q = floor(n/d); r = n - q*d; (2r >= d) ? q+1 : q` :
+    // pour d > 0, `floor((n + d/2)/d)` vaut q+1 si et seulement si r ≥ d/2
+    // (= ceil(d/2) pour r entier), soit exactement 2r ≥ d. `d/2` et `n + d/2`
+    // sont exacts en double (|n| < 2^26, d ≤ 4096) et le quotient est à au
+    // moins 0,5/d d'un entier : l'arrondi IEEE ne peut pas changer le floor.
+    return Math.floor((n + d * 0.5) / d);
 }
 
 /** Clamp entier. */
@@ -719,79 +722,90 @@ const HUE_SHIFT_LUT = (function buildHueShiftLut() {
 /** Table de décalage de teinte (sérialisable ; 360 entrées). */
 export const HUE_SHIFT_TABLE = HUE_SHIFT_LUT;
 
+/** Effectif minimal (pixels) pour qu'une table exacte soit RENTABLE. */
+const TONAL_TABLE_MIN_PIXELS = 16384;
+
 /**
- * Rotation de teinte entière (HSV en 1/1536 de tour, aucun flottant).
- * Un pixel sans saturation (max == min) est inchangé.
- * @returns {{r:number,g:number,b:number}}
+ * Table 256 entrées d'un décalage de canal (brightness / contrast) : MÊME
+ * expression que le calcul direct (rdiv + clampInt), une fois par passe.
  */
-function rotateHue(r, g, b, deg) {
-    const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
-    const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    const d = mx - mn;
-    if (d === 0) return { r, g, b };
-    let num;
-    if (mx === r) num = g - b;
-    else if (mx === g) num = b - r + 2 * d;
-    else num = r - g + 4 * d;
-    let t = rdiv(num * HUE_SECTOR, d); // (−256, 1536)
-    t = ((t % HUE_ANGLEDEN) + HUE_ANGLEDEN) % HUE_ANGLEDEN;
-    const degInt = ((Math.round(isNum(deg) ? deg : 0) % 360) + 360) % 360;
-    t = (t + HUE_SHIFT_LUT[degInt]) % HUE_ANGLEDEN;
-    const sector = Math.floor(t / HUE_SECTOR);
-    const frac = t - sector * HUE_SECTOR;
-    const x = rdiv(d * frac, HUE_SECTOR);
-    const x2 = d - x;
-    switch (sector) {
-        case 0: return { r: mx, g: mn + x, b: mn };
-        case 1: return { r: mn + x2, g: mx, b: mn };
-        case 2: return { r: mn, g: mx, b: mn + x };
-        case 3: return { r: mn, g: mn + x2, b: mx };
-        case 4: return { r: mn + x, g: mn, b: mx };
-        default: return { r: mx, g: mn, b: mn + x2 };
+function buildChannelLut(type, f) {
+    const lut = new Uint8Array(256);
+    for (let c = 0; c < 256; c += 1) {
+        lut[c] = (type === "brightness")
+            ? clampInt(rdiv(c * f, 1000), 0, 255)
+            : clampInt(128 + rdiv((c - 128) * f, 1000), 0, 255);
     }
+    return lut;
 }
 
 /**
- * Applique UNE passe tonale à `buf` (en place), bande comprise.
- * Le masque est calculé sur l'image ENTRANTE de la passe, puis composite.
+ * Table 65 536 entrées [luma·256 + canal] de la saturation : MÊME expression
+ * que le calcul direct `clampInt(rdiv(1000·y + (c − y)·f, 1000), 0, 255)`.
  */
-function applyOneTonalPass(buf, w, h, type, zone, value) {
-    const src = new Uint8ClampedArray(buf); // entrée de la passe (lecture seule)
-    const weights = zone === "all" ? null : ZONE_WEIGHT_TABLE[zone];
-    const f = milli(value);
-    const n = w * h;
-    for (let p = 0, i = 0; p < n; p += 1, i += 4) {
-        const r = src[i];
-        const g = src[i + 1];
-        const b = src[i + 2];
+function buildSaturationLut(f) {
+    const lut = new Uint8Array(65536);
+    for (let y = 0; y < 256; y += 1) {
+        const base = y * 256;
+        for (let c = 0; c < 256; c += 1) {
+            lut[base + c] = clampInt(rdiv(1000 * y + (c - y) * f, 1000), 0, 255);
+        }
+    }
+    return lut;
+}
+
+/**
+ * Passe tonale « par canal » (brightness / contrast) : la transformation d'un
+ * canal ne dépend QUE de sa valeur → table de 256 entrées.
+ */
+function tonalByChannel(buf, n, weights, lut) {
+    if (!weights) {
+        for (let i = 0; i < n * 4; i += 4) {
+            buf[i] = lut[buf[i]];
+            buf[i + 1] = lut[buf[i + 1]];
+            buf[i + 2] = lut[buf[i + 2]];
+        }
+        return buf;
+    }
+    for (let i = 0; i < n * 4; i += 4) {
+        const r = buf[i];
+        const g = buf[i + 1];
+        const b = buf[i + 2];
+        const m = weights[luma(r, g, b)];
+        if (m === 0) continue;
+        if (m === 255) {
+            buf[i] = lut[r]; buf[i + 1] = lut[g]; buf[i + 2] = lut[b];
+        } else {
+            buf[i] = mixChannel(r, lut[r], m);
+            buf[i + 1] = mixChannel(g, lut[g], m);
+            buf[i + 2] = mixChannel(b, lut[b], m);
+        }
+    }
+    return buf;
+}
+
+/** Passe de saturation (matrice Rec.601) : luma calculée UNE fois par pixel. */
+function tonalSaturation(buf, n, weights, f, useTable) {
+    const lut = useTable ? buildSaturationLut(f) : null;
+    for (let i = 0; i < n * 4; i += 4) {
+        const r = buf[i];
+        const g = buf[i + 1];
+        const b = buf[i + 2];
+        const y = luma(r, g, b);
+        const m = weights ? weights[y] : 255;
+        if (m === 0) continue;
         let tr;
         let tg;
         let tb;
-        if (type === "brightness") {
-            tr = clampInt(rdiv(r * f, 1000), 0, 255);
-            tg = clampInt(rdiv(g * f, 1000), 0, 255);
-            tb = clampInt(rdiv(b * f, 1000), 0, 255);
-        } else if (type === "contrast") {
-            tr = clampInt(128 + rdiv((r - 128) * f, 1000), 0, 255);
-            tg = clampInt(128 + rdiv((g - 128) * f, 1000), 0, 255);
-            tb = clampInt(128 + rdiv((b - 128) * f, 1000), 0, 255);
-        } else if (type === "saturation") {
-            const y = luma(r, g, b);
+        if (lut) {
+            const base = y * 256;
+            tr = lut[base + r];
+            tg = lut[base + g];
+            tb = lut[base + b];
+        } else {
             tr = clampInt(rdiv(1000 * y + (r - y) * f, 1000), 0, 255);
             tg = clampInt(rdiv(1000 * y + (g - y) * f, 1000), 0, 255);
             tb = clampInt(rdiv(1000 * y + (b - y) * f, 1000), 0, 255);
-        } else if (type === "hue") {
-            const o = rotateHue(r, g, b, value);
-            tr = clampInt(o.r, 0, 255);
-            tg = clampInt(o.g, 0, 255);
-            tb = clampInt(o.b, 0, 255);
-        } else {
-            continue;
-        }
-        let m = 255;
-        if (weights) {
-            m = weights[luma(r, g, b)];
-            if (m === 0) continue;
         }
         if (m === 255) {
             buf[i] = tr; buf[i + 1] = tg; buf[i + 2] = tb;
@@ -800,8 +814,88 @@ function applyOneTonalPass(buf, w, h, type, zone, value) {
             buf[i + 1] = mixChannel(g, tg, m);
             buf[i + 2] = mixChannel(b, tb, m);
         }
-        buf[i + 3] = src[i + 3];
     }
+    return buf;
+}
+
+/**
+ * Passe de teinte : rotation HSV entière (1/1536 de tour, aucun flottant)
+ * INLINÉE dans la boucle de pixels (aucun objet alloué par pixel). Un pixel
+ * sans saturation (max == min) est inchangé — donc hors du calcul du masque,
+ * qui ne fait que recomposer une valeur identique à l'entrée.
+ */
+function tonalHue(buf, n, weights, value) {
+    const degInt = ((Math.round(isNum(value) ? value : 0) % 360) + 360) % 360;
+    const shift = HUE_SHIFT_LUT[degInt];
+    for (let i = 0; i < n * 4; i += 4) {
+        const r = buf[i];
+        const g = buf[i + 1];
+        const b = buf[i + 2];
+        const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        const d = mx - mn;
+        if (d === 0) continue; // pixel sans saturation : inchangé (aucun m)
+        let num;
+        if (mx === r) num = g - b;
+        else if (mx === g) num = b - r + 2 * d;
+        else num = r - g + 4 * d;
+        let t = rdiv(num * HUE_SECTOR, d);
+        t = ((t % HUE_ANGLEDEN) + HUE_ANGLEDEN) % HUE_ANGLEDEN;
+        t = (t + shift) % HUE_ANGLEDEN;
+        const sector = Math.floor(t / HUE_SECTOR);
+        const frac = t - sector * HUE_SECTOR;
+        const x = rdiv(d * frac, HUE_SECTOR);
+        const x2 = d - x;
+        let tr;
+        let tg;
+        let tb;
+        switch (sector) {
+            case 0: tr = mx; tg = mn + x; tb = mn; break;
+            case 1: tr = mn + x2; tg = mx; tb = mn; break;
+            case 2: tr = mn; tg = mx; tb = mn + x; break;
+            case 3: tr = mn; tg = mn + x2; tb = mx; break;
+            case 4: tr = mn + x; tg = mn; tb = mx; break;
+            default: tr = mx; tg = mn; tb = mn + x2; break;
+        }
+        tr = clampInt(tr, 0, 255);
+        tg = clampInt(tg, 0, 255);
+        tb = clampInt(tb, 0, 255);
+        const m = weights ? weights[luma(r, g, b)] : 255;
+        if (m === 0) continue;
+        if (m === 255) {
+            buf[i] = tr; buf[i + 1] = tg; buf[i + 2] = tb;
+        } else {
+            buf[i] = mixChannel(r, tr, m);
+            buf[i + 1] = mixChannel(g, tg, m);
+            buf[i + 2] = mixChannel(b, tb, m);
+        }
+    }
+    return buf;
+}
+
+/**
+ * Applique UNE passe tonale à `buf` (en place), bande comprise.
+ * Le masque est calculé sur l'image ENTRANTE de la passe, puis composite.
+ *
+ * P3e — OPTIMISATION BIT-EXACTE : la transformation d'un canal est remplacée
+ * par une TABLE construite avec les MÊMES expressions (`rdiv`/`clampInt`) que
+ * le calcul direct ; pour la teinte, la rotation est inlinée (aucun objet
+ * alloué par pixel). Aucune valeur approchée n'est introduite : la sortie est
+ * identique octet pour octet (parité 0 LSB verrouillée par les digests
+ * PARITY_DIGESTS + tests/holaf-image-editor.test.js).
+ */
+function applyOneTonalPass(buf, w, h, type, zone, value) {
+    const weights = zone === "all" ? null : ZONE_WEIGHT_TABLE[zone];
+    const f = milli(value);
+    const n = w * h;
+    if (n <= 0) return buf;
+    if (type === "brightness" || type === "contrast") {
+        return tonalByChannel(buf, n, weights, buildChannelLut(type, f));
+    }
+    if (type === "saturation") {
+        return tonalSaturation(buf, n, weights, f, n >= TONAL_TABLE_MIN_PIXELS);
+    }
+    if (type === "hue") return tonalHue(buf, n, weights, value);
     return buf;
 }
 
@@ -835,54 +929,73 @@ const BLUR_MAX_KERNEL = 101;
 /** Noyau de feather maximal (impair). */
 const FEATHER_MAX_KERNEL = 63;
 
-/** Indice de colonne borné (bords répliqués). */
-function clampIdx(i, n) {
-    if (i < 0) return 0;
-    if (i >= n) return n - 1;
-    return i;
-}
-
-/** Moyenne entière du noyau : `(somme + k//2) // k`. */
-function boxMean(sum, k) {
-    return Math.floor((sum + (k >> 1)) / k);
-}
-
 /**
  * BOX BLUR ENTIER séparable d'un tableau RGBA (R,G,B seulement, alpha
- * transporté tel quel), bords répliqués.
+ * transporté tel quel), bords répliqués (indice borné à [0, n-1], écrit ici
+ * sans appel de fonction).
+ * P3e : sommes glissantes des TROIS canaux fusionnées en une seule passe
+ * mémoire par ligne/colonne — même arithmétique `(somme + k//2) // k` que la
+ * spécification (`PARITY_SPEC.boxBlur`), sortie identique octet pour octet.
  * @returns {Uint8ClampedArray}
  */
 function boxBlurRGBA(src, w, h, k) {
     const out = new Uint8ClampedArray(src.length);
     if (k <= 1) { out.set(src); return out; }
     const half = (k - 1) >> 1;
+    const kHalf = k >> 1;
+    const wLast = w - 1;
+    const hLast = h - 1;
     const tmp = new Uint8ClampedArray(src.length);
     // Passe horizontale.
     for (let y = 0; y < h; y += 1) {
         const row = y * w;
-        for (let c = 0; c < 3; c += 1) {
-            let sum = 0;
-            for (let j = -half; j <= half; j += 1) sum += src[(row + clampIdx(j, w)) * 4 + c];
-            for (let x = 0; x < w; x += 1) {
-                tmp[(row + x) * 4 + c] = boxMean(sum, k);
-                sum += src[(row + clampIdx(x + half + 1, w)) * 4 + c];
-                sum -= src[(row + clampIdx(x - half, w)) * 4 + c];
-            }
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        for (let j = -half; j <= half; j += 1) {
+            const jj = j < 0 ? 0 : (j > wLast ? wLast : j);
+            const si = (row + jj) * 4;
+            sr += src[si]; sg += src[si + 1]; sb += src[si + 2];
         }
-        for (let x = 0; x < w; x += 1) tmp[(row + x) * 4 + 3] = src[(row + x) * 4 + 3];
+        for (let x = 0; x < w; x += 1) {
+            const di = (row + x) * 4;
+            tmp[di] = Math.floor((sr + kHalf) / k);
+            tmp[di + 1] = Math.floor((sg + kHalf) / k);
+            tmp[di + 2] = Math.floor((sb + kHalf) / k);
+            tmp[di + 3] = src[di + 3];
+            const xr = x + half + 1;
+            const xl = x - half;
+            const ir = (row + (xr > wLast ? wLast : xr)) * 4;
+            const il = (row + (xl < 0 ? 0 : xl)) * 4;
+            sr += src[ir] - src[il];
+            sg += src[ir + 1] - src[il + 1];
+            sb += src[ir + 2] - src[il + 2];
+        }
     }
     // Passe verticale.
     for (let x = 0; x < w; x += 1) {
-        for (let c = 0; c < 3; c += 1) {
-            let sum = 0;
-            for (let j = -half; j <= half; j += 1) sum += tmp[(clampIdx(j, h) * w + x) * 4 + c];
-            for (let y = 0; y < h; y += 1) {
-                out[(y * w + x) * 4 + c] = boxMean(sum, k);
-                sum += tmp[(clampIdx(y + half + 1, h) * w + x) * 4 + c];
-                sum -= tmp[(clampIdx(y - half, h) * w + x) * 4 + c];
-            }
+        let sr = 0;
+        let sg = 0;
+        let sb = 0;
+        for (let j = -half; j <= half; j += 1) {
+            const jj = j < 0 ? 0 : (j > hLast ? hLast : j);
+            const si = (jj * w + x) * 4;
+            sr += tmp[si]; sg += tmp[si + 1]; sb += tmp[si + 2];
         }
-        for (let y = 0; y < h; y += 1) out[(y * w + x) * 4 + 3] = tmp[(y * w + x) * 4 + 3];
+        for (let y = 0; y < h; y += 1) {
+            const di = (y * w + x) * 4;
+            out[di] = Math.floor((sr + kHalf) / k);
+            out[di + 1] = Math.floor((sg + kHalf) / k);
+            out[di + 2] = Math.floor((sb + kHalf) / k);
+            out[di + 3] = tmp[di + 3];
+            const yr = y + half + 1;
+            const yl = y - half;
+            const ir = ((yr > hLast ? hLast : yr) * w + x) * 4;
+            const il = ((yl < 0 ? 0 : yl) * w + x) * 4;
+            sr += tmp[ir] - tmp[il];
+            sg += tmp[ir + 1] - tmp[il + 1];
+            sb += tmp[ir + 2] - tmp[il + 2];
+        }
     }
     return out;
 }
@@ -891,25 +1004,38 @@ function boxBlurRGBA(src, w, h, k) {
 function boxBlurGray(src, w, h, k) {
     if (k <= 1) return new Uint8ClampedArray(src);
     const half = (k - 1) >> 1;
+    const kHalf = k >> 1;
+    const wLast = w - 1;
+    const hLast = h - 1;
     const tmp = new Uint8ClampedArray(src.length);
     const out = new Uint8ClampedArray(src.length);
     for (let y = 0; y < h; y += 1) {
         const row = y * w;
         let sum = 0;
-        for (let j = -half; j <= half; j += 1) sum += src[row + clampIdx(j, w)];
+        for (let j = -half; j <= half; j += 1) {
+            const jj = j < 0 ? 0 : (j > wLast ? wLast : j);
+            sum += src[row + jj];
+        }
         for (let x = 0; x < w; x += 1) {
-            tmp[row + x] = boxMean(sum, k);
-            sum += src[row + clampIdx(x + half + 1, w)];
-            sum -= src[row + clampIdx(x - half, w)];
+            tmp[row + x] = Math.floor((sum + kHalf) / k);
+            const xr = x + half + 1;
+            const xl = x - half;
+            sum += src[row + (xr > wLast ? wLast : xr)];
+            sum -= src[row + (xl < 0 ? 0 : xl)];
         }
     }
     for (let x = 0; x < w; x += 1) {
         let sum = 0;
-        for (let j = -half; j <= half; j += 1) sum += tmp[clampIdx(j, h) * w + x];
+        for (let j = -half; j <= half; j += 1) {
+            const jj = j < 0 ? 0 : (j > hLast ? hLast : j);
+            sum += tmp[jj * w + x];
+        }
         for (let y = 0; y < h; y += 1) {
-            out[y * w + x] = boxMean(sum, k);
-            sum += tmp[clampIdx(y + half + 1, h) * w + x];
-            sum -= tmp[clampIdx(y - half, h) * w + x];
+            out[y * w + x] = Math.floor((sum + kHalf) / k);
+            const yr = y + half + 1;
+            const yl = y - half;
+            sum += tmp[(yr > hLast ? hLast : yr) * w + x];
+            sum -= tmp[(yl < 0 ? 0 : yl) * w + x];
         }
     }
     return out;
@@ -936,22 +1062,40 @@ const VIG_SCALE2 = VIG_SCALE * VIG_SCALE;     // 16777216
 const VIG_INNER = 2253;                       // rdiv(550*4096, 1000)
 const VIG_SPAN = 3686;                        // rdiv(900*4096, 1000)
 
-/** Assombrit radialement `buf` selon la formule analytique unique. */
+/** Longueur de la table m(d) de la vignette : d max = isqrt(2·VIG_SCALE2) = 5792. */
+const VIG_M_TABLE_LEN = 8192;
+
+/**
+ * Assombrit radialement `buf` selon la formule analytique unique.
+ * P3e : ux/uy précalculés par colonne/ligne et m(d) en table (mêmes
+ * expressions `rdiv`/`clampInt` : aucune valeur approchée, sortie identique).
+ */
 function applyVignette(buf, w, h, intensity) {
     const iMilli = Math.max(0, milli(intensity));
     if (iMilli <= 0) return buf;
     const w2 = w * w;
     const h2 = h * h;
-    const out = new Uint8ClampedArray(buf.length);
+    const uxT = new Int32Array(w);
+    for (let x = 0; x < w; x += 1) {
+        const qx = 2 * x + 1 - w;
+        uxT[x] = Math.floor((qx * qx * VIG_SCALE2) / w2);
+    }
+    const uyT = new Int32Array(h);
     for (let y = 0; y < h; y += 1) {
         const qy = 2 * y + 1 - h;
+        uyT[y] = Math.floor((qy * qy * VIG_SCALE2) / h2);
+    }
+    const mOfD = new Uint8Array(VIG_M_TABLE_LEN);
+    for (let d = 0; d < VIG_M_TABLE_LEN; d += 1) {
+        const a = clampInt(rdiv((d - VIG_INNER) * 255, VIG_SPAN), 0, 255);
+        mOfD[d] = clampInt(rdiv(iMilli * a * 7, 10000), 0, 255);
+    }
+    const out = new Uint8ClampedArray(buf.length);
+    for (let y = 0; y < h; y += 1) {
+        const uy = uyT[y];
         for (let x = 0; x < w; x += 1) {
-            const qx = 2 * x + 1 - w;
-            const ux = Math.floor((qx * qx * VIG_SCALE2) / w2);
-            const uy = Math.floor((qy * qy * VIG_SCALE2) / h2);
-            const d = isqrt(ux + uy);
-            const a = clampInt(rdiv((d - VIG_INNER) * 255, VIG_SPAN), 0, 255);
-            const m = clampInt(rdiv(iMilli * a * 7, 10000), 0, 255);
+            const d = isqrt(uxT[x] + uy);
+            const m = mOfD[d];
             const i = (y * w + x) * 4;
             if (m === 0) {
                 out[i] = buf[i]; out[i + 1] = buf[i + 1]; out[i + 2] = buf[i + 2];
@@ -971,12 +1115,15 @@ function applyVignette(buf, w, h, intensity) {
 function applyPixelate(buf, w, h, value) {
     const s = Math.max(2, px(value));
     const out = new Uint8ClampedArray(buf.length);
+    const bxT = new Int32Array(w);
+    for (let x = 0; x < w; x += 1) bxT[x] = x - (x % s);
     for (let y = 0; y < h; y += 1) {
         const by = y - (y % s);
+        const row = y * w;
+        const byRow = by * w;
         for (let x = 0; x < w; x += 1) {
-            const bx = x - (x % s);
-            const si = (by * w + bx) * 4;
-            const di = (y * w + x) * 4;
+            const si = (byRow + bxT[x]) * 4;
+            const di = (row + x) * 4;
             out[di] = buf[si];
             out[di + 1] = buf[si + 1];
             out[di + 2] = buf[si + 2];
@@ -986,12 +1133,31 @@ function applyPixelate(buf, w, h, value) {
     return out;
 }
 
-/** Unsharp entier, sans seuil, rayon fixe 1 px (box 3×3). */
+/**
+ * Unsharp entier, sans seuil, rayon fixe 1 px (box 3×3).
+ * P3e : table exacte [v·256 + flouté] (même expression `rdiv`/`clampInt`).
+ */
 function applySharpen(buf, w, h, value) {
     const f = Math.max(0, Math.min(3000, milli(value)));
     if (f <= 0) return new Uint8ClampedArray(buf);
     const blurred = boxBlurRGBA(buf, w, h, 3);
     const out = new Uint8ClampedArray(buf.length);
+    if (w * h >= TONAL_TABLE_MIN_PIXELS) {
+        const lut = new Uint8Array(65536);
+        for (let v = 0; v < 256; v += 1) {
+            const base = v * 256;
+            for (let b = 0; b < 256; b += 1) {
+                lut[base + b] = clampInt(v + rdiv((v - b) * f, 1000), 0, 255);
+            }
+        }
+        for (let i = 0; i < buf.length; i += 4) {
+            out[i] = lut[buf[i] * 256 + blurred[i]];
+            out[i + 1] = lut[buf[i + 1] * 256 + blurred[i + 1]];
+            out[i + 2] = lut[buf[i + 2] * 256 + blurred[i + 2]];
+            out[i + 3] = buf[i + 3];
+        }
+        return out;
+    }
     for (let i = 0; i < buf.length; i += 4) {
         for (let c = 0; c < 3; c += 1) {
             const v = buf[i + c];
