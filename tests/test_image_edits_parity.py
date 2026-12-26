@@ -1,7 +1,7 @@
 """PARITÉ CROISÉE JS ↔ Python du rendu d'édition (PHASE B2 — LE LIVRABLE).
 
 POURQUOI CE TEST EXISTE
-    La brique ``holaf-image-editor`` (holaf-lib 0.1.0) est la nouvelle SOURCE DE
+    La brique ``holaf-image-editor`` (holaf-lib 0.1.1) est la nouvelle SOURCE DE
     VÉRITÉ du rendu d'une image éditée (``.edt``). Le remplacement des noyaux
     historiques côté serveur (``logic.apply_edits_to_image`` du pack, rendu web)
     est une phase ULTÉRIEURE : il ne doit avoir lieu qu'une fois PROUVÉ que
@@ -79,10 +79,10 @@ EMITTER = _first_existing(p / "holaf-lib" / "scripts" / "holaf-parity-emit.mjs" 
 
 # ── Empreintes FIGÉES (anti-dérive : à mettre à jour EN MÊME TEMPS que l'origine) ──
 # 1) identité des DEUX copies Python (duplication assumée entre deux dépôts) :
-MODULE_SHA256 = "e67e1f70cd087b0acdc66342952a94a2ad61f2671bc70e1425b5ee084a05157e"
+MODULE_SHA256 = "7f033ba97d9853155faec236fea28871b93c3c55c7df39252368a06425dead23"
 # 2) fixtures copiées depuis holaf-lib/js/fixtures (émises par holaf-parity-emit) :
-PARITY_FIXTURE_SHA256 = "1c56b898f5098a152c3a0dd00f9410ddd0b8903d6ed30fd107ac0db2b17ae26d"
-CONTROLS_FIXTURE_SHA256 = "61f6e39f516684a84912c42ea726605952b63c33e2d3ffc32525b074e54e4b8a"
+PARITY_FIXTURE_SHA256 = "faf0afa125ceabac0d88c7193d0579af36b83e2c74bbf013aea6e9da9fc36edb"
+CONTROLS_FIXTURE_SHA256 = "cb267503ba9dcc03ebd29152fc7e63d5726d50713b389e0756587e9d3a6e6ea9"
 
 #: Familles d'effet (préfixe de nom de cas) → libellé de rapport.
 FAMILIES = (

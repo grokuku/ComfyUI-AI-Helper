@@ -1,6 +1,6 @@
 """Rendu d'édition d'image — portage Python NORMATIF de la brique ``imageeditor``.
 
-SOURCE DE VÉRITÉ : ``holaf-lib/js/holaf-image-editor.js`` (v0.1.0), copie vendue
+SOURCE DE VÉRITÉ : ``holaf-lib/js/holaf-image-editor.js`` (v0.1.1), copie vendue
 ``vendor/holaf/holaf-image-editor.js``. Ce module n'invente RIEN : il applique la
 spécification normative de la brique, à la lettre, pour atteindre **0 LSB** de
 parité avec elle (cf. ``PARITY_SPEC`` et les 220 cas de
@@ -83,7 +83,7 @@ __all__ = [
 ]
 
 #: Version de la brique portée (celle de ``holaf-lib``).
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 #: Version du schéma ``.edt`` portée par le champ ``v``.
 EDIT_SCHEMA_VERSION = 2

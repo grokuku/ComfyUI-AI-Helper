@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════════
- * Holaf UI — Brique HolafImageEditor · version 0.1.0
+ * Holaf UI — Brique HolafImageEditor · version 0.1.1
  * ─────────────────────────────────────────────────────────────────────────────
  * NOYAU DE CALCUL et SCHÉMA d'un éditeur d'image, gelés sous forme de code PUR.
  * Aucun accès au DOM, aucun accès réseau, aucun module externe, aucune clé
@@ -190,7 +190,7 @@
  *    et rend des codes STABLES (jamais d'exception).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 /** Alias lisible (certains hôtes lisent `version`, d'autres `VERSION`). */
 export const version = VERSION;
