@@ -135,6 +135,9 @@ CREATE TABLE images (
     is_trashed INTEGER DEFAULT 0,
     original_path_canon TEXT,
     has_edit_file INTEGER DEFAULT 0,
+    -- VERSION ÉDITÉE miniPaint (phase 3) : projetée par query_fields du list.
+    has_edition INTEGER NOT NULL DEFAULT 0,
+    edit_rev INTEGER NOT NULL DEFAULT 0,
     has_workflow INTEGER DEFAULT 0,
     has_prompt INTEGER DEFAULT 0,
     has_tags INTEGER DEFAULT 0,

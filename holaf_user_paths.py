@@ -326,6 +326,16 @@ def p_thumb_cache(root=None):
     return _under(root, "cache", "thumbnails")
 
 
+def p_node_images(root=None):
+    """Images de la node autonome « AIH Image Canvas » (data/node_images).
+
+    Dossier PROPRE à la node : il ne contient QUE des PNG ``img_<alnum>.png``
+    écrits par la route ``POST /aih/node-image`` — aucun lien avec la galerie
+    ni avec les médias du site web AI-Helper.
+    """
+    return _under(root, "data", "node_images")
+
+
 def p_comfych_config(root=None):
     """Réglages de ComfyCH (ex-tools/comfych/config.json, dont api_key).
 
@@ -604,6 +614,17 @@ def legacy_thumb_cache_paths():
     return [os.path.join(PACK_ROOT, ".cache", "thumbnails")]
 
 
+def legacy_node_images_paths(comfy_user_dir=None):
+    """Images de la node canvas : unique repli DANS le pack (user_data/).
+
+    La node est née APRÈS la migration des données utilisateur : il n'existe
+    aucun historique ailleurs. Le seul repli est le dossier ``user_data/`` du
+    pack, utilisé hors ComfyUI (aucune écriture hors du pack, motif
+    ``legacy_*_paths``).
+    """
+    return [os.path.join(PACK_ROOT, "user_data", "node_images")]
+
+
 # --- Accesseurs résolus (utilisés par les consommateurs) --------------------
 def resolved_db_utils(root=None):
     return resolve_data_path(p_db_utils(root), legacy_db_utils_paths(), kind="sqlite")
@@ -661,6 +682,13 @@ def resolved_music3_dir(root=None, comfy_user_dir=None):
 
 def resolved_thumb_cache(root=None):
     return resolve_data_path(p_thumb_cache(root), legacy_thumb_cache_paths(), kind="dir")
+
+
+def resolved_node_images(root=None, comfy_user_dir=None):
+    """Dossier des images de la node « AIH Image Canvas » (créé à l'écriture)."""
+    return resolve_data_path(
+        p_node_images(root), legacy_node_images_paths(comfy_user_dir), kind="dir"
+    )
 
 
 def resolved_backups_dir(root=None):
@@ -1190,6 +1218,7 @@ def layout_dirs(root=None):
         os.path.join(base, "config"),
         os.path.join(base, "presets"),
         os.path.join(base, "data", "music3"),
+        os.path.join(base, "data", "node_images"),
         os.path.join(base, "backups"),
         os.path.join(base, "cache", "thumbnails"),
         os.path.join(base, "logs", "comfych"),

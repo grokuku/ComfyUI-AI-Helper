@@ -1,0 +1,514 @@
+{
+ "name": "miniPaint",
+ "version": "5.0.1",
+ "upstream": "https://github.com/viliusle/miniPaint",
+ "tarball": "https://github.com/viliusle/miniPaint/archive/refs/tags/v5.0.1.tar.gz",
+ "tarball_sha256": "8910b9f4de08272d32e36aa094bc6c1002b3a641a08e16dca66fbf815f2815ce",
+ "license": "MIT (MIT-LICENSE.txt)",
+ "retrieved": "2026-12-26",
+ "note": "Copie FIDELE de la release : seuls index.html, dist/, images/ et MIT-LICENSE.txt sont repris. Aucun fichier n'est modifie ; toute alteration est detectee par backend/tests/test_minipaint_static.py (recalcul sha256).",
+ "file_count": 125,
+ "total_size": 42355929,
+ "files": {
+  "MIT-LICENSE.txt": {
+   "sha256": "92a21f763974d0a691f7738ed8aae674b74ef077ff6341844ad7fadf36999be8",
+   "size": 1074
+  },
+  "index.html": {
+   "sha256": "2d50752bcc5aee60f1b049c4154f11709aa0e8d8d6a10beb1017e4d871520ff3",
+   "size": 6284
+  },
+  "dist/103.bundle.js": {
+   "sha256": "cb9171b982c2d5361ab4ba58fe720113c5ddd8796447982ffc312c6f793eac27",
+   "size": 35800
+  },
+  "dist/234.bundle.js": {
+   "sha256": "d79d5fa61cbe6d7a2cc21226fef5e8bd27be423ed62819239152912799277007",
+   "size": 32130
+  },
+  "dist/234.bundle.js.LICENSE.txt": {
+   "sha256": "25e3543b34bd9273f3c8e669409a448f0a9141e956bb03f23de5d10295ddf5cc",
+   "size": 97
+  },
+  "dist/234.bundle.js.map": {
+   "sha256": "ca694d5c85b62ee55b7ea2c997516c90457fa1995aed23cfe570f751dd04e8eb",
+   "size": 80179
+  },
+  "dist/236.bundle.js": {
+   "sha256": "28c0fc529578ab4697cf03659826dd0473ffc6306241dfe7bd7ca07ad2d3aa24",
+   "size": 18806
+  },
+  "dist/237.bundle.js": {
+   "sha256": "0b8668f37eabc1d2d24617a55fd8ab4db25f70960f648a7430f8f2e0188620c7",
+   "size": 35036
+  },
+  "dist/238.bundle.js": {
+   "sha256": "ca5b9c68411c45871dd84fd15cac351dfcf277d1eac6661979ac375638003c92",
+   "size": 41009
+  },
+  "dist/259.bundle.js": {
+   "sha256": "2cb323ae4ee4f81412ca987c33689ebc55096db74bcef145dd21e1e0d66b459c",
+   "size": 17649
+  },
+  "dist/259.bundle.js.map": {
+   "sha256": "5292f9afe45d86b587e4e7a63995d915a6e54b7d34945c396f774ad97553e109",
+   "size": 58806
+  },
+  "dist/265.bundle.js": {
+   "sha256": "9deffe9d51916d45b6569d35c32d8bf1a6b4026f27cacb1bacaf09f8700b7337",
+   "size": 35419
+  },
+  "dist/273.bundle.js": {
+   "sha256": "7da28608f6043a54b874bd40dcf5a48f6462c386eefa538e50dc166bd315f456",
+   "size": 120668
+  },
+  "dist/273.bundle.js.LICENSE.txt": {
+   "sha256": "d5629776750c782e1830d29f75d8675158997a89b7c13fa74a173231b7a4124f",
+   "size": 132
+  },
+  "dist/273.bundle.js.map": {
+   "sha256": "71bf5218bd0529e96646f4e9aa0f43bf0623e7284fec7c668c3344c2c6a3c73f",
+   "size": 125110
+  },
+  "dist/282.bundle.js": {
+   "sha256": "88c5bf03492195b2a4c46f4f598bc80abc5fd988d98908be5da56fea55510d19",
+   "size": 21750
+  },
+  "dist/298.bundle.js": {
+   "sha256": "96dc7c20c77d036d348b44b0e8accde2584abd32a90684703dc86eecf3b2902a",
+   "size": 48633
+  },
+  "dist/3.bundle.js": {
+   "sha256": "7553fcc102f2ce012c252956e1a0de432c5bbcf557acc90ca00720bcc20ab2d8",
+   "size": 35759
+  },
+  "dist/411.bundle.js": {
+   "sha256": "0eea08136ea7c0a689861d5dfa60fa402151d81622bca9762abb13231426331c",
+   "size": 37469
+  },
+  "dist/465f1e43d2985beb67e2.onnx": {
+   "sha256": "2320f29a244ab02758a81283d627d9d86f4f7621da18f3ff51f48ceff4856a8a",
+   "size": 2452487
+  },
+  "dist/479.bundle.js": {
+   "sha256": "a8e7ef253ff35e7d90ae6e255048b0a13784160c5d8ed051b4078653013a7dab",
+   "size": 8274
+  },
+  "dist/479.bundle.js.map": {
+   "sha256": "cfdeb220ba1d0dda69ab0b4e7a112ec04e19f2cc51d8eb43bae9915d88fc59d7",
+   "size": 26177
+  },
+  "dist/4d9c0a1afef994fa383f.wasm": {
+   "sha256": "d9f2a95164362af48558d176e619becfd49dd97b50b86c679b47100860522b3d",
+   "size": 3485872
+  },
+  "dist/543.bundle.js": {
+   "sha256": "ce4b15472e7f3eeb95caef4e9331f7977d0fce288b3dd183a4ead16c5c03f850",
+   "size": 6275
+  },
+  "dist/543.bundle.js.map": {
+   "sha256": "9932ba10a2cb0cc7a68352ef7952f17cbd324163667b75c35ccf58fe9666f0be",
+   "size": 18258
+  },
+  "dist/617.bundle.js": {
+   "sha256": "69fa989ed9b098cf8e5c4617ea913bbec8e37764436adc64cfd28409a0e514de",
+   "size": 7824
+  },
+  "dist/617.bundle.js.map": {
+   "sha256": "2abca37a4c60faa7a592f5bdc036547ed3ee6e0b8f167e1a133c69e3915f7b9a",
+   "size": 26611
+  },
+  "dist/63.bundle.js": {
+   "sha256": "15aaaf8e243340edcd1810e1595c0475b8020531332c43b6f5b14c06dadee950",
+   "size": 46767
+  },
+  "dist/661.bundle.js": {
+   "sha256": "00f3f43b22e9f901ace987636ff4814be740a1500dda852ee73cc245019f0407",
+   "size": 20116
+  },
+  "dist/661.bundle.js.map": {
+   "sha256": "c22a2a366728c7c1a28f33b0e197a2fd7c8733af7b66366c281034b984c2293d",
+   "size": 44966
+  },
+  "dist/695.bundle.js": {
+   "sha256": "982738a30d4746d22cf19d6bec55e614870ed820483ea82f643044aeff6f01d5",
+   "size": 36559
+  },
+  "dist/730.bundle.js": {
+   "sha256": "573098c8aaa6887bee182d28914a1553295dd0f04d7304e9cbba26531d31a432",
+   "size": 51520
+  },
+  "dist/765.bundle.js": {
+   "sha256": "c69e7b5b6bf1e20b9aec33cb69d265c3d78471de12746d94402e181afa51e4c2",
+   "size": 37383
+  },
+  "dist/769.bundle.js": {
+   "sha256": "96b07ecfb77b68bd34dbb89a83a9169899d7660a607a4f4b2c9f85030c715593",
+   "size": 31997
+  },
+  "dist/8.bundle.js": {
+   "sha256": "7e68e0f617e71cf59b34326e1c406f4de3e3e0bea0768891149066a18337d71d",
+   "size": 4622
+  },
+  "dist/8.bundle.js.map": {
+   "sha256": "fddb73e7dc0d3278550638e6cad8f9f6d8256bbdc7507741d070872b9aba930f",
+   "size": 12953
+  },
+  "dist/800.bundle.js": {
+   "sha256": "c9271c8ed661f416b37a5b85bb09214dd44fd2e79a7d1de5df5ecad097a37f45",
+   "size": 42289
+  },
+  "dist/826.bundle.js": {
+   "sha256": "2909219967c32d8d95d3456aa6ca1f414650ef9c92902d22606ca85c23c824fe",
+   "size": 2916
+  },
+  "dist/826.bundle.js.map": {
+   "sha256": "a2107b380439c553a762417172c88f5f22b3b5b50320dcb7cbcbb0ff5424a1f0",
+   "size": 8663
+  },
+  "dist/840.bundle.js": {
+   "sha256": "479d534271364ad7980473485513ff8a14a22dbe3adf5cd5f063ccc28a47e9b7",
+   "size": 29982
+  },
+  "dist/840.bundle.js.map": {
+   "sha256": "4ddd07c6a913bc5bd2a2f63db36e7c30c839e3957125f8dac69be2d64bd3e88b",
+   "size": 67927
+  },
+  "dist/860.bundle.js": {
+   "sha256": "d81afce936cbceb6a1e1858928a6e0c2d9dff07ddb8f369fb71b2d342c23048d",
+   "size": 367099
+  },
+  "dist/860.bundle.js.map": {
+   "sha256": "18e7ee83a4366d6ca4b427d102a273f66e78be5da44b9c4eb6797fb953cc9175",
+   "size": 982424
+  },
+  "dist/876.bundle.js": {
+   "sha256": "6656d96bde97bb4cc5aab3acbbd3469bab895c13f3bab45eba0493b528175a72",
+   "size": 36386
+  },
+  "dist/932.bundle.js": {
+   "sha256": "7d930d3aa11d1fdb93cdb899b8c4ec9c0b38eeef80839ef86aded1f74cc0eee8",
+   "size": 25188
+  },
+  "dist/932.bundle.js.LICENSE.txt": {
+   "sha256": "8c9946dfc859a2bfb26cc541125631cd96e7110fa20a702eb19275c9d1658805",
+   "size": 163
+  },
+  "dist/932.bundle.js.map": {
+   "sha256": "42592490b18c64b64288d9aa1c1745d5b7b35b9b487e46daa223faf8ad1b41ef",
+   "size": 53885
+  },
+  "dist/942.bundle.js": {
+   "sha256": "00391a1f020a816a44be45cf019217222a503510bb96dfa4c2eca0bfd2d0fe6e",
+   "size": 35787
+  },
+  "dist/a17666a14406a44c54a0.mjs": {
+   "sha256": "d662056781e7b70c412f879dc0192ed8c827b3573497263694e6c70d35d8b57b",
+   "size": 120717
+  },
+  "dist/a17666a14406a44c54a0.mjs.LICENSE.txt": {
+   "sha256": "d5629776750c782e1830d29f75d8675158997a89b7c13fa74a173231b7a4124f",
+   "size": 132
+  },
+  "dist/ae86c793c46ed060a6f3.wasm": {
+   "sha256": "ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec",
+   "size": 28747738
+  },
+  "dist/bundle.js": {
+   "sha256": "eeb748c29f11ef362d1f46626f3b33a8eac6813c6e87ed105d9e94a982f5414a",
+   "size": 1300198
+  },
+  "dist/bundle.js.LICENSE.txt": {
+   "sha256": "562a1137a7815e795e3527cd88ed5ecec78bd5e36eecac0dc6d6eb5304ef3975",
+   "size": 592
+  },
+  "dist/bundle.js.map": {
+   "sha256": "691db70998417965898a34dbc83bd35cc6645a100d921be1ba30007a51bf076e",
+   "size": 2749142
+  },
+  "images/apple-touch-icon.png": {
+   "sha256": "a2f30c54a4d9890913a44bf0c21498b509241354ee09bbbf31cb525e64d91bfb",
+   "size": 3563
+  },
+  "images/favicon.png": {
+   "sha256": "e673e9d0107b1b5c41054703dbc1ca7aa8f37b3d36732b4df4e009c422a97ef4",
+   "size": 795
+  },
+  "images/favicon.svg": {
+   "sha256": "28e4679ce701c650487d7d7a8abcd28edaf4b786a5ddd839d10e14b3ac35ea21",
+   "size": 19691
+  },
+  "images/logo.avif": {
+   "sha256": "984b25d7c65559c62b34edb9071a9278861d363ceb808c276752e962af991a6c",
+   "size": 4417
+  },
+  "images/logo.svg": {
+   "sha256": "6699f61cdcf09ecf4ef377bb0f55ac90e2763fa3a2a196c62f75c6756e0e1d7b",
+   "size": 19695
+  },
+  "images/preview-source.jpg": {
+   "sha256": "fd97553fa002141735d36372577c7ab460014d0dcc52b1ceecc12b1cc69b8ebe",
+   "size": 154019
+  },
+  "images/preview.avif": {
+   "sha256": "cad75cdbba8ac50e63b4ad7c851698464d82d12126500cd4031a27fda319be00",
+   "size": 92628
+  },
+  "images/preview.jpg": {
+   "sha256": "a82972dc71a6d7006fc011e6b798a87e679eca349fb676de752133ac559e6f12",
+   "size": 213977
+  },
+  "images/sample.json": {
+   "sha256": "9722b6ed51c915a545b9399db1eb56133e1ce0d017224283f9f2dd3e45b24fc5",
+   "size": 164606
+  },
+  "images/icons/adjustment.svg": {
+   "sha256": "b0f63802296f0f7b9c030ae31e758a0654b2e37e1b17182c7882acefb761955b",
+   "size": 179
+  },
+  "images/icons/align-bottom.svg": {
+   "sha256": "bc2c63d27fd570c2e20d974c7ad82e8c28aba88e8a0231fe94b041a3b36bfdd7",
+   "size": 233
+  },
+  "images/icons/align-center.svg": {
+   "sha256": "810d93e75f72c77100020eb44faf580a87b1c340948f6ef6044f5a59ae3eb346",
+   "size": 233
+  },
+  "images/icons/align-left.svg": {
+   "sha256": "fec50d127ade8788b4746fe0dfa20b96440dbc4712ec806a3db487bcc1ad5afa",
+   "size": 230
+  },
+  "images/icons/align-middle.svg": {
+   "sha256": "0f6eb646e1d9ad49f77753519553b3c5cf2bcbf33fcd6220b10d88760f9f4a66",
+   "size": 233
+  },
+  "images/icons/align-right.svg": {
+   "sha256": "1c12f6df4c48d96a59fd7ee0beb1dbd6676145e9c0e3a4a2bc454f65acf88f1b",
+   "size": 233
+  },
+  "images/icons/align-top.svg": {
+   "sha256": "cf4b3bc21fde8738b1555dacf291ea66fa7e4410373083f39e72d9ed138fe676",
+   "size": 230
+  },
+  "images/icons/animation.svg": {
+   "sha256": "9ef703d870f240423e90c7ad7a23b8c55dba6b922e9d1b8304584032b28e114c",
+   "size": 1030
+  },
+  "images/icons/arrow-down.svg": {
+   "sha256": "e69175b7efdbb79915f5a439be6d892b4d42079d609eced9e4478eaee5211174",
+   "size": 258
+  },
+  "images/icons/blur.svg": {
+   "sha256": "7435c5c961c4b6f215ac689ec36ae19dc483fd85b669620ff76d0a738c525bf2",
+   "size": 1522
+  },
+  "images/icons/bold.svg": {
+   "sha256": "e6d842750cb6850c2ee27e1b5d038cb6ca96102428f4091b93e4c5549e0d3f52",
+   "size": 491
+  },
+  "images/icons/brush.svg": {
+   "sha256": "80be86dbd356a60b4fb1e0a4203230f76d4a23a649ab75423841cbf06711af85",
+   "size": 2156
+  },
+  "images/icons/bulge_pinch.svg": {
+   "sha256": "448028b946b4337bae70b79151b8d658a581e1996f91d5e3947c8a6a126840c0",
+   "size": 778
+  },
+  "images/icons/chevron.svg": {
+   "sha256": "193ab05adc801f42c8df87de1367616adbb37e2726a8899880dea9f6a5999bed",
+   "size": 201
+  },
+  "images/icons/clone.svg": {
+   "sha256": "4fa943415cd3bd8102c4ba200c2215da1f93098c3b8c0d360c79e6795ced8f90",
+   "size": 1752
+  },
+  "images/icons/crop.svg": {
+   "sha256": "d590d30e69af69917db85acf309c886f3c320106f3a6f4c4f61b10060e906d09",
+   "size": 1183
+  },
+  "images/icons/delete.svg": {
+   "sha256": "0079b35b9bef597506571c382f20bbfabffebe95fa4151cb3e743fdd5cc1a956",
+   "size": 719
+  },
+  "images/icons/desaturate.svg": {
+   "sha256": "b4081d88176ad44ff5ed5d92bb2a0dec7b4df4787e633449ea104e113c08ab24",
+   "size": 3833
+  },
+  "images/icons/distribute-horizontal.svg": {
+   "sha256": "acac319deaf722a7e5a2437a821d94dabc2bafc2ffa77af6eb563fee59ec3fc5",
+   "size": 236
+  },
+  "images/icons/distribute-vertical.svg": {
+   "sha256": "1ce3156c1b872315238e3dbdb8929d9ad7dffeb69888d0e8702de5d16acec78d",
+   "size": 236
+  },
+  "images/icons/dodge_burn.svg": {
+   "sha256": "305ed5cbf1446bb6f98e8e6ecf38eddd60d31603a42824c1fa2684a638e9bfb0",
+   "size": 339
+  },
+  "images/icons/erase.svg": {
+   "sha256": "ad5fb3322dcaa69b56496a5a3952b59594b699fbefad0f0983c546c714fb037c",
+   "size": 1055
+  },
+  "images/icons/external.png": {
+   "sha256": "963dfbe509bdc120d63cedf360444dbdf21bc07a893140054463707e207f98f7",
+   "size": 122
+  },
+  "images/icons/fill.svg": {
+   "sha256": "caf7ac4dd9c08f73f86c120d516bbba4442f20d089f66efe2e4f942ddeeaa8ae",
+   "size": 1518
+  },
+  "images/icons/folder-new.svg": {
+   "sha256": "6e53cf03c8049d38eb8a67745b5c3945a94bc6e2263e5fa27d2babd295a4ab8b",
+   "size": 252
+  },
+  "images/icons/folder.svg": {
+   "sha256": "59d548ec3dfb40fcd823cc2d01882185797089f4e30092d2c9319cb70380e330",
+   "size": 248
+  },
+  "images/icons/gradient.png": {
+   "sha256": "46970c34d16330c00d331530ad80e70d08437e0562e30f500ed07f3461a7afd4",
+   "size": 265
+  },
+  "images/icons/grid.png": {
+   "sha256": "bc894cbcd7ed2e435ef168dd287df31ae5073bcdd3179434dc4e6752fb6f373c",
+   "size": 84
+  },
+  "images/icons/heal.svg": {
+   "sha256": "a91cd97750eb3a51a03c9e0be85fe2f3bf58098f173b46da45fe791380c90844",
+   "size": 376
+  },
+  "images/icons/italic.svg": {
+   "sha256": "505bdebb21f7097ff886eb151fb1426075aa109af11cb86a7b8f6338c6005f12",
+   "size": 393
+  },
+  "images/icons/lasso.svg": {
+   "sha256": "b595c0b221a0ea36e87e5ef5ab3218a94cb903196440ee41b6e5606d4f1ed585",
+   "size": 468
+  },
+  "images/icons/layer-clip.svg": {
+   "sha256": "b53399c5270c0a087e0899353e3f0def0c9f3726df6249b51a474786a8fc9ede",
+   "size": 195
+  },
+  "images/icons/layer-down.svg": {
+   "sha256": "27a64e2d6e3cb506fc698ba13b9264ee841a9ed7be7a05fd279d8feb86eed9d1",
+   "size": 193
+  },
+  "images/icons/layer-duplicate.svg": {
+   "sha256": "c2be344b5cea8b7ece35d994905225de991a3f2faca906cf7c31d6be7c93d8bd",
+   "size": 273
+  },
+  "images/icons/layer-gradient.svg": {
+   "sha256": "b7b94bb9febc1f18fbcb6930c13188dbce4675caf0a855f42e2b152b73644e09",
+   "size": 292
+  },
+  "images/icons/layer-mask.svg": {
+   "sha256": "c095d8d5d58988cfbce243283535eb62864b14c7db0f958ddfd4fef554c291bf",
+   "size": 252
+  },
+  "images/icons/layer-new.svg": {
+   "sha256": "7e268ab2a7d50f74d1b2bdb9e16ab088b0cb3e0e407bac80a5232d9b66c6fe96",
+   "size": 245
+  },
+  "images/icons/layer-raster.svg": {
+   "sha256": "c198d19da0338978b2d7c7ea8b3221cc38f941f4e51dac4270bb3993ae399183",
+   "size": 280
+  },
+  "images/icons/layer-up.svg": {
+   "sha256": "071d1f5f3d76f1c6b1cf1416a14867a4ccc3f166ecad8f4c379f28d613866b9c",
+   "size": 193
+  },
+  "images/icons/link.svg": {
+   "sha256": "a5d65af387b3dd23b7fe087f31fb53d9e48bc5be6524fc0b4416288dfba1fb81",
+   "size": 289
+  },
+  "images/icons/lock.svg": {
+   "sha256": "1bf3621c9d3d42263eb44fe8a9799f5b2a28c87f7ef5b0de8112e070de30cdfc",
+   "size": 318
+  },
+  "images/icons/magic_erase.svg": {
+   "sha256": "9bb85309f841b38a2a040a903a367e0279206f26399b5a2eea69c32abb6ea941",
+   "size": 913
+  },
+  "images/icons/magic_wand.svg": {
+   "sha256": "40cf6c14484ec3e138dd5d18939ba88e6c7777d8343444eda66276ab3bea5548",
+   "size": 524
+  },
+  "images/icons/media.svg": {
+   "sha256": "175151e56dfd63c0b11cd8d7a9b29463ffca516e42788c4cef1acc5e75fe0c4b",
+   "size": 1755
+  },
+  "images/icons/menu.svg": {
+   "sha256": "4c9a372f42bc77b8ba5f007d55002017f9641e5cf323df7c81fb0b5fdfe5a5bd",
+   "size": 797
+  },
+  "images/icons/pencil.svg": {
+   "sha256": "180a839e176f59de4d87961334f8cf6b6f70fba4c2df66cbfa179ff3c88aee0b",
+   "size": 767
+  },
+  "images/icons/pick_color.svg": {
+   "sha256": "26580a28d09ddee0ed1642f7b578e60777e20fd8cf762600888682282503a1cf",
+   "size": 1887
+  },
+  "images/icons/refresh.svg": {
+   "sha256": "697845a5f6bd1bda06b66f1906bc409f431a44c7a163e9e3cd6694bb4298bb75",
+   "size": 1008
+  },
+  "images/icons/remove.svg": {
+   "sha256": "b8723a4d35569d7ff055715620d8f7628cfc13a07f2550229347a91c92a9fc5d",
+   "size": 516
+  },
+  "images/icons/select.svg": {
+   "sha256": "551f596f569c134ab1c0376cd83d89213e9ef0d3f677341f1edb155770b48f46",
+   "size": 1172
+  },
+  "images/icons/selection.svg": {
+   "sha256": "f50291ea0c98a4f7a33e64ea729dd17f48105580ef580c7d6e17336482ffd0ec",
+   "size": 1689
+  },
+  "images/icons/shape.svg": {
+   "sha256": "ca9057d834e41d5564e220e3c7c07df2d7d263bf5c08852864d0755715af43e6",
+   "size": 514
+  },
+  "images/icons/sharpen.svg": {
+   "sha256": "4dc5a230f0a2b06b4a833fcc0206b6552afc639fbdd4af879566816444be4427",
+   "size": 867
+  },
+  "images/icons/smudge.svg": {
+   "sha256": "1e2fe525cb98997445ab40b504b6f5ae70e12b3290ca10a59974f4dd64eb7da8",
+   "size": 482
+  },
+  "images/icons/strikethrough.svg": {
+   "sha256": "75731bcf33d80ba1a00509127661318252d14922d7fb30b0c350016bbde8d7af",
+   "size": 608
+  },
+  "images/icons/text.svg": {
+   "sha256": "73022c1f554995703d9cb488919b60cb0d300e8bc3ef030f5b796853fe71b5e4",
+   "size": 1069
+  },
+  "images/icons/transform.svg": {
+   "sha256": "56b4009a1c04335c66fab3ac0070c0e6ef486b4f501eda5bb1dbcb23f9cf6a9a",
+   "size": 369
+  },
+  "images/icons/trash.svg": {
+   "sha256": "b0b0be01a2bac16b25c0373a397da27159f054f5b56d27978040aca8081693e1",
+   "size": 230
+  },
+  "images/icons/underline.svg": {
+   "sha256": "01a38ae52c1d02a893b5cc8b2643812b3e36cbe426e5adfc6ddbd59dcd402e06",
+   "size": 408
+  },
+  "images/icons/undo.svg": {
+   "sha256": "883295c6cbb809a184620d7bee1fe175609f07194ba1fb8c23f951ca5d3f94e9",
+   "size": 330
+  },
+  "images/icons/view-off.svg": {
+   "sha256": "c4c59bc2f00e9513d152e690e706959b65ef03ac1aac2c9540aa54c015a228ad",
+   "size": 226
+  },
+  "images/icons/view.svg": {
+   "sha256": "a22269e7dbe5f3796e88d1003486199519d9078fad86196f26cbdbe84184a5b2",
+   "size": 1092
+  }
+ }
+}

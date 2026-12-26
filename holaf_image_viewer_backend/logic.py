@@ -200,6 +200,83 @@ def get_proc_video_path(original_abs_path):
         os.makedirs(edit_dir, exist_ok=True)
     return os.path.join(edit_dir, f"{base_name}_proc.mp4")
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# VERSION ÉDITÉE miniPaint — chemins et PRIORITÉ D'AFFICHAGE
+# ─────────────────────────────────────────────────────────────────────────────
+# La version éditée par l'outil externe (miniPaint) vit À CÔTÉ du média, dans
+# le dossier `edit/` déjà réservé aux sidecars :
+#     edit/<base>_edited.<ext>   (rendu aplati — l'ORIGINAL n'est JAMAIS touché)
+#     edit/<base>_project.json   (projet à calques miniPaint, optionnel)
+#
+# ORDRE DE PRIORITÉ D'AFFICHAGE (vignette, /full, export) :
+#     version éditée  >  rendu du sidecar .edt  >  original
+# Les helpers ci-dessous sont l'UNIQUE endroit qui connaît cette règle de nom :
+# `_create_thumbnail_blocking`, `worker`, `thumbnail_routes`, `export_routes`,
+# `image_routes` et `edition_routes` passent tous par eux.
+
+#: Suffixes d'extension acceptés pour la version éditée (ordre = priorité de
+#: recherche si plusieurs fichiers coexistent — ne devrait pas arriver, le
+#: POST /holaf/images/edition remplace l'ancien).
+EDITED_EDITION_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
+#: Suffixe du projet à calques miniPaint (JSON).
+EDITION_PROJECT_SUFFIX = "_project.json"
+
+
+def _edit_subdir_for(original_abs_path):
+    """Dossier `edit/` du média (chemins purs : ne crée RIEN sur le disque)."""
+    directory, _ = os.path.split(original_abs_path)
+    return os.path.join(directory, EDIT_DIR_NAME)
+
+
+def get_edited_edition_path(original_abs_path, ext=".png"):
+    """Chemin ABSOLU canonique de la version éditée (``edit/<base>_edited<ext>``).
+
+    Ne touche pas au disque : l'appelant écrit (via un fichier temporaire + ``os.replace``
+    pour une écriture ATOMIQUE) ou supprime.
+    """
+    _, filename = os.path.split(original_abs_path)
+    base_name, _ = os.path.splitext(filename)
+    return os.path.join(_edit_subdir_for(original_abs_path), f"{base_name}_edited{ext}")
+
+
+def get_edition_project_path(original_abs_path):
+    """Chemin ABSOLU canonique du projet à calques (``edit/<base>_project.json``)."""
+    _, filename = os.path.split(original_abs_path)
+    base_name, _ = os.path.splitext(filename)
+    return os.path.join(
+        _edit_subdir_for(original_abs_path), f"{base_name}{EDITION_PROJECT_SUFFIX}"
+    )
+
+
+def find_edited_edition_path(original_abs_path):
+    """Chemin de la version éditée EXISTANTE sur le disque, ou ``None``.
+
+    Teste les extensions acceptées dans l'ordre de :data:`EDITED_EDITION_EXTS`
+    (``os.path.isfile`` seulement : aucune création de dossier).
+    """
+    if not original_abs_path:
+        return None
+    for ext in EDITED_EDITION_EXTS:
+        candidate = get_edited_edition_path(original_abs_path, ext)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def resolve_media_source(original_abs_path):
+    """SOURCE à servir/afficher pour un média : **version éditée d'abord**.
+
+    Rend le chemin absolu de ``edit/<base>_edited.<ext>`` s'il existe, sinon
+    celui de l'original — l'original n'est jamais écrasé, il reste le repli.
+    C'est ce helper qui porte la règle « édité > .edt > original » du côté
+    FICHIER ; la partie « .edt » (rendu Pillow) reste dans
+    ``_create_thumbnail_blocking`` / l'export quand aucun fichier édité n'existe.
+    """
+    edited = find_edited_edition_path(original_abs_path)
+    return edited if edited else original_abs_path
+
 # --- NEW HELPER FOR FPS ---
 def get_video_fps(video_path):
     """
@@ -1784,6 +1861,15 @@ def _create_thumbnail_blocking(original_path_abs, thumb_path_abs, image_path_can
     file_ext = os.path.splitext(original_path_abs)[1].lower()
     generation_succeeded = False
 
+    # ── VERSION ÉDITÉE miniPaint (PRIORITÉ 1) ──────────────────────────────
+    # `edit/<base>_edited.<ext>` REMPLACE l'original comme source de la
+    # vignette. Le sidecar `.edt` est alors IGNORÉ (son rendu ne correspond
+    # plus à la version éditée enregistrée). `edit_renderer.render_edits_pil`
+    # reste l'UNIQUE renderer du `.edt` (épinglé par
+    # tests/test_edit_renderer_p1.py) : il n'est simplement pas appelé quand
+    # une version éditée existe. L'ORIGINAL n'est jamais touché.
+    edited_path_abs = find_edited_edition_path(original_path_abs)
+
     # --- Perf instrumentation: decode / resize / save ---
     t_start_total = time.perf_counter()
     t_decode_ms = 0.0
@@ -1863,7 +1949,8 @@ def _create_thumbnail_blocking(original_path_abs, thumb_path_abs, image_path_can
             except Exception as e:
                 img = Image.new('RGB', (640, 640), (25, 25, 35))
         else:
-            img = Image.open(original_path_abs)
+            # VERSION ÉDITÉE d'abord (source du rendu), sinon l'original.
+            img = Image.open(edited_path_abs or original_path_abs)
 
         with img:
             target_dim_w, target_dim_h = holaf_utils.THUMBNAIL_SIZE if isinstance(holaf_utils.THUMBNAIL_SIZE, tuple) else (holaf_utils.THUMBNAIL_SIZE, holaf_utils.THUMBNAIL_SIZE)
@@ -1882,7 +1969,7 @@ def _create_thumbnail_blocking(original_path_abs, thumb_path_abs, image_path_can
 
             # Copie plein format UNIQUEMENT si une édition doit être appliquée ;
             # sinon on resize directement (évite un décodage/copie complet inutile).
-            if edit_data:
+            if edit_data and not edited_path_abs:
                 img_copy = img.copy()
                 # Rendu par la brique (renderer unique, parité 0 LSB) — cf.
                 # edit_renderer et docs/RENDERER_CHANGE_NOTE.md.

@@ -114,6 +114,31 @@ async def delete_images_route(request: web.Request):
                     shutil.move(original_edit_file_legacy, dest_edit_file_in_trash)
                 # -----------------------------
 
+                # --- VERSION ÉDITÉE miniPaint + PROJET À CALQUES ---
+                # Sans ce déplacement, `edit/<base>_edited.<ext>` et
+                # `edit/<base>_project.json` resteraient ORPHELINS dans le
+                # dossier `edit/` du dossier d'origine (et un nouveau fichier
+                # du même nom hériterait de la version éditée du précédent).
+                # Même convention de nom dans la corbeille que le `.edt` :
+                # `<base destination>_edited.<ext>` / `<base>_project.json`.
+                for _ed_ext in logic.EDITED_EDITION_EXTS:
+                    original_edition_file = logic.get_edited_edition_path(
+                        original_full_path, _ed_ext)
+                    if os.path.exists(original_edition_file):
+                        dest_edition_file = base_dest_path_in_trash + f"_edited{_ed_ext}"
+                        try:
+                            shutil.move(original_edition_file, dest_edition_file)
+                        except OSError as e_ed:
+                            print(f"🟡 [Holaf-ImageViewer] Could not move edited version to trash: {e_ed}")
+                original_project_file = logic.get_edition_project_path(original_full_path)
+                if os.path.exists(original_project_file):
+                    try:
+                        shutil.move(original_project_file,
+                                    base_dest_path_in_trash + logic.EDITION_PROJECT_SUFFIX)
+                    except OSError as e_proj:
+                        print(f"🟡 [Holaf-ImageViewer] Could not move edition project to trash: {e_proj}")
+                # -----------------------------
+
                 # --- FIX: Also move processed video (_proc.mp4) if it exists ---
                 proc_video_path = _get_proc_video_path(original_full_path)
                 if os.path.isfile(proc_video_path):
@@ -235,6 +260,32 @@ async def restore_images_route(request: web.Request):
                     shutil.move(edit_file_in_trash, restored_edit_file)
                 # ------------------------------
 
+                # --- RESTORATION DE LA VERSION ÉDITÉE miniPaint + DU PROJET ---
+                # Toujours dans `edit/` à côté du média restauré (même structure
+                # que le `.edt`) : sans cela la version éditée resterait dans la
+                # corbeille et la vignette repartirait de l'original.
+                restored_edit_dir = os.path.join(
+                    os.path.dirname(original_full_path_restored), EDIT_DIR_NAME)
+                for _ed_ext in logic.EDITED_EDITION_EXTS:
+                    edition_in_trash = base_path_in_trash + f"_edited{_ed_ext}"
+                    if os.path.exists(edition_in_trash):
+                        os.makedirs(restored_edit_dir, exist_ok=True)
+                        restored_edition = logic.get_edited_edition_path(
+                            original_full_path_restored, _ed_ext)
+                        try:
+                            shutil.move(edition_in_trash, restored_edition)
+                        except OSError as e_ed:
+                            print(f"🟡 [Holaf-ImageViewer] Could not restore edited version: {e_ed}")
+                project_in_trash = base_path_in_trash + logic.EDITION_PROJECT_SUFFIX
+                if os.path.exists(project_in_trash):
+                    os.makedirs(restored_edit_dir, exist_ok=True)
+                    try:
+                        shutil.move(project_in_trash,
+                                    logic.get_edition_project_path(original_full_path_restored))
+                    except OSError as e_proj:
+                        print(f"🟡 [Holaf-ImageViewer] Could not restore edition project: {e_proj}")
+                # ------------------------------
+
                 # --- FIX: Also restore processed video (_proc.mp4) if it exists in trash ---
                 proc_video_in_trash = base_path_in_trash + "_proc.mp4"
                 if os.path.isfile(proc_video_in_trash):
@@ -342,6 +393,25 @@ async def delete_images_permanently_route(request: web.Request):
                 edit_file_legacy = base_path + ".edt"
                 if os.path.exists(edit_file_legacy):
                     os.unlink(edit_file_legacy)
+                # -----------------------------
+
+                # --- SUPPRESSION DE LA VERSION ÉDITÉE miniPaint + DU PROJET ---
+                # Sinon les fichiers `edit/<base>_edited.<ext>` et
+                # `edit/<base>_project.json` resteraient orphelins sur le disque
+                # après la suppression définitive du média.
+                for _ed_ext in logic.EDITED_EDITION_EXTS:
+                    edition_file = logic.get_edited_edition_path(full_path, _ed_ext)
+                    if os.path.exists(edition_file):
+                        try:
+                            os.unlink(edition_file)
+                        except OSError as e_ed:
+                            print(f"🟡 [Holaf-ImageViewer] Could not delete edited version: {e_ed}")
+                project_file = logic.get_edition_project_path(full_path)
+                if os.path.exists(project_file):
+                    try:
+                        os.unlink(project_file)
+                    except OSError as e_proj:
+                        print(f"🟡 [Holaf-ImageViewer] Could not delete edition project: {e_proj}")
                 # -----------------------------
                 
                 # --- FIX: Also delete processed video (_proc.mp4) if it exists ---

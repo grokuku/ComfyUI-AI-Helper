@@ -1155,6 +1155,20 @@ async def iv_sync_database_route(r): return await holaf_image_viewer_backend.syn
 async def iv_clean_thumbnails_route(r): return await holaf_image_viewer_backend.clean_thumbnails_route(r)
 # --- MODIFICATION END ---
 
+# --- VERSION ÉDITÉE miniPaint (outil externe) ---
+# 3 routes dédiées, à côté des routes .edt historiques (qui restent en service
+# pour la vidéo et les éditions héritées) : enregistrer l'image rendue, la
+# réinitialiser, servir le projet à calques. Le middleware CSRF global
+# (POST/DELETE hors hôte) les couvre déjà.
+@routes.post("/holaf/images/edition")
+async def iv_save_edition_route(r): return await holaf_image_viewer_backend.save_edition_route(r)
+
+@routes.delete("/holaf/images/edition")
+async def iv_delete_edition_route(r): return await holaf_image_viewer_backend.delete_edition_route(r)
+
+@routes.get("/holaf/images/project")
+async def iv_get_edition_project_route(r): return await holaf_image_viewer_backend.get_edition_project_route(r)
+
 # Image Viewer Thumbnail Worker and Stats
 @routes.post("/holaf/images/viewer-activity")
 async def iv_set_viewer_activity_route(r): return await holaf_image_viewer_backend.set_viewer_activity_route(r)

@@ -200,22 +200,28 @@ async def get_thumbnail_route(request: web.Request):
                     )
                 try:
                     # --- NEW: Check for edits to apply to thumbnail ---
+                    # ORDRE DE PRIORITÉ : version éditée miniPaint
+                    # (`edit/<base>_edited.<ext>`) > rendu `.edt` > original.
+                    # Quand une version éditée existe, le `.edt` n'est PAS chargé :
+                    # `_create_thumbnail_blocking` ouvre le fichier édité et
+                    # ignore `edit_data`.
                     edit_data = None
                     try:
                         original_dir = os.path.dirname(original_abs_path)
                         base_filename = os.path.splitext(os.path.basename(original_abs_path))[0]
-                        
-                        edit_file_new = os.path.join(original_dir, EDIT_DIR_NAME, base_filename + ".edt")
-                        edit_file_legacy = os.path.join(original_dir, base_filename + ".edt")
-                        
-                        target_edit_file = None
-                        if os.path.isfile(edit_file_new): target_edit_file = edit_file_new
-                        elif os.path.isfile(edit_file_legacy): target_edit_file = edit_file_legacy
-                        
-                        if target_edit_file:
-                            async with aiofiles.open(target_edit_file, 'r', encoding='utf-8') as f:
-                                content = await f.read()
-                                edit_data = json.loads(content)
+
+                        if logic.find_edited_edition_path(original_abs_path) is None:
+                            edit_file_new = os.path.join(original_dir, EDIT_DIR_NAME, base_filename + ".edt")
+                            edit_file_legacy = os.path.join(original_dir, base_filename + ".edt")
+
+                            target_edit_file = None
+                            if os.path.isfile(edit_file_new): target_edit_file = edit_file_new
+                            elif os.path.isfile(edit_file_legacy): target_edit_file = edit_file_legacy
+
+                            if target_edit_file:
+                                async with aiofiles.open(target_edit_file, 'r', encoding='utf-8') as f:
+                                    content = await f.read()
+                                    edit_data = json.loads(content)
                     except Exception as e:
                         logger.warning(f"Failed to load edit data for thumbnail generation {original_rel_path}: {e}")
                     # --------------------------------------------------
@@ -327,28 +333,30 @@ async def regenerate_thumbnail_route(request: web.Request):
         thumb_path_abs = os.path.join(holaf_utils.THUMBNAIL_CACHE_DIR, thumb_filename)
 
         # --- LOAD EDIT DATA (New Structure Support) ---
+        # ORDRE DE PRIORITÉ : version éditée miniPaint > rendu `.edt` > original.
         edit_data = None
-        
-        # 1. Check New Location: /edit/filename.edt
+
+        # 1. Check New Location: /edit/filename.edt (seulement SANS version éditée)
         original_dir = os.path.dirname(original_abs_path)
         base_filename = os.path.splitext(os.path.basename(original_abs_path))[0]
-        
-        edit_file_new = os.path.join(original_dir, EDIT_DIR_NAME, base_filename + ".edt")
-        edit_file_legacy = os.path.join(original_dir, base_filename + ".edt")
-        
-        target_edit_file = None
-        if os.path.isfile(edit_file_new):
-            target_edit_file = edit_file_new
-        elif os.path.isfile(edit_file_legacy):
-            target_edit_file = edit_file_legacy
 
-        if target_edit_file:
-            try:
-                async with aiofiles.open(target_edit_file, 'r', encoding='utf-8') as f:
-                    content = await f.read()
-                    edit_data = json.loads(content)
-            except Exception as e:
-                logger.warning(f"Could not read or parse edit file {target_edit_file}: {e}")
+        if logic.find_edited_edition_path(original_abs_path) is None:
+            edit_file_new = os.path.join(original_dir, EDIT_DIR_NAME, base_filename + ".edt")
+            edit_file_legacy = os.path.join(original_dir, base_filename + ".edt")
+
+            target_edit_file = None
+            if os.path.isfile(edit_file_new):
+                target_edit_file = edit_file_new
+            elif os.path.isfile(edit_file_legacy):
+                target_edit_file = edit_file_legacy
+
+            if target_edit_file:
+                try:
+                    async with aiofiles.open(target_edit_file, 'r', encoding='utf-8') as f:
+                        content = await f.read()
+                        edit_data = json.loads(content)
+                except Exception as e:
+                    logger.warning(f"Could not read or parse edit file {target_edit_file}: {e}")
         # -----------------------------------------------
 
         # --- Per-thumbnail-file lock: serialize with worker/inline generation ---

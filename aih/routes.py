@@ -64,6 +64,15 @@ Groupes (ordre historique des commits du chantier C) :
      embeddings, music3), service statique du frontend site (copié dans
      ``<pack>/aih_frontend/``) sous /aih/local/, et démarrage du moteur de
      synchronisation daemon (comportement d'origine du mode local).
+  6. ``minipaint``   : GET /minipaint (302 → /minipaint/), GET /minipaint/
+     (index.html du vendor, no-cache) et GET /minipaint/{filename:.*} (fichiers
+     du vendor en streaming, confinement realpath, Cache-Control immutable) —
+     éditeur miniPaint 5.0.1 servi SAME-ORIGIN depuis ``<pack>/minipaint_vendor/``
+     → ``aih/minipaint_routes.py``.
+  7. ``node-image``  : GET /aih/node-image/size, GET /aih/node-image/{name},
+     POST /aih/node-image, DELETE /aih/node-image/{name} — images de la node
+     autonome « AIH Image Canvas » (aucun lien avec la galerie), logique dans
+     ``aih/node_image.py``.
 
 Non portés volontairement :
   - GET /aih/terminal (WebSocket PTY **sans mot de passe**) : ABANDONNÉ —
@@ -323,6 +332,10 @@ class _RecordingRoutes:
     def post(self, path):
         self._log.append(("POST", path))
         return self._target.post(path)
+
+    def delete(self, path):
+        self._log.append(("DELETE", path))
+        return self._target.delete(path)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -3004,6 +3017,238 @@ def _register_mcp_group(r):
     return mcp_gateway.enregistrer_routes(r)
 
 
+def _register_minipaint_group(r):
+    """miniPaint 5.0.1 servi same-origin (éditeur d'images du pack).
+
+    Toute la logique vit dans ``aih/minipaint_routes.py`` : ce point d'entrée ne
+    fait qu'enregistrer le groupe (GET /minipaint, GET /minipaint/,
+    GET /minipaint/{filename:.*}) sur la table de routes du PromptServer.
+    Aucune authentification applicative (même régime que les autres fichiers
+    statiques du pack) et aucune route d'écriture (CSRF non concerné).
+    """
+    from aih import minipaint_routes
+
+    total = minipaint_routes.enregistrer_routes(r)
+    minipaint_routes.log_etat()
+    return total
+
+
+def _register_node_image_group(r):
+    """Images de la node autonome « AIH Image Canvas » (AIHImageCanvas).
+
+    La node ``AIHImageCanvas`` possède SON image : aucun lien avec la galerie
+    du site web AI-Helper, aucun identifiant de média. Les fichiers vivent dans
+    ``<user_root>/data/node_images/`` (nom de base seul, ``img_<alnum>.png``) et
+    la logique (validation, conversion, résolution cible) vit dans
+    ``aih/node_image.py`` — ici il n'y a que le transport HTTP :
+
+      * ``GET  /aih/node-image/size``   → ``{width, height}`` de la résolution
+        CIBLE (source unique = ``HolafResolutionPresetV2``) ; enregistré AVANT
+        ``/aih/node-image/{name}`` pour ne jamais être capté par le motif ;
+      * ``GET  /aih/node-image/{name}`` → l'image, ``Cache-Control: no-store`` ;
+        les paramètres ``w``/``h``/``mode`` demandent une conversion À LA VOLÉE
+        (l'éditeur s'ouvre TOUJOURS à la résolution cible) ; ``rev`` ne sert
+        qu'au cache-busting côté client ;
+      * ``POST /aih/node-image``        → multipart ``name`` + ``data`` (+ ``w``,
+        ``h``, ``mode``) : validation (nom, magie PNG, dimensions, plafond
+        d'octets), conversion SI les dimensions diffèrent de la cible, écriture
+        ATOMIQUE, réponse ``{name, rev, width, height, mtime}`` ;
+      * ``DELETE /aih/node-image/{name}`` → suppression (200/404).
+
+    Écritures : la seule route POST du groupe est protégée par le middleware
+    CSRF global du pack (same-host), comme les autres routes d'écriture.
+    """
+    from aih import node_image
+
+    def _json_error(message, status):
+        """Erreur JSON du groupe : jamais de corps mis en cache."""
+        return web.json_response(
+            {"error": message}, status=status, headers={"Cache-Control": "no-store"}
+        )
+
+    # ── 1. Résolution CIBLE (source unique : le backend) ────────────────
+    # ⚠️ Enregistrée AVANT ``/aih/node-image/{name}`` : le motif de chemin
+    # capturerait sinon « size » (aiohttp résout dans l'ordre d'enregistrement).
+    @r.get("/aih/node-image/size")
+    async def aih_node_image_size_route(request):
+        """Résolution cible ``{width, height}`` pour les widgets de la node.
+
+        Le front ne recalcule RIEN (aucune 2e source de vérité de la formule) :
+        il appelle cette route au changement des widgets (debounce ~150 ms).
+        """
+        try:
+            params = node_image.parse_resolution_params(request.query)
+            width, height = node_image.target_size(**params)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        except Exception as exc:
+            logging.exception("[AIH-NodeImage] résolution cible indisponible")
+            return _json_error(f"résolution cible indisponible : {exc}", 500)
+        return web.json_response(
+            {"width": width, "height": height},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # ── 2. Lecture de l'image (avec conversion à la volée) ──────────────
+    @r.get("/aih/node-image/{name}")
+    async def aih_node_image_get_route(request):
+        """Image de la node : ``image/png``, ``no-store``, 403/404 explicites."""
+        name = request.match_info.get("name", "")
+        try:
+            path = node_image.path_for(name)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        if not os.path.isfile(path):
+            return _json_error("image introuvable", 404)
+
+        raw_w = request.query.get("w")
+        raw_h = request.query.get("h")
+        try:
+            if raw_w or raw_h:
+                try:
+                    width, height = int(raw_w), int(raw_h)
+                except (TypeError, ValueError):
+                    raise node_image.NodeImageError("w/h invalides")
+                mode = node_image.parse_resize_mode(request.query.get("mode"))
+                image = node_image.load_image(path)
+                image = node_image.convert(image, width, height, mode)
+                body = node_image.png_bytes(image)
+            else:
+                with open(path, "rb") as handle:
+                    body = handle.read()
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        except Exception as exc:
+            logging.exception("[AIH-NodeImage] lecture impossible : %s", name)
+            return _json_error(f"lecture impossible : {exc}", 500)
+        return web.Response(
+            body=body,
+            content_type="image/png",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    # ── 3. Sauvegarde depuis l'éditeur (multipart) ──────────────────────
+    @r.post("/aih/node-image")
+    async def aih_node_image_post_route(request):
+        """Enregistre l'image rendue par l'éditeur, À LA RÉSOLUTION CIBLE.
+
+        Champs multipart : ``name`` (nom de base ``img_<alnum>.png``), ``data``
+        (le PNG), et optionnellement ``w``/``h``/``mode`` : quand ils sont
+        fournis, l'image est convertie si ses dimensions diffèrent de la cible
+        (filet de sécurité si la résolution a changé pendant que la fenêtre
+        d'édition était ouverte).
+        """
+        content_type = (request.content_type or "").lower()
+        if not content_type.startswith("multipart/"):
+            return _json_error("multipart/form-data attendu", 400)
+        limit = node_image.max_bytes()
+        fields = {}
+        payload = bytearray()
+        try:
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "data":
+                    while True:
+                        chunk = await part.read_chunk(64 * 1024)
+                        if not chunk:
+                            break
+                        if len(payload) + len(chunk) > limit:
+                            raise node_image.ImageTooLarge(
+                                f"image trop volumineuse (maximum {limit} octets)"
+                            )
+                        payload.extend(chunk)
+                else:
+                    # Champs texte bornés (nom, w, h, mode, rev) : jamais de
+                    # lecture non bornée d'un corps fourni par le client.
+                    raw = bytearray()
+                    while True:
+                        chunk = await part.read_chunk(1024)
+                        if not chunk:
+                            break
+                        raw.extend(chunk)
+                        if len(raw) > 4096:
+                            raise node_image.NodeImageError(
+                                f"champ '{part.name}' trop long"
+                            )
+                    fields[part.name] = raw.decode("utf-8", "replace").strip()
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        except Exception as exc:
+            logging.exception("[AIH-NodeImage] corps multipart illisible")
+            return _json_error(f"corps multipart illisible : {exc}", 400)
+
+        name = fields.get("name", "")
+        try:
+            path = node_image.path_for(name)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        if not payload:
+            return _json_error("aucune image reçue (champ 'data' vide)", 400)
+
+        try:
+            data = bytes(payload)
+            node_image.check_png_magic(data)
+            image = node_image.load_image_bytes(data)
+
+            # Conversion SI (et seulement si) la cible est fournie ET diffère.
+            target_w = fields.get("w") or ""
+            target_h = fields.get("h") or ""
+            if target_w or target_h:
+                try:
+                    width, height = int(target_w), int(target_h)
+                except (TypeError, ValueError):
+                    raise node_image.NodeImageError("w/h invalides")
+                mode = node_image.parse_resize_mode(fields.get("mode"))
+                if image.size != (width, height):
+                    image = node_image.convert(image, width, height, mode)
+                    data = node_image.png_bytes(image)
+
+            # Écriture ATOMIQUE (tmp + fsync + os.replace) du fichier validé.
+            node_image.write_atomic(path, data)
+            info = node_image.stat_info(path)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        except Exception as exc:
+            logging.exception("[AIH-NodeImage] écriture impossible : %s", name)
+            return _json_error(f"écriture impossible : {exc}", 500)
+
+        return web.json_response(
+            {
+                "name": name,
+                "rev": info["rev"],
+                "width": info["width"],
+                "height": info["height"],
+                "mtime": info["mtime"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # ── 4. Suppression (réinitialisation de la node) ────────────────────
+    @r.delete("/aih/node-image/{name}")
+    async def aih_node_image_delete_route(request):
+        """Supprime l'image de la node (200/404) — jamais d'erreur nue."""
+        name = request.match_info.get("name", "")
+        try:
+            path = node_image.path_for(name)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return _json_error("image introuvable", 404)
+        except OSError as exc:
+            logging.exception("[AIH-NodeImage] suppression impossible : %s", name)
+            return _json_error(f"suppression impossible : {exc}", 500)
+        return web.json_response(
+            {"deleted": True, "name": name}, headers={"Cache-Control": "no-store"}
+        )
+
+    return 4
+
+
 def register(server_routes):
     """Enregistre toutes les routes AIH sur l'objet routes du PromptServer.
 
@@ -3035,6 +3280,8 @@ def register(server_routes):
     _safe("models", _register_models_group, r)
     _safe("model-knowledge", _register_model_knowledge_group, r)
     _safe("mcp", _register_mcp_group, r)
+    _safe("minipaint", _register_minipaint_group, r)
+    _safe("node-image", _register_node_image_group, r)
     if _safe("local", _register_local_group, r):
         # Comportement d'origine de la source : le moteur de synchronisation
         # daemon du mode miroir démarre avec le chargement des routes local.

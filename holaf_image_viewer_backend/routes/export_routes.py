@@ -224,6 +224,15 @@ async def prepare_export_route(request: web.Request):
             
             base_name, original_ext = os.path.splitext(original_filename)
             file_ext_lower = original_ext.lower()
+
+            # ── VERSION ÉDITÉE miniPaint (PRIORITÉ 1) ───────────────────────
+            # `edit/<base>_edited.<ext>` REMPLACE le fichier source de l'export
+            # (le nom de sortie reste celui de l'ORIGINAL). Le sidecar `.edt`
+            # est alors IGNORÉ : son rendu ne correspond plus au travail
+            # enregistré. `edit_renderer.render_edits_pil` reste l'UNIQUE
+            # renderer du `.edt` (épinglé par tests/test_edit_renderer_p1.py).
+            edited_abs_path = logic.find_edited_edition_path(source_abs_path)
+            image_source_abs_path = edited_abs_path or source_abs_path
             
             # --- DETECTION DU TYPE ---
             is_video = file_ext_lower in logic.VIDEO_FORMATS
@@ -252,18 +261,20 @@ async def prepare_export_route(request: web.Request):
                 
                 # --- CHECK FOR EDITS ---
                 edit_data = None
-                
+
                 # Construct paths relative to the source file location
                 source_dir = os.path.dirname(source_abs_path)
-                
+
                 # New Structure: /path/to/image_folder/edit/image.edt
                 edit_file_new = os.path.join(source_dir, "edit", f"{base_name}.edt")
                 # Legacy Structure: /path/to/image_folder/image.edt
                 edit_file_legacy = os.path.join(source_dir, f"{base_name}.edt")
-                
+
                 target_edit_path = None
-                if os.path.isfile(edit_file_new): target_edit_path = edit_file_new
-                elif os.path.isfile(edit_file_legacy): target_edit_path = edit_file_legacy
+                # Version éditée présente → le `.edt` n'est pas chargé.
+                if edited_abs_path is None:
+                    if os.path.isfile(edit_file_new): target_edit_path = edit_file_new
+                    elif os.path.isfile(edit_file_legacy): target_edit_path = edit_file_legacy
                 
                 if target_edit_path and os.path.getsize(target_edit_path) > 0:
                     try:
@@ -310,7 +321,8 @@ async def prepare_export_route(request: web.Request):
                             raise RuntimeError(f"FFmpeg audio transcode failed: {stderr.decode('utf-8')}")
                 else:
                     # Image Export (Pillow)
-                    with Image.open(source_abs_path) as img:
+                    # Source = version éditée si elle existe, sinon l'original.
+                    with Image.open(image_source_abs_path) as img:
                         img_to_save = img.copy()
                         if edit_data:
                             # Rendu par la brique (renderer unique) : même

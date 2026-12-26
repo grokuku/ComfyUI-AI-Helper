@@ -440,26 +440,32 @@ def run_thumbnail_generation_worker(stop_event):
                 continue
 
             # --- FEATURE: Load .edt file if exists (checks both NEW and LEGACY locations) ---
+            # ORDRE DE PRIORITÉ : la VERSION ÉDITÉE miniPaint
+            # (`edit/<base>_edited.<ext>`) passe AVANT le sidecar `.edt` — quand
+            # elle existe, aucun rendu `.edt` n'est chargé (il ne correspond
+            # plus à la version enregistrée). `_create_thumbnail_blocking`
+            # résout de toute façon le fichier édité en priorité.
             edit_data = None
-            try:
-                directory, filename = os.path.split(original_abs_path)
-                base_filename, _ = os.path.splitext(filename)
-                
-                # FIX: Check NEW location first (edit/ subfolder), then fall back to legacy sibling
-                edit_file_new = os.path.join(directory, EDIT_DIR_NAME, f"{base_filename}.edt")
-                edit_file_legacy = os.path.join(directory, f"{base_filename}.edt")
-                
-                edit_file_path = None
-                if os.path.isfile(edit_file_new):
-                    edit_file_path = edit_file_new
-                elif os.path.isfile(edit_file_legacy):
-                    edit_file_path = edit_file_legacy
-                
-                if edit_file_path:
-                    with open(edit_file_path, 'r', encoding='utf-8') as f:
-                        edit_data = json.load(f)
-            except Exception as e_edit:
-                print(f"🟡 [Holaf-ImageViewer-Worker] Failed to load edits for {filename}: {e_edit}")
+            if logic.find_edited_edition_path(original_abs_path) is None:
+                try:
+                    directory, filename = os.path.split(original_abs_path)
+                    base_filename, _ = os.path.splitext(filename)
+
+                    # FIX: Check NEW location first (edit/ subfolder), then fall back to legacy sibling
+                    edit_file_new = os.path.join(directory, EDIT_DIR_NAME, f"{base_filename}.edt")
+                    edit_file_legacy = os.path.join(directory, f"{base_filename}.edt")
+
+                    edit_file_path = None
+                    if os.path.isfile(edit_file_new):
+                        edit_file_path = edit_file_new
+                    elif os.path.isfile(edit_file_legacy):
+                        edit_file_path = edit_file_legacy
+
+                    if edit_file_path:
+                        with open(edit_file_path, 'r', encoding='utf-8') as f:
+                            edit_data = json.load(f)
+                except Exception as e_edit:
+                    print(f"🟡 [Holaf-ImageViewer-Worker] Failed to load edits for {filename}: {e_edit}")
 
             path_hash = hashlib.sha1(image_to_process_path_canon.encode('utf-8')).hexdigest()
             thumb_filename = f"{path_hash}.jpg"

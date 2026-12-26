@@ -45,6 +45,14 @@ from .routes.edit_routes import (
     process_video_route,  # <-- NEW: Added
     rollback_video_route  # <-- NEW: Added
 )
+# Version éditée miniPaint (fichier edit/<base>_edited.<ext> + projet à calques).
+# Fichier SÉPARÉ de edit_routes.py : ses routes .edt restent en service et
+# tests/test_thumbnail_invalidation.py épingle la source de edit_routes.py.
+from .routes.edition_routes import (
+    save_edition_route,
+    delete_edition_route,
+    get_edition_project_route
+)
 from .routes.utility_routes import (
     set_viewer_activity_route,
     sync_database_route,
@@ -100,6 +108,11 @@ __all__ = [
     'delete_edits_route',
     'process_video_route', # <-- NEW: Added
     'rollback_video_route', # <-- NEW: Added
+
+    # Version éditée miniPaint
+    'save_edition_route',
+    'delete_edition_route',
+    'get_edition_project_route',
 
     # Utility
     'set_viewer_activity_route',

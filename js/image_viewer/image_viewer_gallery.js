@@ -293,12 +293,17 @@ function updateCell(el, image, ctx) {
 
     const isVideo = VIDEO_FORMATS.includes(image.format);
     const isAudio = AUDIO_FORMATS.includes(image.format);
+    // Pastille « édition » : deux marques distinctes — le sidecar `.edt` de
+    // l'ancien éditeur (`has_edit_file`) ET la VERSION ÉDITÉE miniPaint
+    // (`has_edition`, fichier `edit/<base>_edited.<ext>`). Les deux allument
+    // le même voyant : l'utilisateur voit qu'une édition est enregistrée.
+    const hasAnyEdit = !!(image.has_edit_file || image.has_edition);
     const actionIcon = el._actionIcon;
     actionIcon.classList.remove('active');
     if (isVideo) {
         actionIcon.innerHTML = '🎥';
         actionIcon.title = t('iv.playVideo');
-        if (image.has_edit_file) actionIcon.classList.add('active');
+        if (hasAnyEdit) actionIcon.classList.add('active');
         // Aperçu au survol = source capable de résoudre une URL d'aperçu
         // (local : URL same-origin ; serveur : blob Bearer + cache local).
         // `capabilities.videoPreview` porte cette règle pour les deux sources.
@@ -308,14 +313,14 @@ function updateCell(el, image, ctx) {
     } else if (isAudio) {
         actionIcon.innerHTML = '\uD83C\uDFB5';
         actionIcon.title = t('iv.playAudio');
-        if (image.has_edit_file) actionIcon.classList.add('active');
+        if (hasAnyEdit) actionIcon.classList.add('active');
     } else {
         // Source éditable → icône crayon. Sinon (serveur : edit:false) → icône
         // loupe : la cellule ouvre la visionneuse, pas l'éditeur.
         const editEnabled = GallerySource.active().capabilities.edit !== false;
         actionIcon.innerHTML = editEnabled ? '✎' : '🔍';
         actionIcon.title = editEnabled ? t('iv.editImage') : t('iv.viewImage');
-        if (image.has_edit_file) actionIcon.classList.add('active');
+        if (hasAnyEdit) actionIcon.classList.add('active');
     }
     if (ctx && ctx.refresh) actionIcon.classList.add('active');
 

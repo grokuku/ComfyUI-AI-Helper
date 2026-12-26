@@ -185,11 +185,17 @@ function _requestFilters(filters) {
 }
 
 // URL de vignette : /holaf/images/thumbnail?filename&subfolder&path_canon&mtime.
-// mtime = thumb_hash prioritaire (cache-buster), sinon mtime de l'item.
+// mtime = thumb_hash prioritaire (cache-buster) SUIVI de la révision d'édition
+// (`_<edit_rev>`) : `thumb_hash` est la clé CANONIQUE sha1(path_canon) (elle ne
+// change donc JAMAIS pour un même média — épinglée par
+// tests/test_thumbnail_invalidation.py) ; c'est `edit_rev`, incrémenté à chaque
+// POST/DELETE /holaf/images/edition, qui invalide le cache navigateur. Sinon
+// l'ancienne vignette resterait servie (en-têtes « immutable »).
 function _buildThumbnailUrl(image, { forceReload = false, cacheBuster } = {}) {
     const imageUrl = new URL(window.location.origin);
     imageUrl.pathname = LOCAL_ENDPOINTS.thumbnail;
     let buster = image.thumb_hash ? image.thumb_hash : (image.mtime || '');
+    if (image.edit_rev) buster += `_${image.edit_rev}`;
     const extra = (cacheBuster !== undefined) ? cacheBuster : _thumbnailCacheBuster;
     if (extra) buster += `_${extra}`;
     const params = {
@@ -203,13 +209,18 @@ function _buildThumbnailUrl(image, { forceReload = false, cacheBuster } = {}) {
     return imageUrl.href;
 }
 
-// URL du média plein écran : /holaf/images/full (fichier ORIGINAL, path_canon
-// préféré ; filename/subfolder/type conservé en repli). mtime = cache-buster.
+// URL du média plein écran : /holaf/images/full (VERSION ÉDITÉE si elle existe,
+// sinon ORIGINAL ; path_canon préféré, filename/subfolder/type en repli).
+// mtime = cache-buster = base (mtime ou thumb_hash) + `_<edit_rev>` : la même
+// révision que la vignette, pour que l'image affichée suive l'enregistrement
+// d'une version éditée sans attendre l'expiration du cache « immutable ».
 function _buildFullImageUrl(image) {
     if (!image) return '';
     const url = new URL(window.location.origin);
     url.pathname = LOCAL_ENDPOINTS.full;
-    const params = { mtime: image.mtime || image.thumb_hash || '' };
+    let fullBuster = String(image.mtime || image.thumb_hash || '');
+    if (image.edit_rev) fullBuster += `_${image.edit_rev}`;
+    const params = { mtime: fullBuster };
     if (image.path_canon) {
         params.path_canon = image.path_canon;
     } else {

@@ -10,6 +10,7 @@
 import "../aih_strings.js";
 import { aihIconSvg } from "../aih_icons.js";
 import { imageViewerState } from './image_viewer_state.js';
+import { MiniPaintTool } from './image_viewer_minipaint.js';
 import { resetTransform, getFullImageUrl } from './image_viewer_navigation.js';
 import { GallerySource } from './image_viewer_source.js';
 import { HolafFetch, HolafFetchError } from '../vendor/holaf/holaf-fetch.js';
@@ -269,6 +270,10 @@ export class ImageEditor {
                 <div style="padding: 4px 0 8px 0;">
                     <button id="holaf-editor-add-btn" class="comfy-button" style="width:100%;font-size:12px;padding:6px;">${t('iv.addControl')}</button>
                 </div>
+                <!-- Volet OUTIL EXTERNE (miniPaint) : inséré AVANT la section vidéo.
+                     Son contenu (titre + « Envoyer vers l'outil » + « Réinitialiser
+                     la version éditée ») est monté par image_viewer_minipaint.js. -->
+                <div id="holaf-editor-minipaint-host"></div>
                 <div id="holaf-editor-video-section" style="display:none;border-top:1px solid var(--holaf-border-color);padding-top:8px;margin-top:4px;">
                     <style>
                         #holaf-editor-fps-input::-webkit-inner-spin-button,
@@ -296,6 +301,13 @@ export class ImageEditor {
         col.appendChild(el);
         this.panelEl = el;
         this._attachListeners();
+        // Volet « Outil externe » (miniPaint) : monté DANS le panneau de
+        // l'éditeur, donc soumis au même gating `capabilities.edit === false`
+        // (panneau entier masqué en source serveur tant que la phase 4 ne
+        // l'autorise pas). Le bouton reste désactivé + expliqué si le paquet
+        // miniPaint n'est pas servi par ce serveur.
+        const mpHost = el.querySelector('#holaf-editor-minipaint-host');
+        if (mpHost) MiniPaintTool.mount(mpHost, this.viewer);
     }
 
     async _show(image) {
@@ -307,6 +319,7 @@ export class ImageEditor {
         }
         this._saveToken = (this._saveToken || 0) + 1; // Invalidate stale saves
         this.activeImage = image;
+        MiniPaintTool.setActiveImage(image);
         this.nativeFps = 0;
         this.processedVideoUrl = null;
         this._clearCanvasCache();
@@ -352,6 +365,7 @@ export class ImageEditor {
         this._cropDrawing = false;
         this._cropPrev = null;
         this.activeImage = null;
+        MiniPaintTool.setActiveImage(null);
     }
 
     _clearCanvasCache() {

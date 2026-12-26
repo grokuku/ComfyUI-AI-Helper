@@ -131,10 +131,19 @@ async def get_full_image_route(request: web.Request):
     """
     GET /holaf/images/full
 
-    Streams the ORIGINAL full-size file with immutable cache headers.
+    Streams the full-size file with immutable cache headers.
     Accepts: path_canon (preferred) OR filename + subfolder (+ optional type),
     plus an optional cache-buster (mtime or thumb_hash) which is validated but
     not used for path resolution (it only busts browser/proxy caches).
+
+    ORDRE DE PRIORITÉ : la VERSION ÉDITÉE miniPaint
+    (``edit/<base>_edited.<ext>``) est servie si elle existe ; sinon
+    l'ORIGINAL. L'original n'est JAMAIS écrasé — il redevient la source dès
+    que la version éditée est supprimée (``DELETE /holaf/images/edition``).
+    Le rendu ``.edt`` (sidecar de l'ancien éditeur) n'est pas appliqué ici :
+    cette route sert des OCTETS de fichier, et le rendu ``.edt`` n'est pas un
+    fichier (il reste rendu par la vignette et l'export). Un média qui n'a
+    qu'un ``.edt`` reste donc servi à l'identique (original) — non-régression.
 
     Uses the same path whitelist/security checks as get_thumbnail_route:
     rejects '..' / absolute paths and verifies the resolved path stays inside
@@ -172,12 +181,16 @@ async def get_full_image_route(request: web.Request):
         if not os.path.isfile(original_abs_path):
             return web.Response(status=404, text="ERR: Original image not found.")
 
+        # VERSION ÉDITÉE d'abord (helper partagé : même règle que la vignette
+        # et l'export) ; l'original reste le repli quand elle n'existe pas.
+        served_abs_path = logic.resolve_media_source(original_abs_path)
+
         headers = dict(_IMMUTABLE_CACHE_HEADERS)
         if cache_buster is not None:
             headers["ETag"] = f'"{str(cache_buster)[:64]}"'
 
         # Stream the file directly from disk (no full read into memory).
-        return web.FileResponse(original_abs_path, headers=headers)
+        return web.FileResponse(served_abs_path, headers=headers)
 
     except Exception as e:
         traceback.print_exc()
@@ -350,7 +363,7 @@ async def list_images_route(request: web.Request):
         
         # Base selection
         # --- FIX: Included boolean flags and thumb_hash in query_fields ---
-        query_fields = "i.id, i.filename, i.subfolder, i.format, i.mtime, i.size_bytes, i.path_canon, i.thumbnail_status, i.thumbnail_last_generated_at, i.is_trashed, i.original_path_canon, i.has_edit_file, i.has_workflow, i.has_prompt, i.has_tags, i.thumb_hash"
+        query_fields = "i.id, i.filename, i.subfolder, i.format, i.mtime, i.size_bytes, i.path_canon, i.thumbnail_status, i.thumbnail_last_generated_at, i.is_trashed, i.original_path_canon, i.has_edit_file, i.has_workflow, i.has_prompt, i.has_tags, i.thumb_hash, i.has_edition, i.edit_rev"
         query_base = f"FROM images i"
         where_clauses, params = [], []
 

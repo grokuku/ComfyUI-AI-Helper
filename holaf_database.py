@@ -30,6 +30,10 @@ DB_DIR = os.path.dirname(DB_PATH)
 #             meta_source / meta_error / header_bytes / has_embedded_vae) —
 #             colonnes INTERROGEABLES de la base de connaissance des modèles,
 #             alimentées par aih/model_knowledge.py.
+# NOTE : les colonnes de la VERSION ÉDITÉE miniPaint (images.has_edition,
+#        images.edit_rev) sont ADDITIVES et n'ont PAS bumpé cette version :
+#        elles sont posées par le filet idempotent _ensure_image_edition_columns
+#        (ALTER TABLE ADD COLUMN), donc aucune migration par copie n'est requise.
 LATEST_SCHEMA_VERSION = 14
 
 # --- Thread-local storage for database connections ---
@@ -174,7 +178,16 @@ def _create_fresh_schema(cursor):
             has_workflow BOOLEAN NOT NULL DEFAULT 0,
             has_prompt BOOLEAN NOT NULL DEFAULT 0,
             has_edits BOOLEAN NOT NULL DEFAULT 0,
-            has_tags BOOLEAN NOT NULL DEFAULT 0
+            has_tags BOOLEAN NOT NULL DEFAULT 0,
+            -- VERSION ÉDITÉE miniPaint (fichier edit/<base>_edited.<ext> à
+            -- côté du média) : `has_edition` = présence du fichier,
+            -- `edit_rev` = révision (incrémentée à chaque écriture ET à chaque
+            -- suppression) qui sert de cache-buster ?mtime=<hash>_<rev>.
+            -- Colonnes ajoutées SANS bump de LATEST_SCHEMA_VERSION (le filet
+            -- idempotent `_ensure_image_edition_columns` couvre les bases
+            -- existantes).
+            has_edition INTEGER NOT NULL DEFAULT 0,
+            edit_rev INTEGER NOT NULL DEFAULT 0
         )
     """)
     
@@ -240,6 +253,9 @@ def _create_fresh_schema(cursor):
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_images_has_edits ON images(has_edits)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_images_has_tags ON images(has_tags)")
 
+    # 6. Version éditée miniPaint (has_edition)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_images_has_edition ON images(has_edition)")
+
     # Set the version in the new table
     cursor.execute("INSERT INTO holaf_db_version (version) VALUES (?)", (LATEST_SCHEMA_VERSION,))
     print("  > Schema creation complete.")
@@ -291,6 +307,31 @@ def _ensure_model_knowledge_columns(cursor):
             continue
         cursor.execute(f"ALTER TABLE models ADD COLUMN {name} {sql_type}")
         print(f"    > Added missing column 'models.{name}'.")
+
+
+def _ensure_image_edition_columns(cursor):
+    """
+    Idempotently ensures the miniPaint-edition columns exist on `images`.
+
+    `_create_fresh_schema` already declares them and `_migrate_database_by_copy`
+    transfers by column intersection, but a database created by an older build
+    (or restored from a backup) may lack them. `ALTER TABLE ADD COLUMN` is
+    cheap and safe; every column is added at most once, and LATEST_SCHEMA_VERSION
+    is deliberately NOT bumped (no copy-migration for two additive columns).
+    """
+    cursor.execute("PRAGMA table_info(images)")
+    existing = {row['name'] for row in cursor.fetchall()}
+    if not existing:
+        return
+    for name, sql_type in (
+        ("has_edition", "INTEGER NOT NULL DEFAULT 0"),
+        ("edit_rev", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name in existing:
+            continue
+        cursor.execute(f"ALTER TABLE images ADD COLUMN {name} {sql_type}")
+        print(f"    > Added missing column 'images.{name}'.")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_images_has_edition ON images(has_edition)")
 
 
 def _migrate_database_by_copy(current_db_version):
@@ -491,6 +532,14 @@ def init_database():
         except sqlite3.Error as e:
             print(f"🟡 [Holaf-DB] Warning: could not ensure model knowledge columns: {e}")
 
+        # --- VERSION ÉDITÉE miniPaint SAFETY NET ---
+        # `has_edition` / `edit_rev` : colonnes additives, ajoutées par ALTER
+        # TABLE sur les bases existantes (aucun bump de version de schéma).
+        try:
+            _ensure_image_edition_columns(cursor)
+        except sqlite3.Error as e:
+            print(f"🟡 [Holaf-DB] Warning: could not ensure image edition columns: {e}")
+
         # --- PERFORMANCE SAFETY NET ---
         # Idempotently guarantee the composite indexes exist on every startup.
         # CREATE INDEX IF NOT EXISTS is cheap even when already present. This
@@ -537,6 +586,8 @@ if __name__ == '__main__':
             cols = [col['name'] for col in cursor_test.fetchall()]
             print("Columns in images:", cols)
             assert 'thumb_hash' in cols, "CRITICAL: thumb_hash column missing!"
+            assert 'has_edition' in cols, "CRITICAL: has_edition column missing!"
+            assert 'edit_rev' in cols, "CRITICAL: edit_rev column missing!"
 
             cursor_test.execute("PRAGMA index_list(images)")
             indexes = [idx['name'] for idx in cursor_test.fetchall()]
