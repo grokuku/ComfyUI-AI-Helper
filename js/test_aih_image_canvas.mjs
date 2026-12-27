@@ -431,6 +431,33 @@ for (const key of KEYS) {
 }
 ok(`parité FR/EN stricte (${KEYS.length} clés ic.*), aucun emoji`);
 
+// Libellés des 3 modes de conversion (resize_mode) : le NOM DU MODE SEUL.
+// L'explication entre parenthèses a été retirée (« Letterbox (barres noires) »
+// → « Letterbox ») : aucun libellé ne porte de parenthèse, et les 3 valeurs
+// distinctes restent l'identité du mode (même nom en FR et en EN).
+{
+    const MODES = {
+        "ic.convertLetterbox": "Letterbox",
+        "ic.convertCrop": "Crop",
+        "ic.convertScale": "Scale",
+    };
+    for (const loc of ["fr", "en"]) {
+        I18n.setLocale(loc);
+        for (const [key, expected] of Object.entries(MODES)) {
+            const value = I18n.t(key);
+            assert.strictEqual(value, expected, `libellé ${key} (${loc}) = nom du mode seul : ${value}`);
+            assert.ok(!/[(\[]/.test(value) && !/[)\]]/.test(value),
+                `aucune explication entre parenthèses (${loc}) : ${value}`);
+            assert.strictEqual(value.split(/\s+/).length, 1, `libellé ${key} = UN SEUL mot (${loc})`);
+        }
+    }
+    I18n.setLocale(savedLocale);
+    // La source ne construit aucun libellé avec parenthèse autour des 3 clés.
+    assert.ok(!/convert(Letterbox|Crop|Scale)["']?\s*:\s*["'][^"']*\(/.test(strings),
+        "aucune parenthèse dans les libellés ic.convert* de aih_strings.js");
+}
+ok("modes de conversion : « Letterbox » / « Crop » / « Scale » — nom seul, sans parenthèse");
+
 console.log("13. Widget DOM hors du préfixe legacy (repair_workflow)");
 assert.ok(!jsSource.includes('"holaf_image_canvas_ui"'), "le DOM widget ne porte pas le préfixe holaf_");
 assert.ok(jsSource.includes('"aih_image_canvas_ui"'), "nom exact du DOM widget");

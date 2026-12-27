@@ -43,6 +43,9 @@ import { HolafGrid } from "../vendor/holaf/holaf-virtual-grid.js";
 import { showToast } from "../aih_toast_bridge.js";
 import { showFullscreenView, getFullImageUrl } from './image_viewer_navigation.js';
 import { GallerySource } from './image_viewer_source.js';
+// L'outil d'édition (miniPaint) : le CRAYON d'une vignette l'ouvre DIRECTEMENT
+// (il n'y a plus de « mode édition » intermédiaire à travers la vue zoom).
+import { openForCurrentImage as openMinipaintForCurrentImage } from './image_viewer_minipaint.js';
 // Restauration de l'état de travail mémorisé (défilement + élément actif) de la
 // source active, à la demande de l'hôte (ouverture du panneau / bascule).
 import { restoreGalleryView } from './image_viewer_persist.js';
@@ -238,6 +241,9 @@ function createCell() {
 
     const actionIcon = document.createElement('div');
     actionIcon.className = 'holaf-viewer-edit-icon';
+    // Action par défaut : « zoom ». `updateCell` la REJOUE à chaque liaison
+    // (« edit » pour le crayon d'une image éditable, « zoom » pour la loupe,
+    // la vidéo et l'audio) — la cellule étant recyclée par le pool.
     actionIcon.setAttribute('data-holaf-action', 'zoom');
     placeholder._actionIcon = actionIcon;
     placeholder.appendChild(actionIcon);
@@ -300,6 +306,12 @@ function updateCell(el, image, ctx) {
     const hasAnyEdit = !!(image.has_edit_file || image.has_edition);
     const actionIcon = el._actionIcon;
     actionIcon.classList.remove('active');
+    // Action portée par l'icône de la cellule (déléguée à la grille) :
+    //   - « edit » : le CRAYON d'une image éditable ouvre l'ÉDITEUR (miniPaint)
+    //     directement, sans passer par la vue « affichage en grand » ;
+    //   - « zoom » : la loupe (source non éditable), la vidéo et l'audio
+    //     ouvrent la vue « affichage en grand » (miniatures > grand > plein écran).
+    let actionId = 'zoom';
     if (isVideo) {
         actionIcon.innerHTML = '🎥';
         actionIcon.title = t('iv.playVideo');
@@ -315,13 +327,15 @@ function updateCell(el, image, ctx) {
         actionIcon.title = t('iv.playAudio');
         if (hasAnyEdit) actionIcon.classList.add('active');
     } else {
-        // Source éditable → icône crayon. Sinon (serveur : edit:false) → icône
-        // loupe : la cellule ouvre la visionneuse, pas l'éditeur.
+        // Source éditable → icône crayon (elle ouvre l'ÉDITEUR). Sinon
+        // (serveur : edit:false) → icône loupe : la cellule ouvre la visionneuse.
         const editEnabled = GallerySource.active().capabilities.edit !== false;
         actionIcon.innerHTML = editEnabled ? '✎' : '🔍';
         actionIcon.title = editEnabled ? t('iv.editImage') : t('iv.viewImage');
+        if (editEnabled) actionId = 'edit';
         if (hasAnyEdit) actionIcon.classList.add('active');
     }
+    actionIcon.setAttribute('data-holaf-action', actionId);
     if (ctx && ctx.refresh) actionIcon.classList.add('active');
 
     delete el.dataset.thumbnailLoadingOrLoaded;
@@ -479,6 +493,11 @@ function handleCellAction(actionId, image, index) {
     imageViewerState.setState({ activeImage: image, currentNavIndex: index });
     if (actionId === 'fullscreen') {
         showFullscreenView(viewerInstance, image);
+    } else if (actionId === 'edit') {
+        // Crayon d'une vignette : l'outil d'édition s'ouvre DIRECTEMENT sur
+        // cette image (l'image active vient d'être posée ci-dessus), sans
+        // passer par la vue « affichage en grand ».
+        openMinipaintForCurrentImage();
     } else {
         viewerInstance._showZoomedView(image);
     }

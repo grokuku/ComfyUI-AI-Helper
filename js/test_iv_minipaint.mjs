@@ -6,7 +6,7 @@
 //   1. le volet est monté DANS le panneau de l'éditeur ; ses deux libellés
 //      viennent de l'i18n FR/EN et ne portent AUCUN emoji (mutant M10) ;
 //   2. vendor miniPaint ABSENT (HEAD /minipaint/ → 404) : le bouton
-//      « Envoyer vers l'outil » est DÉSACTIVÉ et EXPLIQUÉ (title + aria-label)
+//      « Éditer » (clé iv.mpSend) est DÉSACTIVÉ et EXPLIQUÉ (title + aria-label)
 //      — jamais un bouton mort (mutant M6) ;
 //   3. clic : UN `window.open('/minipaint/?lang=…', 'aih_minipaint_editor', dims)`
 //      — nom de fenêtre FIXE (M8) et locale « en » → « en-gb » (M7) ;
@@ -165,6 +165,20 @@ for (const line of mpKeyLines) {
   assert.ok(!EMOJI_RX.test(line), `emoji dans une chaîne iv.mp* : ${line}`);
 }
 ok("clés iv.mpSend / iv.mpReset / iv.mpUnavailable / iv.mpBlocked présentes (FR+EN), sans emoji");
+
+// Libellé COURT à un seul mot : « Éditer » / « Edit » (jamais un libellé long).
+I18n.setLocale("fr");
+assert.strictEqual(tkey("iv.mpSend"), "Éditer", "libellé FR du bouton = « Éditer »");
+I18n.setLocale("en");
+assert.strictEqual(tkey("iv.mpSend"), "Edit", "libellé EN du bouton = « Edit »");
+for (const loc of ["fr", "en"]) {
+  I18n.setLocale(loc);
+  const label = tkey("iv.mpSend").trim();
+  assert.strictEqual(label.split(/\s+/).length, 1, `libellé du bouton = UN SEUL mot (${loc}) : ${label}`);
+  assert.ok(!EMOJI_RX.test(label), `aucun emoji dans le libellé du bouton (${loc})`);
+}
+I18n.setLocale("fr");
+ok("libellé du bouton court : « Éditer » (FR) / « Edit » (EN)");
 
 /* ══ 1. Volet monté DANS le panneau de l'éditeur + vendor absent ════════ */
 console.log("1. Volet « Outil externe » (vendor absent)");

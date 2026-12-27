@@ -242,9 +242,9 @@ export class ImageEditor {
     }
 
     _handleStateChange(state) {
-        // L'éditeur (crop/masques/effets) n'est disponible que si la source
-        // active l'autorise (capacité `edit`). En mode serveur (edit:false),
-        // le panneau reste FERMÉ et aucun appel local (load-edits…) n'est fait.
+        // L'éditeur n'est disponible que si la source active l'autorise
+        // (capacité `edit`). En mode serveur (edit:false), le panneau reste
+        // FERMÉ et aucun appel local (load-edits…) n'est fait.
         if (GallerySource.active().capabilities.edit === false) {
             const wasShown = this.panelEl && this.panelEl.style.display !== 'none';
             if (wasShown && this.activeImage) this._hide();
@@ -252,14 +252,17 @@ export class ImageEditor {
             return;
         }
         if (!this.panelEl) { this.createPanel(); if (!this.panelEl) return; }
-        const visible = state.activeImage && state.ui.view_mode === 'zoom';
-        const shown = this.panelEl.style.display !== 'none';
+        // PLUS de « mode édition » séparé : le panneau (volet miniPaint
+        // « Éditer » + section vidéo + reset) vit EN PERMANENCE
+        // dans la colonne de droite, quel que soit le mode d'affichage
+        // (galerie, affichage en grand, plein écran). Le crayon d'une vignette
+        // ouvre l'outil directement ; sans image active, les boutons sont
+        // simplement désactivés ET expliqués (jamais de bouton mort).
+        this.panelEl.style.display = 'block';
         if (state.activeImage && state.activeImage.path_canon !== this.activeImage?.path_canon)
             this._show(state.activeImage);
         else if (!state.activeImage && this.activeImage)
             this._hide();
-        this.panelEl.style.display = visible ? 'block' : 'none';
-        if (!visible && shown && this.activeImage) this._hide();
     }
 
     createPanel() {
@@ -268,7 +271,9 @@ export class ImageEditor {
         if (!col) return;
         const el = document.createElement('div');
         el.id = 'holaf-viewer-editor-pane';
-        el.style.display = 'none';
+        // Le panneau est PERMANENT (aucun « mode édition » à activer) : il n'est
+        // masqué que si la source active n'autorise pas l'édition (`edit:false`).
+        el.style.display = (GallerySource.active().capabilities.edit === false) ? 'none' : 'block';
         // PHASE 5 — l'édition d'une IMAGE passe par miniPaint : le panneau ne
         // porte plus NI liste de contrôles, NI bouton d'ajout, NI case
         // « comparaison » (ils n'ont plus de sens ici et feraient des boutons
@@ -282,7 +287,7 @@ export class ImageEditor {
             <h4>${t('iv.editorTitle')}</h4>
             <div id="holaf-editor-content">
                 <!-- Volet OUTIL EXTERNE (miniPaint) : inséré AVANT la section vidéo.
-                     Son contenu (titre + « Envoyer vers l'outil » + « Réinitialiser
+                     Son contenu (titre + bouton « Éditer » + « Réinitialiser
                      la version éditée ») est monté par image_viewer_minipaint.js. -->
                 <div id="holaf-editor-minipaint-host"></div>
                 <div id="holaf-editor-video-section" style="display:none;border-top:1px solid var(--holaf-border-color);padding-top:8px;margin-top:4px;">
@@ -349,7 +354,11 @@ export class ImageEditor {
         if (maskOv) this._removeOverlayWrapper(maskOv);
         const cropOv = document.getElementById('holaf-crop-overlay');
         if (cropOv) this._removeOverlayWrapper(cropOv);
-        if (this.panelEl) this.panelEl.style.display = 'none';
+        // Le PANNEAU reste affiché (il est permanent) : on ne démonte que
+        // l'état d'édition de l'image qui était active (filtres, overlays,
+        // section vidéo).
+        const vs = this.panelEl && this.panelEl.querySelector('#holaf-editor-video-section');
+        if (vs) vs.style.display = 'none';
         this._dispatchVideoOverride(null);
         this._getPreviewElements().forEach(el => { if (el) el.style.filter = 'none'; });
         this._compareCleanup();

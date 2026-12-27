@@ -4,10 +4,10 @@
  * ----------------------------------------------------------------------------
  * PHASES 2 ET 3 de la bascule de l'éditeur d'images du pack vers miniPaint.
  *
- * ── PHASE 2 : ENVOYER VERS L'OUTIL ──────────────────────────────────────────
+ * ── PHASE 2 : ÉDITER (OUTIL EXTERNE) ────────────────────────────────────────
  * Le volet vit dans le panneau de l'éditeur (#holaf-viewer-editor-pane, créé
- * par image_viewer_editor.js) et n'expose qu'UN bouton : « Envoyer vers
- * l'outil ». Un clic :
+ * par image_viewer_editor.js) et n'expose qu'UN bouton, au libellé COURT :
+ * « Éditer » (clé `iv.mpSend` ; le title porte l'explication). Un clic :
  *
  *   1. ouvre miniPaint 5.0.1 — servi SAME-ORIGIN par le pack sous /minipaint/
  *      (aih/minipaint_routes.py) — dans une NOUVELLE FENÊTRE
@@ -537,7 +537,7 @@ function _onFrameLoad() {
 }
 
 /**
- * « Envoyer vers l'outil » : fenêtre d'abord, overlay de repli ensuite.
+ * « Éditer » (bouton du volet) : fenêtre d'abord, overlay de repli ensuite.
  * Une seule session à la fois.
  */
 export function openForCurrentImage() {

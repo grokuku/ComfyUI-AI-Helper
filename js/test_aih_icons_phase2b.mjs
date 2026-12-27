@@ -447,18 +447,22 @@ console.log("5. image_viewer_gallery : badge « maximize » 16 px et action plei
     assert.ok(hcaSrc, "handleCellAction introuvable dans la galerie");
     const calls = [];
     const handleCellAction = new Function(
-        "showFullscreenView", "viewerInstance", "imageViewerState",
+        "showFullscreenView", "viewerInstance", "imageViewerState", "openMinipaintForCurrentImage",
         `${hcaSrc[0]}\nreturn handleCellAction;`
     )(
         (viewer, image) => calls.push(["fullscreen", image.path_canon]),
         { _showZoomedView: (image) => calls.push(["zoom", image.path_canon]) },
-        { setState() {}, getState() { return {}; } }
+        { setState() {}, getState() { return {}; } },
+        () => calls.push(["edit"])
     );
     handleCellAction("fullscreen", { path_canon: "a" }, 0);
     handleCellAction("zoom", { path_canon: "b" }, 1);
-    assert.deepStrictEqual(calls, [["fullscreen", "a"], ["zoom", "b"]],
-        "action « fullscreen » → vue plein écran, autre action → zoom (comportement inchangé)");
-    ok("galerie : action « fullscreen » toujours fonctionnelle (vue plein écran ouverte)");
+    // Le CRAYON d'une vignette ouvre l'outil d'édition directement (plus de
+    // « mode édition » intermédiaire via la vue zoom).
+    handleCellAction("edit", { path_canon: "c" }, 2);
+    assert.deepStrictEqual(calls, [["fullscreen", "a"], ["zoom", "b"], ["edit"]],
+        "fullscreen → plein écran, zoom → vue zoom, edit → outil d'édition");
+    ok("galerie : action « fullscreen » toujours fonctionnelle, « edit » ouvre l'outil, le reste → zoom");
 }
 
 /* ══ 6. Widget Elements : poignée, œil, suppression (runtime) ═══════════ */

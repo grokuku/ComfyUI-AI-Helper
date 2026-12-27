@@ -489,7 +489,7 @@ console.log("6. Édition en ligne (serveur) : volet miniPaint + PUT/DELETE Beare
     const resetBtn = editor.panelEl.querySelector("#holaf-editor-minipaint-reset-btn");
     assert.ok(sendBtn && resetBtn, "les deux boutons du volet miniPaint sont montés");
     assert.strictEqual(sendBtn.disabled, false,
-        "bouton « Envoyer vers l'outil » ACTIF en serveur (mutant M23 : edit:true sans routes = bouton mort)");
+        "bouton « Éditer » (iv.mpSend) ACTIF en serveur (mutant M23 : edit:true sans routes = bouton mort)");
     assert.strictEqual(typeof editorViewer.gallery.refreshThumbnail, "function");
     ok("volet miniPaint ouvert en serveur : bouton « Envoyer » actif (M23)");
 

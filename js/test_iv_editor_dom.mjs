@@ -141,7 +141,7 @@ assert.strictEqual(panel.querySelector("[data-crop-row]"), null, "aucune ligne d
 // Le volet miniPaint est bien là, monté DANS le panneau.
 const mpSection = panel.querySelector("#holaf-editor-minipaint-section");
 assert.ok(mpSection, "volet miniPaint monté dans le panneau");
-assert.ok(panel.querySelector("#holaf-editor-minipaint-btn"), "bouton « Envoyer vers l'outil » présent");
+assert.ok(panel.querySelector("#holaf-editor-minipaint-btn"), "bouton « Éditer » (iv.mpSend) présent");
 assert.ok(panel.querySelector("#holaf-editor-minipaint-reset-btn"), "bouton « Réinitialiser la version éditée » présent");
 ok("image : ni liste/ajout/comparaison, ni [data-ctrl-id]/masque/crop — volet miniPaint présent");
 
