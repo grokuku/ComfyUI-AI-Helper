@@ -335,7 +335,7 @@ class ImageViewerUI {
                             <button id="holaf-viewer-btn-restore" class="holaf-viewer-action-button" disabled title="${t('iv.restoreTitle')}">${t('iv.restore')}</button>
                         </div>
                         <div class="holaf-viewer-action-button-row">
-                            <button id="holaf-viewer-btn-extract" class="holaf-viewer-action-button" disabled title="${t('iv.extractTitle')}"> जाये ${t('iv.extract')}</button>
+                            <button id="holaf-viewer-btn-extract" class="holaf-viewer-action-button" disabled title="${t('iv.extractTitle')}">${t('iv.extract')}</button>
                             <button id="holaf-viewer-btn-inject" class="holaf-viewer-action-button" disabled title="${t('iv.injectTitle')}">${t('iv.inject')}</button>
                         </div>
                          <div class="holaf-viewer-action-button-row">
