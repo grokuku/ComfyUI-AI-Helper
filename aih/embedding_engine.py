@@ -34,6 +34,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import operator
 import os
 import sqlite3
 import struct
@@ -87,6 +88,48 @@ def cosine_similarity(vec_a, vec_b):
     norm_b = sum(b * b for b in vec_b) ** 0.5
     if norm_a == 0 or norm_b == 0:
         return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def vector_norm(vec):
+    """Norme euclidienne d'un vecteur, précalculable hors d'une boucle.
+
+    Copie de la variante de backend/embeddings.py : l'expression est
+    volontairement ``sum(a * a for a in vec) ** 0.5`` et non ``math.sqrt(...)``
+    (les deux diffèrent sur le dernier bit pour ~0,09 % des flottants), afin
+    que cosine_similarity_normed donne EXACTEMENT le même flottant que
+    cosine_similarity.
+
+    Args:
+        vec (list[float]): Vecteur.
+
+    Retourne:
+        float: Norme euclidienne (0.0 pour un vecteur vide ou nul).
+    """
+    return sum(a * a for a in vec) ** 0.5
+
+
+def cosine_similarity_normed(vec_a, norm_a, vec_b, norm_b):
+    """Cosine similarity avec normes précalculées (variante pour boucles).
+
+    Même résultat EXACT que ``cosine_similarity(vec_a, vec_b)`` : le produit
+    scalaire est sommé dans le même ordre (``sum(map(operator.mul, ...))``
+    parcourt les vecteurs de l'index 0 vers la fin, comme ``zip`` dans la
+    compréhension génératrice) et les normes viennent de :func:`vector_norm`,
+    qui reprend l'expression exacte de cosine_similarity.
+
+    Args:
+        vec_a (list[float]): Premier vecteur.
+        norm_a (float): Norme de ``vec_a`` (``vector_norm(vec_a)``).
+        vec_b (list[float]): Second vecteur.
+        norm_b (float): Norme de ``vec_b`` (``vector_norm(vec_b)``).
+
+    Retourne:
+        float: Similarité cosinus, 0.0 si l'une des normes est nulle.
+    """
+    if norm_a == 0 or norm_b == 0:
+        return 0.0
+    dot = sum(map(operator.mul, vec_a, vec_b))
     return dot / (norm_a * norm_b)
 
 
@@ -539,11 +582,12 @@ def search(entity_type, query, limit=50, min_score=0.0, where_sql="", where_para
         conn.close()
 
     results = []
+    query_norm = vector_norm(query_vec)  # norme de la requête : calculée une fois
     for row in rows:
         vec = _unpack_blob(row["embedding"], get_dim())
         if vec is None:
             continue
-        sim = cosine_similarity(query_vec, vec)
+        sim = cosine_similarity_normed(query_vec, query_norm, vec, vector_norm(vec))
         if sim >= min_score:
             raw_id = row["entity_id"]
             try:
