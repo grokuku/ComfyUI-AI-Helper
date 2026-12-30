@@ -888,13 +888,10 @@ const t = (key, params) => {
         if (s.connected) return;
         s.connected = true;
         s.deadline = 0;
-        const ui = uiOf(node);
-        if (ui) {
-            ui.qrContainer.innerHTML = "";
-            ui.code.textContent = "";
-            ui.countdown.textContent = "";
-            ui.link.textContent = "";
-        }
+        // Le BLOC QR entier disparaît (pas seulement son contenu) : le jeton
+        // reste vivant pour le polling, mais plus rien de la phase « scanner
+        // le QR » ne doit rester affiché dans la node.
+        hideQr(node);
         setStatus(node, t("pc.phoneConnected"));
     }
 

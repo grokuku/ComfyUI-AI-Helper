@@ -854,7 +854,11 @@ console.log("23. État « connected » (page ouverte) → QR retiré, session SA
     sessionState = "connected";
     await pollConn.cb();
     await tick(20);
+    assert.strictEqual(q(nodeConn, "qr-box").style.display, "none",
+        "BUG B : le BLOC QR entier est retiré dès la connexion (display:none)");
     assert.strictEqual(q(nodeConn, "qr").innerHTML, "", "le QR est retiré dès la connexion");
+    assert.strictEqual(q(nodeConn, "relay-note").style.display, "none",
+        "la note sous le QR disparaît avec le bloc QR");
     assert.strictEqual(q(nodeConn, "code").textContent, "", "le code court disparaît aussi");
     assert.strictEqual(q(nodeConn, "countdown").textContent, "", "plus de compte à rebours");
     assert.strictEqual(q(nodeConn, "status").textContent, window.AIH.I18n.t("pc.phoneConnected"),

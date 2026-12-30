@@ -307,11 +307,15 @@ background:#1d1d1d}
 input[type=range]{width:120px}
 .palette{display:flex;flex-wrap:wrap;gap:4px}
 .swatch{width:24px;height:24px;border-radius:4px;border:1px solid #555;padding:0;cursor:pointer}
-.canvas-wrap{margin-top:8px;background:
-repeating-conic-gradient(#2a2a2a 0% 25%,#1f1f1f 0% 50%) 50%/16px 16px;border:1px solid #333;
+/* Zone de dessin : la SURFACE AFFICHÉE est toujours une feuille CLAIRE, pour
+que la zone de dessin existe visiblement à l'écran. Seul le calque exporté
+reste transparent (l'alpha du PNG = le MASK de la node) : la couleur de fond
+CSS n'entre jamais dans l'image envoyée. */
+.canvas-wrap{margin:0 0 8px;background:#ffffff;border:1px solid #444;
 border-radius:6px;padding:4px;overflow:hidden}
-canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}
-#status{font-size:12px;margin-top:8px;min-height:16px;color:#bbb}
+canvas{display:block;width:100%;height:auto;background:#ffffff;
+touch-action:none;cursor:crosshair}
+#status{font-size:12px;margin:0 0 8px;min-height:16px;color:#bbb}
 #status.ok{color:#8bc34a}
 #status.error{color:#ff8a65}
 #countdown{font-size:12px;color:#9cf;margin-bottom:8px}
@@ -999,6 +1003,10 @@ _PAGE_TEMPLATE = """<!doctype html>
 <button type="button" id="toggle-resolution" aria-expanded="true">__LEGEND_RESOLUTION__</button>
 <button type="button" id="toggle-tools" aria-expanded="true">__LEGEND_TOOLS__</button>
 </div>
+<div class="canvas-wrap">
+<canvas id="canvas" aria-label="__LABEL_CANVAS__"></canvas>
+</div>
+<div id="status" role="status" aria-live="polite"></div>
 <fieldset id="section-resolution">
 <legend>__LEGEND_RESOLUTION__</legend>
 <div class="row">
@@ -1046,10 +1054,6 @@ _PAGE_TEMPLATE = """<!doctype html>
 <button type="button" id="retry" hidden>__LABEL_RETRY__</button>
 </div>
 </fieldset>
-<div class="canvas-wrap">
-<canvas id="canvas" aria-label="__LABEL_CANVAS__"></canvas>
-</div>
-<div id="status" role="status" aria-live="polite"></div>
 <script>window.AIH_DRAW = __DATA__;</script>
 <script>__SCRIPT__</script>
 </body>

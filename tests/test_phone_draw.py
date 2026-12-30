@@ -762,6 +762,37 @@ class TestRoutes:
         # Le quota d'octets du PNG est envoyé en multipart sous le champ "data".
         assert 'form.append("data"' in body
 
+    def test_page_drawing_surface_is_visible_and_above_the_forms(self, phone_app):
+        """BUG A — la zone de dessin est VISIBLE (papier clair) et en tête.
+
+        Le calque EXPORTÉ garde sa transparence (l'alpha du PNG devient le MASK
+        de la node), mais la SURFACE AFFICHÉE ne doit jamais être un canvas
+        transparent sur un damier sombre dans une page sombre : l'utilisateur
+        ne voit alors aucune zone où dessiner. Et le canvas doit précéder les
+        deux sections pliables (Résolution / Outils), sinon il tombe sous la
+        ligne de flottaison d'un téléphone.
+        """
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw/" + created["token"])
+            return await response.text()
+
+        body = _run(phone_app, scenario)
+        # 1. La surface affichée est une feuille claire (jamais un damier sombre).
+        assert re.search(r"canvas\{[^}]*background:#fff", body), \
+            "le canvas doit porter un fond clair (surface visible)"
+        assert "repeating-conic-gradient" not in body, "damier sombre retiré"
+        # 2. Canvas et ligne d'état AVANT les sections pliables (au-dessus de la
+        #    ligne de flottaison d'un téléphone).
+        assert body.index('id="canvas"') < body.index('id="section-resolution"'), \
+            "le canvas doit précéder la section Résolution"
+        assert body.index('id="status"') < body.index('id="section-tools"'), \
+            "la ligne d'état doit rester visible sous le canvas"
+        # 3. Contrat MASK inchangé : fond TRANSPARENT toujours coché par défaut.
+        assert re.search(r'id="bg-transparent"[^>]*checked', body)
+        # 4. Les deux sections restent OUVERTES au départ (rien de replié).
+        assert 'id="section-resolution"' in body and 'id="section-tools"' in body
+
     def test_opening_the_page_marks_the_session_connected(self, phone_app):
         """Deux phases : OUVRIR la page = connexion (la session n'expire plus)."""
         async def scenario(client):
