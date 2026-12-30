@@ -1,0 +1,547 @@
+// ─────────────────────────────────────────────────────────────────────────
+// UI de la node autonome « AIH Phone Canvas » (js/holaf_phone_canvas.js).
+//
+// Ce test charge les VRAIS modules du pack comme ComfyUI (04_aih_widget_base +
+// aih_strings, puis l'extension via AIH.waitForApp) dans jsdom, et exige :
+//   1. l'extension « AIH.PhoneCanvas » est enregistrée ;
+//   2. pour nodeData.name = "AIHPhoneCanvas" (clé Python) → UN DOM widget
+//      « aih_phone_canvas_ui » NON sérialisé ; contrôle négatif : un autre type
+//      de node ne reçoit RIEN (clé unique, pas d'alias) ;
+//   3. les 9 widgets NATIFS sont masqués (widget.hidden ET options.hidden,
+//      computeSize [0,-4]) SANS perdre leur valeur (sérialisation intacte) ;
+//   4. la résolution vient du SERVEUR (GET /aih/node-image/size) — aucune
+//      formule en JS ;
+//   5. « Dessiner sur le téléphone » → POST /aih/draw-session (name, mode,
+//      settings) → le QR code est rendu en <svg> par la brique vendorée
+//      HolafQrcode (le <path> ENCODE bien l'URL /aih/draw/<jeton>?l=fr), le
+//      code court est affiché, le compte à rebours tourne, le bouton « Copier
+//      le lien » écrit l'URL dans le presse-papiers ;
+//   6. polling GET /aih/draw-session/{token} toutes les 2 s → état « done » :
+//      image_file = nom imposé par la session, revision += 1, aperçu rechargé
+//      (rev dans l'URL), QR retiré, widgets de RÉSOLUTION mis à jour avec les
+//      réglages choisis sur le téléphone ;
+//   7. état « expired » (et 404) → message clair, QR retiré, plus de polling ;
+//   8. re-clic → DELETE de l'ancien jeton AVANT la nouvelle session ;
+//   9. aucun computeSize sur le DOM widget (pas de boucle de hauteur) ;
+//  10. i18n FR/EN à parité STRICTE pour les clés pc.* (aucun emoji).
+//
+// Usages : node js/test_aih_phone_canvas.mjs
+// Code de sortie : 0 = PASS, 1 = FAIL, 2 = SKIP (jsdom absent).
+// ─────────────────────────────────────────────────────────────────────────
+import assert from "node:assert";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadJsdomOrSkip } from "./test_helpers/jsdom_loader.mjs";
+
+const JSDOM = await loadJsdomOrSkip("test_aih_phone_canvas");
+const HERE = fileURLToPath(new URL(".", import.meta.url));
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+    pretendToBeVisual: true,
+    url: "http://localhost/",
+});
+const { window } = dom;
+globalThis.window = window;
+globalThis.document = window.document;
+Object.defineProperty(globalThis, "navigator", { value: window.navigator, configurable: true });
+globalThis.localStorage = window.localStorage;
+globalThis.HTMLElement = window.HTMLElement;
+globalThis.Element = window.Element;
+globalThis.Event = window.Event;
+globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+globalThis.requestAnimationFrame = window.requestAnimationFrame?.bind(window) || ((cb) => setTimeout(cb, 0));
+globalThis.cancelAnimationFrame = window.cancelAnimationFrame?.bind(window) || clearTimeout;
+globalThis.FormData = window.FormData;
+window.HTMLCanvasElement.prototype.getContext = function () { return null; };
+
+// ── Minuteurs CONTRÔLÉS (le polling est à 2 s : on le déclenche à la main) ──
+// ⚠️ Le stub est posé APRÈS l'enregistrement de l'extension : AIH.waitForApp
+// (04_aih_widget_base.js) boucle sur un setInterval, il doit rester RÉEL.
+const intervals = [];
+let realClearInterval = null;
+function installTimerStub() {
+    realClearInterval = globalThis.clearInterval;
+    globalThis.setInterval = (cb, ms) => {
+        const handle = { cb, ms, cleared: false };
+        intervals.push(handle);
+        return handle;
+    };
+    globalThis.clearInterval = (handle) => {
+        if (handle && typeof handle === "object" && "cleared" in handle) {
+            handle.cleared = true;
+            return;
+        }
+        realClearInterval(handle);
+    };
+}
+const liveIntervals = (ms) => intervals.filter((i) => i.ms === ms && !i.cleared);
+
+let n = 0;
+const ok = (msg) => { n++; console.log(`  ✓ ${msg}`); };
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+// ── Faux serveur : /aih/node-image/* + /aih/draw-session* ────────────────
+const TARGET = { width: 64, height: 48 };
+const TOKEN = "jetonPhone0123456789";
+const calls = [];
+let imageExists = false;
+let sessionState = "pending";
+let sessionTtl = 900;
+let sessionError = 0;
+let sessionSettings = {
+    model_type: "SDXL", use_hd: false, megapixels: 2.5,
+    multiple_of: 16, aspect_ratio: "3:4", orientation: false,
+};
+let nextToken = TOKEN;
+
+function jsonResponse(status, body) {
+    return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: () => "application/json" },
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+    };
+}
+
+function pngResponse() {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "image/png" },
+        blob: async () => new window.Blob([bytes], { type: "image/png" }),
+        json: async () => ({}),
+        text: async () => "",
+    };
+}
+
+globalThis.fetch = async (url, init = {}) => {
+    const target = String(url);
+    const method = (init.method || "GET").toUpperCase();
+    calls.push({ url: target, method, body: init.body });
+    if (target.startsWith("/aih/node-image/size")) return jsonResponse(200, TARGET);
+    if (target === "/aih/draw-session" && method === "POST") {
+        if (sessionError) return jsonResponse(sessionError, { error: "boom session" });
+        const payload = JSON.parse(init.body || "{}");
+        return jsonResponse(200, {
+            token: nextToken,
+            ttl: sessionTtl,
+            expires: Date.now() / 1000 + sessionTtl,
+            name: payload.name || "img_neuf.png",
+            width: TARGET.width,
+            height: TARGET.height,
+            mode: payload.mode || "letterbox",
+            settings: sessionSettings,
+        });
+    }
+    if (target.startsWith("/aih/draw-session/") && method === "GET") {
+        if (sessionState === "missing") return jsonResponse(404, { error: "introuvable" });
+        return jsonResponse(200, {
+            state: sessionState,
+            name: "img_dessin.png",
+            rev: 1700000000000,
+            width: TARGET.width,
+            height: TARGET.height,
+            remaining: sessionState === "pending" ? sessionTtl : 0,
+            settings: sessionSettings,
+        });
+    }
+    if (target.startsWith("/aih/draw-session/") && method === "DELETE") {
+        return jsonResponse(200, { deleted: true });
+    }
+    if (target.startsWith("/aih/node-image/") && method === "GET") {
+        return imageExists ? pngResponse() : jsonResponse(404, { error: "image introuvable" });
+    }
+    if (target.startsWith("/aih/node-image/") && method === "DELETE") {
+        return jsonResponse(200, { deleted: true });
+    }
+    return jsonResponse(404, { error: "route inconnue" });
+};
+
+// ── Presse-papiers simulé ────────────────────────────────────────────────
+const clipboard = [];
+Object.defineProperty(window.navigator, "clipboard", {
+    value: { writeText: async (text) => { clipboard.push(String(text)); } },
+    configurable: true,
+});
+
+// ── Faux « app » ComfyUI ─────────────────────────────────────────────────
+const registered = [];
+const fakeGraph = {
+    dirty: 0,
+    changes: 0,
+    setDirtyCanvas() { this.dirty += 1; },
+    change() { this.changes += 1; },
+};
+const fakeApp = { graph: fakeGraph, registerExtension(ext) { registered.push(ext); } };
+window.comfyAPI = { app: { app: fakeApp } };
+
+for (const f of ["03_aih_shared.js", "04_aih_widget_base.js", "aih_strings.js"]) {
+    await import(new URL("./" + f, import.meta.url).href);
+}
+globalThis.AIH = window.AIH;
+window.AIH.I18n.setLocale("fr");
+
+await import(new URL("./holaf_phone_canvas.js", import.meta.url).href);
+
+const deadline = Date.now() + 3000;
+while (registered.length === 0 && Date.now() < deadline) await tick(25);
+
+console.log("1. Enregistrement de l'extension");
+assert.strictEqual(registered.length, 1, "l'extension doit s'enregistrer");
+assert.strictEqual(registered[0].name, "AIH.PhoneCanvas");
+ok("extension « AIH.PhoneCanvas » enregistrée via le chemin réel (AIH.waitForApp)");
+
+const ext = registered[0];
+// Les minuteurs de la node (polling 2 s, compte à rebours) sont désormais simulés.
+installTimerStub();
+
+// ── Node factice (9 widgets natifs + addDOMWidget) ───────────────────────
+const NATIVE = [
+    ["model_type", "SDXL", ["SD1.5", "SDXL", "FLUX", "Megapixels"]],
+    ["use_hd", false, null],
+    ["megapixels", 2.5, null],
+    ["multiple_of", 16, [8, 16, 32, 64]],
+    ["aspect_ratio", "3:4", ["9:16", "2:3", "3:4", "4:5", "1:1"]],
+    ["orientation", false, null],
+    ["resize_mode", "letterbox", ["letterbox", "crop", "scale"]],
+    ["image_file", "", null],
+    ["revision", 0, null],
+];
+
+function makeNode(values = {}) {
+    const widgets = NATIVE.map(([name, value, options]) => ({
+        name,
+        value: name in values ? values[name] : value,
+        options: options ? { values: options.slice() } : {},
+        hidden: false,
+    }));
+    return {
+        widgets,
+        inputs: [],
+        size: [320, 420],
+        graph: fakeGraph,
+        setSize(size) { this.size = size; },
+        addDOMWidget(name, type, element, options) {
+            const widget = { name, type, element, options: options || {}, serialize: false };
+            this.widgets.push(widget);
+            return widget;
+        },
+    };
+}
+
+async function attachFor(nodeDataName) {
+    function FakeNode() {}
+    FakeNode.prototype = { widgets: [], inputs: [], size: [320, 420] };
+    await ext.beforeRegisterNodeDef(FakeNode, { name: nodeDataName });
+    const node = Object.assign(new FakeNode(), makeNode());
+    if (typeof node.onNodeCreated === "function") node.onNodeCreated.call(node);
+    return node;
+}
+
+const domWidgetOf = (node) => (node.widgets || []).find((w) => w.name === "aih_phone_canvas_ui");
+const nativeOf = (node, name) => (node.widgets || []).find((w) => w.name === name);
+const uiOf = (node) => domWidgetOf(node).element;
+const q = (node, attr) => uiOf(node).querySelector(`[data-aih-pc="${attr}"]`);
+
+console.log("2. nodeData.name = AIHPhoneCanvas (clé Python) → UI custom");
+const node = await attachFor("AIHPhoneCanvas");
+await tick(30);
+const domWidget = domWidgetOf(node);
+assert.ok(domWidget, "le DOM widget « aih_phone_canvas_ui » doit être ajouté");
+assert.strictEqual(domWidget.serialize, false, "DOM widget non sérialisé");
+assert.strictEqual(domWidget.options.serialize, false, "options.serialize=false");
+assert.strictEqual(domWidget.options.getMinHeight() > 0, true, "hauteur minimale du DOM widget");
+assert.strictEqual(typeof domWidget.options.hideOnZoom, "boolean");
+assert.strictEqual(typeof domWidget.computeSize, "undefined",
+    "aucun computeSize imposé au DOM widget (boucle de hauteur)");
+ok("AIHPhoneCanvas : UN DOM widget aih_phone_canvas_ui, non sérialisé, sans computeSize");
+
+assert.ok(!domWidgetOf(await attachFor("AIHImageCanvas")),
+    "la node canvas (miniPaint) ne doit pas recevoir CE widget");
+assert.ok(!domWidgetOf(await attachFor("AIHKeywords")), "un autre type ne doit pas recevoir le widget");
+assert.ok(!domWidgetOf(await attachFor("HolafPhoneCanvas")), "alias Holaf* : aucun widget (clé unique)");
+ok("matching STRICT : aucun autre type de node n'est affecté");
+
+console.log("3. Widgets natifs masqués MAIS sérialisés (valeurs intactes)");
+for (const [name] of NATIVE) {
+    const widget = nativeOf(node, name);
+    assert.ok(widget, `widget natif ${name} présent`);
+    assert.strictEqual(widget.hidden, true, `${name} : widget.hidden`);
+    assert.strictEqual(widget.options.hidden, true, `${name} : options.hidden`);
+    assert.deepStrictEqual(widget.computeSize(), [0, -4], `${name} : computeSize [0,-4]`);
+    assert.notStrictEqual(widget.serialize, false, `${name} : serialize jamais désactivé`);
+    assert.notStrictEqual(widget.type, "hidden", `${name} : type jamais « hidden »`);
+}
+assert.strictEqual(nativeOf(node, "model_type").value, "SDXL", "valeur native conservée");
+ok("9 widgets natifs masqués à l'écran et toujours porteurs de la sérialisation");
+
+console.log("4. Résolution : la formule vient du SERVEUR (GET /aih/node-image/size)");
+const sizeCalls = calls.filter((c) => c.url.startsWith("/aih/node-image/size"));
+assert.ok(sizeCalls.length >= 1, "un appel /size doit partir au montage de la node");
+const sizeUrl = new URL(sizeCalls[0].url, "http://localhost/");
+assert.strictEqual(sizeUrl.searchParams.get("model_type"), "SDXL");
+assert.strictEqual(sizeUrl.searchParams.get("aspect_ratio"), "3:4");
+const jsSource = readFileSync(join(HERE, "holaf_phone_canvas.js"), "utf8");
+for (const forbidden of ["Math.sqrt", "1048576", "MASTER_RESOLUTIONS", "PIXELS_PER_MP",
+    '"Random"', "'Random'"]) {
+    assert.ok(!jsSource.includes(forbidden), `aucune 2e source de la formule en JS (${forbidden})`);
+}
+ok("les 6 réglages partent dans /size ; aucune formule de résolution recopiée en JS");
+
+console.log("5. « Dessiner sur le téléphone » → session + QR code rendu localement");
+const drawButton = q(node, "draw");
+assert.ok(drawButton, "bouton « Dessiner sur le téléphone » présent");
+assert.strictEqual(drawButton.textContent, window.AIH.I18n.t("pc.drawOnPhone"), "libellé i18n");
+assert.strictEqual(q(node, "qr-box").style.display, "none", "bloc QR masqué avant toute session");
+const beforeSession = calls.length;
+drawButton.dispatchEvent(new window.Event("click"));
+await tick(40);
+const sessionPost = calls.slice(beforeSession)
+    .find((c) => c.method === "POST" && c.url === "/aih/draw-session");
+assert.ok(sessionPost, "POST /aih/draw-session attendu");
+const sessionBody = JSON.parse(sessionPost.body);
+assert.strictEqual(sessionBody.mode, "letterbox", "mode transmis");
+assert.strictEqual(sessionBody.settings.model_type, "SDXL", "réglages de résolution transmis");
+assert.strictEqual(sessionBody.settings.aspect_ratio, "3:4", "ratio transmis");
+assert.strictEqual(typeof sessionBody.name, "string", "nom courant transmis (éventuellement vide)");
+
+const qrBox = q(node, "qr-box");
+assert.strictEqual(qrBox.style.display, "flex", "bloc QR affiché");
+const svg = q(node, "qr").querySelector("svg");
+assert.ok(svg, "le QR code doit être rendu en <svg> (brique HolafQrcode)");
+assert.ok(Number(svg.getAttribute("data-holaf-qr-version")) >= 1,
+    "attribut de version du QR (brique réelle)");
+// PREUVE que le QR encode l'URL attendue : même <path> que la brique pour ce texte.
+const expectedUrl = "http://localhost/aih/draw/" + TOKEN + "?l=fr";
+const reference = window.HolafQrcode.render({ text: expectedUrl, ecc: "M", margin: 3, size: 132 });
+assert.strictEqual(svg.querySelector("path").getAttribute("d"),
+    reference.querySelector("path").getAttribute("d"),
+    "le QR code encode EXACTEMENT /aih/draw/<jeton>?l=fr");
+assert.strictEqual(q(node, "code").textContent,
+    window.AIH.I18n.t("pc.shortCode", { code: TOKEN.slice(0, 8) }), "code court affiché");
+assert.ok(q(node, "countdown").textContent.includes("15:00"),
+    `compte à rebours initial (${q(node, "countdown").textContent})`);
+assert.ok(q(node, "link").textContent.endsWith("/aih/draw/" + TOKEN + "?l=fr"),
+    "lien complet affiché");
+ok("session ouverte : QR local (bonne URL), code court, compte à rebours, lien");
+
+console.log("6. « Copier le lien » → presse-papiers");
+q(node, "copy").dispatchEvent(new window.Event("click"));
+await tick(20);
+assert.strictEqual(clipboard[clipboard.length - 1], expectedUrl, "URL copiée");
+assert.strictEqual(q(node, "status").textContent, window.AIH.I18n.t("pc.linkCopied"),
+    "confirmation affichée");
+ok("le bouton « Copier le lien » écrit l'URL de dessin dans le presse-papiers");
+
+console.log("7. Polling 2 s → état « done » : widgets, aperçu, QR retiré");
+assert.ok(liveIntervals(2000).length >= 1, "un intervalle de polling à 2000 ms est armé");
+const poll = liveIntervals(2000)[liveIntervals(2000).length - 1];
+sessionState = "pending";
+await poll.cb();  // un tour « pending » : rien ne bouge
+await tick(10);
+assert.strictEqual(nativeOf(node, "image_file").value, "", "en attente : image_file inchangé");
+
+sessionState = "done";
+sessionSettings = {
+    model_type: "Megapixels", use_hd: false, megapixels: 4.0,
+    multiple_of: 32, aspect_ratio: "1:1", orientation: true,
+};
+imageExists = true;
+const revBefore = nativeOf(node, "revision").value;
+await poll.cb();
+await tick(20);
+assert.strictEqual(nativeOf(node, "image_file").value, "img_dessin.png",
+    "image_file = nom IMPOSÉ par la session");
+assert.strictEqual(nativeOf(node, "revision").value, revBefore + 1, "revision incrémenté");
+assert.strictEqual(nativeOf(node, "model_type").value, "Megapixels",
+    "widget model_type mis à jour depuis le téléphone");
+assert.strictEqual(nativeOf(node, "megapixels").value, 4, "widget megapixels mis à jour");
+assert.strictEqual(nativeOf(node, "multiple_of").value, 32, "widget multiple_of mis à jour");
+assert.strictEqual(nativeOf(node, "aspect_ratio").value, "1:1", "widget aspect_ratio mis à jour");
+assert.strictEqual(nativeOf(node, "orientation").value, true, "widget orientation mis à jour");
+assert.strictEqual(q(node, "model").value, "Megapixels", "le <select> DOM suit le widget");
+assert.strictEqual(q(node, "aspect").value, "1:1", "le <select> ratio suit le widget");
+const preview = q(node, "preview");
+assert.ok(preview.src.includes("/aih/node-image/img_dessin.png"),
+    `aperçu rechargé (${preview.src})`);
+assert.ok(preview.src.includes("rev=" + (revBefore + 1)),
+    "le rev incrémenté est dans l'URL de l'aperçu");
+assert.strictEqual(q(node, "qr-box").style.display, "none", "QR retiré après le dessin");
+assert.strictEqual(liveIntervals(2000).length, 0, "le polling est arrêté");
+assert.ok(fakeGraph.changes >= 1, "le graphe est marqué modifié");
+assert.ok(q(node, "status").textContent.includes("64×48"), "statut de réception affiché");
+ok("dessin reçu : image_file + revision + aperçu + widgets de résolution + QR retiré");
+
+console.log("8. État « expired » → message clair, QR retiré, polling arrêté");
+nextToken = "jetonExpire0123456789";
+const node2 = await attachFor("AIHPhoneCanvas");
+await tick(30);
+sessionState = "pending";
+sessionError = 0;
+q(node2, "draw").dispatchEvent(new window.Event("click"));
+await tick(40);
+const poll2 = liveIntervals(2000)[liveIntervals(2000).length - 1];
+assert.ok(poll2, "polling armé pour la 2e node");
+sessionState = "expired";
+await poll2.cb();
+await tick(20);
+assert.strictEqual(q(node2, "status").textContent, window.AIH.I18n.t("pc.expired"),
+    "message d'expiration affiché");
+assert.strictEqual(q(node2, "qr-box").style.display, "none", "QR retiré");
+assert.strictEqual(nativeOf(node2, "image_file").value, "", "aucun dessin : image_file intact");
+assert.strictEqual(liveIntervals(2000).length, 0, "plus de polling après expiration");
+ok("session expirée : message explicite, QR retiré, aucun minuteur résiduel");
+
+console.log("9. Jeton introuvable (404) → traitée comme expirée");
+q(node2, "draw").dispatchEvent(new window.Event("click"));
+await tick(40);
+const poll3 = liveIntervals(2000)[liveIntervals(2000).length - 1];
+sessionState = "missing";
+await poll3.cb();
+await tick(20);
+assert.strictEqual(q(node2, "status").textContent, window.AIH.I18n.t("pc.sessionGone"),
+    "message « introuvable »");
+assert.strictEqual(liveIntervals(2000).length, 0, "polling arrêté");
+sessionState = "pending";
+ok("jeton disparu côté serveur : message dédié et arrêt propre");
+
+console.log("10. Re-clic → DELETE de l'ancien jeton AVANT la nouvelle session");
+const node3 = await attachFor("AIHPhoneCanvas");
+await tick(30);
+nextToken = "jetonPremier0123456789";
+const beforeFirst = calls.length;
+q(node3, "draw").dispatchEvent(new window.Event("click"));
+await tick(40);
+assert.ok(calls.slice(beforeFirst).some((c) =>
+    c.method === "POST" && c.url === "/aih/draw-session"), "1re session créée");
+const beforeSecond = calls.length;
+nextToken = "jetonSecond01234567890";
+q(node3, "draw").dispatchEvent(new window.Event("click"));
+await tick(40);
+const secondRound = calls.slice(beforeSecond);
+const deleteCall = secondRound.findIndex((c) =>
+    c.method === "DELETE" && c.url === "/aih/draw-session/jetonPremier0123456789");
+const postCall = secondRound.findIndex((c) =>
+    c.method === "POST" && c.url === "/aih/draw-session");
+assert.ok(deleteCall >= 0, "DELETE de l'ancien jeton attendu");
+assert.ok(postCall > deleteCall, "le DELETE précède la nouvelle session");
+const svg2 = q(node3, "qr").querySelector("svg");
+assert.ok(svg2, "un nouveau QR est affiché");
+const reference2 = window.HolafQrcode.render({
+    text: "http://localhost/aih/draw/jetonSecond01234567890?l=fr", ecc: "M", margin: 3, size: 132,
+});
+assert.strictEqual(svg2.querySelector("path").getAttribute("d"),
+    reference2.querySelector("path").getAttribute("d"), "le QR porte le NOUVEAU jeton");
+ok("re-clic : ancien jeton supprimé côté serveur, nouveau QR affiché");
+
+console.log("11. Bouton « Annuler la session » → DELETE + QR retiré");
+const beforeCancel = calls.length;
+q(node3, "cancel").dispatchEvent(new window.Event("click"));
+await tick(30);
+assert.ok(calls.slice(beforeCancel).some((c) =>
+    c.method === "DELETE" && c.url === "/aih/draw-session/jetonSecond01234567890"),
+    "DELETE du jeton courant");
+assert.strictEqual(q(node3, "qr-box").style.display, "none", "QR retiré");
+assert.strictEqual(q(node3, "status").textContent, window.AIH.I18n.t("pc.sessionCancelled"),
+    "confirmation d'annulation");
+assert.strictEqual(liveIntervals(2000).length, 0, "aucun minuteur résiduel");
+ok("annulation : jeton jeté, QR retiré, aucun minuteur orphelin");
+
+console.log("12. Échec du POST /aih/draw-session → message visible, aucun QR");
+const node4 = await attachFor("AIHPhoneCanvas");
+await tick(30);
+sessionError = 500;
+q(node4, "draw").dispatchEvent(new window.Event("click"));
+await tick(40);
+assert.strictEqual(q(node4, "qr-box").style.display, "none", "aucun QR en cas d'échec");
+assert.ok(/boom session|500/.test(q(node4, "status").textContent),
+    `l'erreur est DITE (${q(node4, "status").textContent})`);
+assert.strictEqual(liveIntervals(2000).length, 0, "aucun polling armé");
+sessionError = 0;
+ok("création en échec : message dans la ligne d'état, pas de QR ni de polling");
+
+console.log("13. Locale « en » → le lien du QR porte ?l=en");
+const I18n = window.AIH.I18n;
+const savedLocale = I18n.getLocale();
+I18n.setLocale("en");
+nextToken = "jetonAnglais0123456789";
+const nodeEn = await attachFor("AIHPhoneCanvas");
+await tick(30);
+q(nodeEn, "draw").dispatchEvent(new window.Event("click"));
+await tick(40);
+const svgEn = q(nodeEn, "qr").querySelector("svg");
+const referenceEn = window.HolafQrcode.render({
+    text: "http://localhost/aih/draw/jetonAnglais0123456789?l=en", ecc: "M", margin: 3, size: 132,
+});
+assert.strictEqual(svgEn.querySelector("path").getAttribute("d"),
+    referenceEn.querySelector("path").getAttribute("d"), "le QR porte ?l=en");
+I18n.setLocale(savedLocale);
+q(nodeEn, "cancel").dispatchEvent(new window.Event("click"));
+await tick(20);
+ok("locale en : la page de dessin est demandée en anglais (?l=en)");
+
+console.log("14. Widget DOM hors du préfixe legacy (repair_workflow)");
+assert.ok(!jsSource.includes('"holaf_phone_canvas_ui"'), "le DOM widget ne porte pas le préfixe holaf_");
+assert.ok(jsSource.includes('"aih_phone_canvas_ui"'), "nom exact du DOM widget");
+const repairPy = readFileSync(join(HERE, "..", "aih", "repair_workflow.py"), "utf8");
+assert.ok(repairPy.includes('"aih_phone_canvas_ui"'),
+    "le widget est listé dans CURRENT_EXTENSION_WIDGETS (aih/repair_workflow.py)");
+ok("aih_phone_canvas_ui : hors préfixe legacy ET listé dans CURRENT_EXTENSION_WIDGETS");
+
+console.log("15. Pas de boucle de hauteur (widget DOM découplé de node.size)");
+{
+    const loopWidget = domWidgetOf(node);
+    const declaredAt = (nodeSize) => {
+        node.size = [320, nodeSize];
+        return loopWidget.options.getMinHeight();
+    };
+    assert.strictEqual(declaredAt(420), declaredAt(4000),
+        "la hauteur déclarée au frontend est CONSTANTE (indépendante de node.size)");
+    const minH = loopWidget.options.getMinHeight();
+    const maxH = loopWidget.options.getMaxHeight();
+    assert.ok(minH > 0 && Number.isFinite(minH), `getMinHeight constant (${minH})`);
+    assert.ok(Number.isFinite(maxH) && maxH > minH, `getMaxHeight borné (${maxH} > ${minH})`);
+    assert.strictEqual(uiOf(node).style.height, "100%",
+        "conteneur en height:100% (aucune hauteur px déduite de node.size)");
+    ok(`hauteur déclarée constante (${minH}/${maxH}), conteneur en height:100%`);
+}
+
+console.log("16. i18n FR/EN : clés pc.* à parité stricte, sans emoji");
+const KEYS = [
+    "pc.drawOnPhone", "pc.sessionStarting", "pc.sessionReady", "pc.sessionError",
+    "pc.qrAlt", "pc.qrUnavailable", "pc.shortCode", "pc.expiresIn",
+    "pc.expiredShort", "pc.expired", "pc.sessionGone", "pc.saved",
+    "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
+    "pc.sessionCancelled", "pc.pollError",
+];
+const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2B00}-\u{2BFF}]/u;
+const strings = readFileSync(join(HERE, "aih_strings.js"), "utf8");
+I18n.setLocale("fr");
+const fr = KEYS.map((k) => I18n.t(k));
+I18n.setLocale("en");
+const en = KEYS.map((k) => I18n.t(k));
+I18n.setLocale(savedLocale);
+KEYS.forEach((k, i) => {
+    assert.ok(fr[i] && fr[i] !== k, `clé FR absente : ${k}`);
+    assert.ok(en[i] && en[i] !== k, `clé EN absente : ${k}`);
+    assert.ok(!EMOJI.test(fr[i]), `emoji en FR pour ${k} : ${fr[i]}`);
+    assert.ok(!EMOJI.test(en[i]), `emoji en EN pour ${k} : ${en[i]}`);
+});
+assert.notStrictEqual(fr[0], en[0], "les libellés FR et EN diffèrent (vraie traduction)");
+for (const key of KEYS) {
+    const occurrences = strings.split(`"${key}"`).length - 1;
+    assert.strictEqual(occurrences, 2, `clé ${key} attendue une fois en FR ET une fois en EN`);
+}
+// Toutes les clés pc.* utilisées par le front existent au dictionnaire.
+const usedPrefixes = new Set((jsSource.match(/"pc\.[A-Za-z]+"/g) || [])
+    .map((s) => s.slice(1, -1)));
+assert.ok(usedPrefixes.size > 0, "le front utilise les clés pc.*");
+for (const key of usedPrefixes) {
+    assert.ok(KEYS.includes(key), `clé pc.* utilisée hors dictionnaire : ${key}`);
+}
+ok(`parité FR/EN stricte (${KEYS.length} clés pc.*), aucun emoji`);
+
+console.log(`✅ AIH Phone Canvas (UI) : TOUS LES TESTS PASSENT (${n} assertions)`);

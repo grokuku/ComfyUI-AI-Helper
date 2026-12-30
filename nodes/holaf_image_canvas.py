@@ -45,7 +45,6 @@ Note pour les tests : ``IS_CHANGED`` est un ``@classmethod`` OBLIGATOIRE
 (ComfyUI l'appelle sur la CLASSE — cf. ``tests/test_is_changed_signature.py``).
 """
 
-import logging
 import os
 import sys
 
@@ -66,8 +65,6 @@ from holaf_node_helpers import pil_to_tensor  # noqa: E402  (requires _NODE_DIR 
 
 # Socle AIH partagé (bootstrap sys.path fait par le __init__.py racine du pack).
 from aih import node_image  # noqa: E402
-
-logger = logging.getLogger("Holaf.ImageCanvas")
 
 #: Message (ANGLAIS, côté Python) quand la node n'a encore aucune image.
 NO_IMAGE_MESSAGE = (
@@ -142,42 +139,21 @@ class AIHImageCanvas:
     ):
         """Empreinte BON MARCHÉ de l'état de la node (clé de cache ComfyUI).
 
-        Elle change dès que : ``revision`` change (sauvegarde dans l'éditeur),
-        le fichier est réécrit (taille/mtime), ou la résolution cible change
-        (``model_type``, ``use_hd``, ``megapixels``, ``multiple_of``,
-        ``aspect_ratio``, ``orientation``). Fichier absent → suffixe ``missing``
-        (une première sauvegarde invalide donc bien le cache).
+        Le calcul vit dans ``node_image.state_fingerprint`` : il est PARTAGÉ avec
+        ``AIHPhoneCanvas`` (mêmes entrées, même contrat de cache — parité
+        mécanique, verrouillée par un test).
         """
-        parts = [
-            str(model_type),
-            str(use_hd),
-            str(megapixels),
-            str(multiple_of),
-            str(aspect_ratio),
-            str(orientation),
-            str(resize_mode),
-            str(image_file),
-            str(revision),
-        ]
-        try:
-            path = node_image.path_for(str(image_file or "").strip())
-        except node_image.NodeImageError:
-            parts.append("missing")
-            return "-".join(parts)
-        if not os.path.isfile(path):
-            parts.append("missing")
-            return "-".join(parts)
-        try:
-            stat = os.stat(path)
-            parts.append(f"{stat.st_size}:{stat.st_mtime_ns}")
-            width, height = node_image.target_size(
-                model_type, use_hd, megapixels, multiple_of, aspect_ratio, orientation
-            )
-            parts.append(f"{width}x{height}")
-        except Exception:  # pragma: no cover - défense : jamais casser le cache
-            logger.warning("[AIH Image Canvas] empreinte IS_CHANGED dégradée", exc_info=True)
-            parts.append("unreadable")
-        return "-".join(parts)
+        return node_image.state_fingerprint(
+            model_type,
+            use_hd,
+            megapixels,
+            multiple_of,
+            aspect_ratio,
+            orientation,
+            resize_mode,
+            image_file,
+            revision,
+        )
 
     # ── Exécution ───────────────────────────────────────────────────────
 

@@ -37,6 +37,7 @@ Ce module porte ce que la node ET les routes HTTP partagent — jamais l'inverse
 
 import importlib
 import io
+import logging
 import os
 import re
 import sys
@@ -50,6 +51,8 @@ except ImportError:  # pragma: no cover - pack importé comme package
     from .. import holaf_user_paths as _user_paths
 
 # ── Constantes ─────────────────────────────────────────────────────────
+
+logger = logging.getLogger("Holaf.NodeImage")
 
 #: Racine du pack (ce module vit dans ``<pack>/aih/``).
 _PACK_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -289,6 +292,82 @@ def parse_resolution_params(query):
         "aspect_ratio": str(raw("aspect_ratio", aspect_default)),
         "orientation": _as_bool(raw("orientation"), "orientation"),
     }
+
+
+def parse_target_size(width, height):
+    """Valide une taille cible FOURNIE PAR LE CLIENT (``(width, height)``).
+
+    Réutilise les bornes de :func:`_check_dimensions` (côté max ``MAX_SIDE`` et
+    budget de pixels) : une taille absurde est refusée AVANT toute allocation.
+
+    Raises:
+        NodeImageError: valeur non numérique, nulle ou démesurée.
+    """
+    try:
+        target_w, target_h = int(width), int(height)
+    except (TypeError, ValueError):
+        raise NodeImageError("largeur/hauteur invalides")
+    _check_dimensions((target_w, target_h))
+    return target_w, target_h
+
+
+def state_fingerprint(
+    model_type,
+    use_hd,
+    megapixels,
+    multiple_of,
+    aspect_ratio,
+    orientation,
+    resize_mode,
+    image_file,
+    revision,
+):
+    """Empreinte BON MARCHÉ de l'état d'une node canvas (clé de cache ComfyUI).
+
+    PARTAGÉE par ``AIHImageCanvas`` (``nodes/holaf_image_canvas.py``) et
+    ``AIHPhoneCanvas`` (``nodes/holaf_phone_canvas.py``) : les deux nodes ont
+    les MÊMES entrées et le MÊME contrat de cache — un seul calcul, donc une
+    parité mécanique (un test compare les deux empreintes).
+
+    Elle change dès que : ``revision`` change (sauvegarde / dessin reçu), le
+    fichier est réécrit (taille/mtime), ou la résolution cible change
+    (``model_type``, ``use_hd``, ``megapixels``, ``multiple_of``,
+    ``aspect_ratio``, ``orientation``). Fichier absent ou nom invalide → suffixe
+    ``missing`` (une première sauvegarde invalide donc bien le cache).
+
+    Returns:
+        str: empreinte déterministe, jamais vide.
+    """
+    parts = [
+        str(model_type),
+        str(use_hd),
+        str(megapixels),
+        str(multiple_of),
+        str(aspect_ratio),
+        str(orientation),
+        str(resize_mode),
+        str(image_file),
+        str(revision),
+    ]
+    try:
+        path = path_for(str(image_file or "").strip())
+    except NodeImageError:
+        parts.append("missing")
+        return "-".join(parts)
+    if not os.path.isfile(path):
+        parts.append("missing")
+        return "-".join(parts)
+    try:
+        stat = os.stat(path)
+        parts.append(f"{stat.st_size}:{stat.st_mtime_ns}")
+        width, height = target_size(
+            model_type, use_hd, megapixels, multiple_of, aspect_ratio, orientation
+        )
+        parts.append(f"{width}x{height}")
+    except Exception:  # pragma: no cover - défense : jamais casser le cache
+        logger.warning("[AIH NodeImage] empreinte d'état dégradée", exc_info=True)
+        parts.append("unreadable")
+    return "-".join(parts)
 
 
 def parse_resize_mode(raw):

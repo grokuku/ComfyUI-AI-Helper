@@ -640,6 +640,26 @@ import "./aih_i18n.js";
         "ic.resizeMode": "Mode de conversion vers la résolution cible",
         "ic.sizeError": "Résolution indisponible : {message}",
 
+        /* Phone Canvas — dessin sur smartphone (holaf_phone_canvas.js) */
+        "pc.drawOnPhone": "Dessiner sur le téléphone",
+        "pc.sessionStarting": "Préparation de la session de dessin…",
+        "pc.sessionReady": "Scannez le QR code avec le téléphone (code {code}).",
+        "pc.sessionError": "Session de dessin impossible : {message}",
+        "pc.qrAlt": "QR code du lien de dessin",
+        "pc.qrUnavailable": "Brique QR indisponible (vendor/holaf).",
+        "pc.shortCode": "Code : {code}",
+        "pc.expiresIn": "Lien valide encore {time}",
+        "pc.expiredShort": "Lien expiré",
+        "pc.expired": "Session expirée : relancez « Dessiner sur le téléphone ».",
+        "pc.sessionGone": "Session de dessin introuvable : relancez le QR code.",
+        "pc.saved": "Dessin reçu ({width}×{height}).",
+        "pc.copyLink": "Copier le lien",
+        "pc.linkCopied": "Lien copié.",
+        "pc.copyFailed": "Copie impossible : sélectionnez le lien affiché.",
+        "pc.cancelSession": "Annuler la session",
+        "pc.sessionCancelled": "Session de dessin annulée.",
+        "pc.pollError": "Serveur injoignable : {message}",
+
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "Terminal AIH",
         "term.theme": "Changer le thème",
@@ -2423,6 +2443,26 @@ import "./aih_i18n.js";
         "ic.multiple": "Rounding multiple",
         "ic.resizeMode": "Conversion mode to the target resolution",
         "ic.sizeError": "Resolution unavailable: {message}",
+
+        /* Phone Canvas — smartphone drawing (holaf_phone_canvas.js) */
+        "pc.drawOnPhone": "Draw on phone",
+        "pc.sessionStarting": "Preparing the drawing session...",
+        "pc.sessionReady": "Scan the QR code with your phone (code {code}).",
+        "pc.sessionError": "Drawing session failed: {message}",
+        "pc.qrAlt": "QR code of the drawing link",
+        "pc.qrUnavailable": "QR brick unavailable (vendor/holaf).",
+        "pc.shortCode": "Code: {code}",
+        "pc.expiresIn": "Link valid for {time}",
+        "pc.expiredShort": "Link expired",
+        "pc.expired": "Session expired: click \"Draw on phone\" again.",
+        "pc.sessionGone": "Drawing session not found: scan the QR code again.",
+        "pc.saved": "Drawing received ({width}×{height}).",
+        "pc.copyLink": "Copy link",
+        "pc.linkCopied": "Link copied.",
+        "pc.copyFailed": "Copy failed: select the displayed link.",
+        "pc.cancelSession": "Cancel session",
+        "pc.sessionCancelled": "Drawing session cancelled.",
+        "pc.pollError": "Server unreachable: {message}",
 
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "AIH Terminal",

@@ -73,6 +73,11 @@ Groupes (ordre historique des commits du chantier C) :
      POST /aih/node-image, DELETE /aih/node-image/{name} — images de la node
      autonome « AIH Image Canvas » (aucun lien avec la galerie), logique dans
      ``aih/node_image.py``.
+  8. ``phone-draw``  : POST /aih/draw-session, GET/DELETE
+     /aih/draw-session/{token}, GET /aih/draw/{token} (page de dessin),
+     POST /aih/draw/{token} (envoi du PNG) — dessin sur smartphone de la node
+     ``AIHPhoneCanvas`` (session éphémère à jeton usage unique, registre dans
+     ``aih/phone_draw.py``, page dans ``aih/phone_draw_page.py``).
 
 Non portés volontairement :
   - GET /aih/terminal (WebSocket PTY **sans mot de passe**) : ABANDONNÉ —
@@ -3249,6 +3254,270 @@ def _register_node_image_group(r):
     return 4
 
 
+def _register_phone_draw_group(r):
+    """Dessin sur smartphone (AIHPhoneCanvas) : session éphémère, page, envoi.
+
+    La node ``AIHPhoneCanvas`` appaire un téléphone par QR code. Cinq routes,
+    toutes SAME-ORIGIN (le pack n'a AUCUNE authentification applicative —
+    contrat ``tests/test_no_password.py`` : le jeton à usage unique EST la clé,
+    et le CSRF same-host du middleware global reste actif) :
+
+      * ``POST   /aih/draw-session``        → crée la session éphémère
+        (``{name?, mode?, settings?, w?, h?}`` → ``{token, ttl, ...}``) ;
+      * ``GET    /aih/draw-session/{token}`` → état pour le polling de la node
+        (``pending`` / ``done`` / ``expired``) + la cible et les settings ;
+      * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic) ;
+      * ``GET    /aih/draw/{token}``        → la PAGE de dessin (HTML sous CSP
+        stricte, ``no-store``) ; ``?l=en`` pour l'anglais ;
+      * ``POST   /aih/draw/{token}``        → le PNG du téléphone (multipart
+        ``data``) : le NOM vient de la SESSION (jamais du client), magie PNG,
+        plafond d'octets, conversion si les dimensions diffèrent de la cible,
+        écriture ATOMIQUE, session consommée (usage unique → 2e envoi = 410).
+
+    Le registre (jetons, TTL borné, purge, borne mémoire) vit dans
+    ``aih/phone_draw.py`` ; la page dans ``aih/phone_draw_page.py``.
+    """
+    from aih import node_image, phone_draw, phone_draw_page
+
+    #: Les 6 réglages de résolution (les 5 widgets repris de la v2 + le ratio).
+    RESOLUTION_FIELDS = tuple(node_image.RESOLUTION_WIDGETS) + ("aspect_ratio",)
+
+    def _json_error(message, status, extra=None):
+        """Erreur JSON du groupe : jamais de corps mis en cache."""
+        body = {"error": message}
+        if extra:
+            body.update(extra)
+        return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
+
+    def _page(html_body, status):
+        """Réponse HTML (page OU page d'erreur) : toujours les en-têtes durcis."""
+        return web.Response(
+            text=html_body,
+            status=status,
+            content_type="text/html",
+            charset="utf-8",
+            headers=phone_draw_page.page_headers(),
+        )
+
+    # ── 1. Création de la session de dessin ─────────────────────────
+    @r.post("/aih/draw-session")
+    async def aih_draw_session_create_route(request):
+        """Ouvre une session éphémère pour la node (jeton à usage unique)."""
+        try:
+            body = await request.json()
+        except Exception:
+            return _json_error("corps JSON invalide", 400)
+        if not isinstance(body, dict):
+            return _json_error("corps JSON invalide", 400)
+
+        raw_settings = body.get("settings")
+        try:
+            if isinstance(raw_settings, dict) and raw_settings:
+                # SOURCE UNIQUE de la cible : les réglages de résolution, jamais
+                # un couple w/h dicté par le client (le front n'a pas de formule).
+                settings = node_image.parse_resolution_params(raw_settings)
+                width, height = node_image.target_size(**settings)
+            else:
+                settings = node_image.parse_resolution_params({})
+                width, height = node_image.parse_target_size(body.get("w"), body.get("h"))
+            mode = node_image.parse_resize_mode(body.get("mode"))
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+
+        name = str(body.get("name") or "").strip()
+        if name:
+            try:
+                node_image.validate_name(name)
+            except node_image.NodeImageError as exc:
+                return _json_error(str(exc), exc.code)
+        else:
+            name = phone_draw.new_name()
+
+        record = phone_draw.REGISTRY.create(
+            name=name, width=width, height=height, mode=mode, settings=settings
+        )
+        return web.json_response(
+            {
+                "token": record["token"],
+                "ttl": record["remaining"],
+                "expires": record["expires"],
+                "name": record["name"],
+                "width": record["width"],
+                "height": record["height"],
+                "mode": record["mode"],
+                "settings": record["settings"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # ── 2. État de la session (polling de la node) ────────────────────
+    @r.get("/aih/draw-session/{token}")
+    async def aih_draw_session_get_route(request):
+        """État de la session : ``pending`` / ``done`` / ``expired`` (+ cible)."""
+        record = phone_draw.REGISTRY.get(request.match_info.get("token", ""))
+        if record is None:
+            return _json_error("session de dessin introuvable", 404)
+        return web.json_response(record, headers={"Cache-Control": "no-store"})
+
+    # ── 3. Abandon de la session (re-clic sur la node) ─────────────────
+    @r.delete("/aih/draw-session/{token}")
+    async def aih_draw_session_delete_route(request):
+        """Jette le jeton (200 ; ``deleted`` dit s'il existait encore)."""
+        deleted = phone_draw.REGISTRY.delete(request.match_info.get("token", ""))
+        return web.json_response({"deleted": deleted}, headers={"Cache-Control": "no-store"})
+
+    # ── 4. La page de dessin (téléphone) ─────────────────────────────
+    @r.get("/aih/draw/{token}")
+    async def aih_draw_page_route(request):
+        """Page de dessin du téléphone (HTML autonome, CSP stricte, no-store)."""
+        lang = phone_draw_page.normalize_lang(request.query.get("l"))
+        labels = phone_draw_page.strings(lang)
+        record = phone_draw.REGISTRY.get(request.match_info.get("token", ""))
+        if record is None:
+            return _page(
+                phone_draw_page.render_message_page(
+                    labels["page.invalidTitle"], labels["page.invalid"], lang
+                ),
+                404,
+            )
+        if record["state"] == phone_draw.STATE_DONE:
+            return _page(
+                phone_draw_page.render_message_page(
+                    labels["page.usedTitle"], labels["page.usedBody"], lang
+                ),
+                410,
+            )
+        if record["state"] != phone_draw.STATE_PENDING:
+            return _page(
+                phone_draw_page.render_message_page(
+                    labels["page.expiredTitle"], labels["page.expiredBody"], lang
+                ),
+                410,
+            )
+        return _page(phone_draw_page.render_draw_page(record, lang), 200)
+
+    # ── 5. Envoi du dessin (multipart, usage unique) ──────────────────
+    @r.post("/aih/draw/{token}")
+    async def aih_draw_post_route(request):
+        """Reçoit le PNG du téléphone et l'écrit sous le nom DE LA SESSION."""
+        token = request.match_info.get("token", "")
+        record = phone_draw.REGISTRY.get(token)
+        if record is None:
+            return _json_error("session de dessin introuvable", 404, {"state": "missing"})
+        if record["state"] == phone_draw.STATE_DONE:
+            return _json_error(
+                "ce lien de dessin a déjà été utilisé", 410, {"state": phone_draw.STATE_DONE}
+            )
+        if record["state"] != phone_draw.STATE_PENDING:
+            return _json_error(
+                "cette session de dessin a expiré", 410, {"state": phone_draw.STATE_EXPIRED}
+            )
+
+        content_type = (request.content_type or "").lower()
+        if not content_type.startswith("multipart/"):
+            return _json_error("multipart/form-data attendu", 400)
+        limit = node_image.max_bytes()
+        fields = {}
+        payload = bytearray()
+        try:
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "data":
+                    while True:
+                        chunk = await part.read_chunk(64 * 1024)
+                        if not chunk:
+                            break
+                        if len(payload) + len(chunk) > limit:
+                            raise node_image.ImageTooLarge(
+                                f"image trop volumineuse (maximum {limit} octets)"
+                            )
+                        payload.extend(chunk)
+                else:
+                    # Champs texte bornés (réglages de résolution du dessin) :
+                    # jamais de lecture non bornée d'un corps venu du téléphone.
+                    raw = bytearray()
+                    while True:
+                        chunk = await part.read_chunk(1024)
+                        if not chunk:
+                            break
+                        raw.extend(chunk)
+                        if len(raw) > 4096:
+                            raise node_image.NodeImageError(
+                                f"champ '{part.name}' trop long"
+                            )
+                    fields[part.name] = raw.decode("utf-8", "replace").strip()
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        except Exception as exc:
+            logging.exception("[AIH-PhoneDraw] corps multipart illisible")
+            return _json_error(f"corps multipart illisible : {exc}", 400)
+
+        # ⚠️ Le NOM vient de la SESSION : un champ « name » envoyé par le client
+        # est IGNORÉ (aucun chemin dicté par le téléphone).
+        name = record["name"]
+        try:
+            path = node_image.path_for(name)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        if not payload:
+            return _json_error("aucune image reçue (champ 'data' vide)", 400)
+
+        try:
+            # Les réglages choisis sur le téléphone font foi (le formulaire de
+            # la page les envoie tous) ; sinon la cible de la session.
+            if any(key in fields for key in RESOLUTION_FIELDS):
+                settings = node_image.parse_resolution_params(fields)
+                width, height = node_image.target_size(**settings)
+            else:
+                settings = dict(record["settings"])
+                width, height = int(record["width"]), int(record["height"])
+            mode = node_image.parse_resize_mode(record["mode"])
+
+            data = bytes(payload)
+            node_image.check_png_magic(data)
+            image = node_image.load_image_bytes(data)
+            if image.size != (width, height):
+                image = node_image.convert(image, width, height, mode)
+                data = node_image.png_bytes(image)
+
+            node_image.write_atomic(path, data)
+            info = node_image.stat_info(path)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        except Exception as exc:
+            logging.exception("[AIH-PhoneDraw] écriture impossible : %s", name)
+            return _json_error(f"écriture impossible : {exc}", 500)
+
+        done = phone_draw.REGISTRY.mark_done(
+            token,
+            rev=info["rev"],
+            width=info["width"],
+            height=info["height"],
+            settings=settings,
+        )
+        if done is None:  # course : une autre requête a consommé la session
+            return _json_error(
+                "ce lien de dessin a déjà été utilisé", 410, {"state": phone_draw.STATE_DONE}
+            )
+        return web.json_response(
+            {
+                "name": name,
+                "rev": info["rev"],
+                "width": info["width"],
+                "height": info["height"],
+                "mtime": info["mtime"],
+                "mode": mode,
+                "settings": settings,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return 5
+
+
 def register(server_routes):
     """Enregistre toutes les routes AIH sur l'objet routes du PromptServer.
 
@@ -3282,6 +3551,7 @@ def register(server_routes):
     _safe("mcp", _register_mcp_group, r)
     _safe("minipaint", _register_minipaint_group, r)
     _safe("node-image", _register_node_image_group, r)
+    _safe("phone-draw", _register_phone_draw_group, r)
     if _safe("local", _register_local_group, r):
         # Comportement d'origine de la source : le moteur de synchronisation
         # daemon du mode miroir démarre avec le chargement des routes local.

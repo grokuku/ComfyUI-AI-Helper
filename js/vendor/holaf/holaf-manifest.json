@@ -20,5 +20,10 @@
   "statusline": "0.1.0",
   "error": "0.1.0",
   "chatcomposer": "0.1.0",
-  "chatblock": "0.1.0"
+  "chatblock": "0.1.0",
+  "qrcode": {
+    "version": "0.1.0",
+    "sha256": "f24348482539cc3bc05872c8fce37eeba5d9d6b3ce697afb40358da09b9e4cc6",
+    "file": "holaf-qrcode.js"
+  }
 }

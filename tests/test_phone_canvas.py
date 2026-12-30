@@ -1,0 +1,1291 @@
+# Copyright (C) Holaf — ComfyUI-AI-Helper.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Node autonome « AIH Phone Canvas » (nodes/holaf_phone_canvas.py) : clone de
+# AIHImageCanvas où le dessin se fait SUR LE TÉLÉPHONE via un QR code.
+#
+# Ce que ce fichier verrouille :
+#   1. REGISTRE : une seule clé ``AIHPhoneCanvas``, display « AIH Phone Canvas »
+#      (unique), aucun alias legacy, ``IS_CHANGED`` classmethod ;
+#   2. PARITÉ avec AIHImageCanvas : INPUT_TYPES identiques, IS_CHANGED égal pour
+#      les mêmes entrées (calcul PARTAGÉ ``node_image.state_fingerprint``),
+#      execute() rend les MÊMES tenseurs pour le même fichier ;
+#   3. EXÉCUTION : IMAGE/MASK (1-alpha ; fond transparent → masque), erreur
+#      claire si le dessin manque, conversion EN MÉMOIRE, jamais d'écriture ;
+#   4. REGISTRE DE SESSIONS (aih/phone_draw.py) : jeton imprévisible, TTL borné,
+#      usage unique, expiration paresseuse + grâce, borne de 64 entrées ;
+#   5. ROUTES (/aih/draw-session, /aih/draw/{token}) : création, polling,
+#      suppression, page HTML sous CSP, envoi multipart — nom IMPOSÉ par la
+#      session, magie PNG, plafond d'octets, conversion à la cible, 2e envoi
+#      = 410, session expirée = 410, jeton inconnu = 404 ;
+#   6. RÉSOLUTION côté téléphone : la page expose les listes d'options de
+#      ``node_image.resolution_input_specs()`` / ``ratio_options()`` (aucune
+#      valeur recopiée) et la cible vient de ``node_image.target_size`` ;
+#   7. CONTRAT : aucun mot interdit de ``tests/test_no_password.py`` dans les
+#      nouveaux fichiers, aucune garde d'auth ;
+#   8. i18n : clés ``pc.*`` FR/EN à parité STRICTE (aih_strings.js) + libellés
+#      de la page FR/EN à parité stricte, aucun emoji ;
+#   9. RÉPARATION DE WORKFLOW : le DOM widget ``aih_phone_canvas_ui`` n'est PAS
+#      un résidu legacy, et le front ne recopie aucune formule.
+#
+# Usage : PYTHON=/projects/AI-Helper/.venv/bin/python ./run_tests.sh
+#         pytest tests/test_phone_canvas.py
+
+import ast
+import asyncio
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+PACKAGE_DIR = Path(__file__).resolve().parent.parent
+NODES_DIR = PACKAGE_DIR / "nodes"
+if str(PACKAGE_DIR) not in sys.path:
+    sys.path.insert(0, str(PACKAGE_DIR))
+if str(NODES_DIR) not in sys.path:
+    sys.path.insert(0, str(NODES_DIR))
+
+
+# ── torch / folder_paths : absents du venv de dev (import HORS ComfyUI) ────
+# Même mécanique que tests/test_image_canvas.py : stubs MINIMAUX posés le temps
+# de l'import, puis RETIRÉS de sys.modules (un faux ``torch`` laissé en place
+# ferait croire aux autres fichiers de tests que le vrai est disponible).
+_STUBBED = []
+_ADDED_ATTRS = []
+
+
+def _fake_torch_attrs():
+    """Attributs minimaux d'un faux ``torch`` (tenseurs simulés par numpy)."""
+    import numpy as _np
+
+    class _FakeTensor:
+        """Tenseur factice : enveloppe numpy (unsqueeze / shape / valeurs)."""
+
+        def __init__(self, array=None):
+            if array is None:
+                self._array = None
+                self.shape = ()
+                self.ndim = 0
+            else:
+                self._array = _np.asarray(array)
+                self.shape = self._array.shape
+                self.ndim = self._array.ndim
+
+        def unsqueeze(self, dim):
+            return _FakeTensor(_np.expand_dims(self._array, dim))
+
+        def numpy(self):
+            return self._array
+
+        def __getitem__(self, item):
+            return _FakeTensor(self._array[item])
+
+    return {
+        "Tensor": _FakeTensor,
+        "from_numpy": lambda array: _FakeTensor(array),
+        "zeros": lambda shape, **kwargs: _FakeTensor(_np.zeros(shape, dtype=_np.float32)),
+    }
+
+
+def _fake_folder_paths_attrs():
+    return {
+        "get_output_directory": lambda: "/tmp/comfy-output",
+        "get_input_directory": lambda: "/tmp/comfy-input",
+        "get_temp_directory": lambda: "/tmp/comfy-temp",
+        "base_path": "/tmp/comfy",
+    }
+
+
+def _install_stub(name):
+    """Installe (ou COMPLÈTE) un stub JETABLE ``torch`` / ``folder_paths``."""
+    module = sys.modules.get(name)
+    if module is None:
+        try:
+            __import__(name)
+            return
+        except ImportError:
+            pass
+        module = types.ModuleType(name)
+        sys.modules[name] = module
+        _STUBBED.append(name)
+    attrs = _fake_torch_attrs() if name == "torch" else _fake_folder_paths_attrs()
+    for attr, value in attrs.items():
+        if not hasattr(module, attr):
+            setattr(module, attr, value)
+            _ADDED_ATTRS.append((module, attr))
+
+
+def _load_pack_modules():
+    """Importe les modules du pack (stubs torch/folder_paths JETABLES)."""
+    import importlib
+
+    _install_stub("torch")
+    _install_stub("folder_paths")
+    stub_torch = sys.modules["torch"]
+    restore = []
+    # Un module du pack DÉJÀ importé par un autre fichier de tests garde une
+    # référence à un stub ``torch`` antérieur (que ce fichier a ensuite dépouillé
+    # en sortant) : on le rebranche sur le nôtre le temps du test, sinon
+    # ``torch.from_numpy`` manquerait dans ``execute()``.
+    for name in (
+        "holaf_node_helpers",
+        "nodes.holaf_node_helpers",
+        "holaf_image_canvas",
+        "nodes.holaf_image_canvas",
+        "holaf_phone_canvas",
+        "nodes.holaf_phone_canvas",
+    ):
+        module = sys.modules.get(name)
+        if module is not None and getattr(module, "torch", None) is not stub_torch \
+                and hasattr(module, "torch"):
+            restore.append((module, module.torch))
+            module.torch = stub_torch
+    try:
+        modules = {
+            "node_image": importlib.import_module("aih.node_image"),
+            "routes": importlib.import_module("aih.routes"),
+            "phone_draw": importlib.import_module("aih.phone_draw"),
+            "phone_draw_page": importlib.import_module("aih.phone_draw_page"),
+            "preset_v2": importlib.import_module("nodes.holaf_resolution_preset_v2"),
+            "canvas_node": importlib.import_module("nodes.holaf_image_canvas"),
+            "phone_node": importlib.import_module("nodes.holaf_phone_canvas"),
+        }
+    finally:
+        for name in _STUBBED:
+            sys.modules.pop(name, None)
+        _STUBBED.clear()
+
+    def _restore():
+        for module, previous in restore:
+            module.torch = previous
+        # Un stub encore référencé par un module du pack (ex. un node importé
+        # PLUS TÔT dans ce process) doit rester FONCTIONNEL : on ne dépouille
+        # ses attributs que s'il n'est plus référencé nulle part. Sinon le
+        # fichier de tests suivant (test_image_canvas.py) hériterait d'un faux
+        # ``torch`` vidé de ``from_numpy``.
+        referenced = set()
+        for module in list(sys.modules.values()):
+            stub = getattr(module, "torch", None)
+            if stub is not None:
+                referenced.add(id(stub))
+        for module, attr in _ADDED_ATTRS:
+            if id(module) in referenced:
+                continue
+            try:
+                delattr(module, attr)
+            except AttributeError:  # pragma: no cover - déjà retiré
+                pass
+        _ADDED_ATTRS.clear()
+
+    modules["_restore"] = _restore
+    return modules
+
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+pytest.importorskip("aiohttp")
+from aiohttp import FormData, web  # noqa: E402
+from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
+
+import holaf_user_paths  # noqa: E402
+from aih import repair_workflow as RW  # noqa: E402
+
+# Remplis par la fixture de module ci-dessous (jamais à l'import du fichier).
+NI = None
+NODE = None
+CANVAS = None
+V2 = None
+PD = None
+PAGE = None
+aih_routes = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _pack_modules():
+    """Charge les modules du pack une seule fois (stubs retirés aussitôt)."""
+    global NI, NODE, CANVAS, V2, PD, PAGE, aih_routes
+    modules = _load_pack_modules()
+    NI = modules["node_image"]
+    aih_routes = modules["routes"]
+    PD = modules["phone_draw"]
+    PAGE = modules["phone_draw_page"]
+    V2 = modules["preset_v2"]
+    CANVAS = modules["canvas_node"]
+    NODE = modules["phone_node"]
+    try:
+        yield modules
+    finally:
+        modules["_restore"]()
+
+
+# ── Isolation : RIEN n'est écrit dans le pack ────────────────────────────
+
+@pytest.fixture()
+def user_root(tmp_path, monkeypatch):
+    """Racine utilisateur ISOLÉE (AIH_USER_ROOT) — aucun fichier dans le pack."""
+    monkeypatch.setenv("AIH_USER_ROOT", str(tmp_path))
+    monkeypatch.delenv("AIH_SKIP_USER_MIGRATION", raising=False)
+    monkeypatch.setattr(holaf_user_paths, "PACK_ROOT", str(tmp_path / "pack"))
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def clean_registry():
+    """Registre de sessions VIDE avant et après chaque test (état global)."""
+    PD.reset()
+    try:
+        yield
+    finally:
+        PD.reset()
+
+
+def _png_bytes(width, height, color=(10, 20, 30), mode="RGB", alpha=None):
+    fill = color if alpha is None else tuple(color) + (alpha,)
+    image = Image.new(mode, (width, height), fill)
+    return NI.png_bytes(image)
+
+
+def _decode(data):
+    return Image.open(io.BytesIO(data))
+
+
+# ══════════════════ 1. Registre ComfyUI ══════════════════════════════════
+
+class TestRegistration:
+    def test_one_key_one_file(self):
+        assert NODE.NODE_CLASS_MAPPINGS == {"AIHPhoneCanvas": NODE.AIHPhoneCanvas}
+        assert NODE.NODE_DISPLAY_NAME_MAPPINGS == {"AIHPhoneCanvas": "AIH Phone Canvas"}
+
+    def test_display_name_is_unique_in_the_pack(self):
+        registrations = {}
+        for path in sorted(NODES_DIR.glob("*.py")):
+            if path.name.startswith("__"):
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "NODE_DISPLAY_NAME_MAPPINGS" not in source:
+                continue
+            tree = ast.parse(source)
+            for node in tree.body:
+                if not isinstance(node, ast.Assign):
+                    continue
+                if not any(getattr(t, "id", None) == "NODE_DISPLAY_NAME_MAPPINGS"
+                           for t in node.targets):
+                    continue
+                if not isinstance(node.value, ast.Dict):
+                    continue
+                for key, value in zip(node.value.keys, node.value.values):
+                    if isinstance(key, ast.Constant) and isinstance(value, ast.Constant):
+                        registrations.setdefault(value.value, []).append(key.value)
+        assert registrations["AIH Phone Canvas"] == ["AIHPhoneCanvas"]
+
+    def test_no_legacy_alias(self):
+        source = (PACKAGE_DIR / "tests" / "test_node_registration_unique.py").read_text(
+            encoding="utf-8")
+        assert '"AIHPhoneCanvas"' not in source
+        assert not any(key.startswith("HolafPhone") for key in NODE.NODE_CLASS_MAPPINGS)
+
+    def test_category_and_outputs(self):
+        cls = NODE.AIHPhoneCanvas
+        assert cls.CATEGORY == "AIH/Image"
+        assert cls.RETURN_TYPES == ("IMAGE", "MASK")
+        assert cls.RETURN_NAMES == ("image", "mask")
+        assert cls.OUTPUT_NODE is False
+        assert cls.FUNCTION == "execute"
+        assert callable(getattr(cls, "execute"))
+        # DESCRIPTION en français, côté utilisateur ComfyUI.
+        assert "téléphone" in cls.DESCRIPTION.lower()
+        assert "galerie" in cls.DESCRIPTION.lower()
+
+    def test_every_class_hook_is_a_classmethod(self):
+        source = (NODES_DIR / "holaf_phone_canvas.py").read_text(encoding="utf-8")
+        cls_node = next(
+            node for node in ast.parse(source).body
+            if isinstance(node, ast.ClassDef) and node.name == "AIHPhoneCanvas"
+        )
+        hooks = [
+            node for node in cls_node.body
+            if isinstance(node, ast.FunctionDef) and node.name == "IS_CHANGED"
+        ]
+        assert len(hooks) == 1
+        decorators = [d.id for d in hooks[0].decorator_list if isinstance(d, ast.Name)]
+        assert "classmethod" in decorators
+
+
+# ══════════════════ 2. Parité avec AIHImageCanvas ═══════════════════════
+
+class TestParityWithCanvas:
+    def test_input_types_are_identical(self):
+        ours = NODE.AIHPhoneCanvas.INPUT_TYPES()
+        theirs = CANVAS.AIHImageCanvas.INPUT_TYPES()
+        assert ours == theirs, "les deux nodes doivent exposer les MÊMES widgets"
+
+    def test_aspect_ratio_has_no_random(self):
+        spec = NODE.AIHPhoneCanvas.INPUT_TYPES()["required"]["aspect_ratio"]
+        assert spec[0] == ["9:16", "2:3", "3:4", "4:5", "1:1"]
+        assert "Random" not in spec[0]
+
+    def test_parameters_match_the_canvas(self):
+        import inspect
+
+        ours = list(inspect.signature(NODE.AIHPhoneCanvas.execute).parameters)
+        theirs = list(inspect.signature(CANVAS.AIHImageCanvas.execute).parameters)
+        assert ours == theirs
+        ours_changed = list(inspect.signature(
+            NODE.AIHPhoneCanvas.IS_CHANGED.__func__).parameters)
+        theirs_changed = list(inspect.signature(
+            CANVAS.AIHImageCanvas.IS_CHANGED.__func__).parameters)
+        assert ours_changed == theirs_changed
+
+    def test_state_fingerprint_is_shared(self, user_root):
+        """Le calcul vit dans node_image (source unique) et sert LES DEUX nodes."""
+        assert hasattr(NI, "state_fingerprint")
+        assert "state_fingerprint" in (NODES_DIR / "holaf_image_canvas.py").read_text(
+            encoding="utf-8")
+        assert "state_fingerprint" in (NODES_DIR / "holaf_phone_canvas.py").read_text(
+            encoding="utf-8")
+
+    def test_is_changed_equal_to_the_canvas(self, user_root):
+        """Même empreinte pour les mêmes entrées — y compris fichier absent."""
+        width, height = NI.target_size("SDXL", False, 2.5, 16, "3:4", False)
+        args_missing = ("SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_absent.png", 0)
+        assert NODE.AIHPhoneCanvas.IS_CHANGED(*args_missing) == (
+            CANVAS.AIHImageCanvas.IS_CHANGED(*args_missing))
+        NI.write_atomic(NI.path_for("img_commun.png"),
+                        _png_bytes(width, height, (12, 34, 56)))
+        args = ("SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_commun.png", 3)
+        assert NODE.AIHPhoneCanvas.IS_CHANGED(*args) == CANVAS.AIHImageCanvas.IS_CHANGED(*args)
+        assert NODE.AIHPhoneCanvas.IS_CHANGED(*args) != NODE.AIHPhoneCanvas.IS_CHANGED(
+            *args[:-1], 4)
+        assert NODE.AIHPhoneCanvas.IS_CHANGED(
+            "SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_absent.png", 0
+        ).endswith("-missing")
+
+    def test_execute_renders_the_same_tensors(self, user_root):
+        width, height = NI.target_size("SDXL", False, 2.5, 16, "3:4", False)
+        NI.write_atomic(NI.path_for("img_parite.png"),
+                        _png_bytes(width, height, (200, 100, 50), mode="RGBA", alpha=128))
+        args = ("SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_parite.png", 0)
+        phone_image, phone_mask = NODE.AIHPhoneCanvas().execute(*args)
+        canvas_image, canvas_mask = CANVAS.AIHImageCanvas().execute(*args)
+        assert np.array_equal(phone_image.numpy(), canvas_image.numpy())
+        assert np.array_equal(phone_mask.numpy(), canvas_mask.numpy())
+
+
+# ══════════════════ 3. Exécution de la node ═════════════════════════════
+
+class TestNodeExecution:
+    @staticmethod
+    def _write(name, width, height, color=(10, 20, 30), alpha=None):
+        mode = "RGBA" if alpha is not None else "RGB"
+        path = NI.path_for(name)
+        NI.write_atomic(path, _png_bytes(width, height, color, mode=mode, alpha=alpha))
+        return path
+
+    def test_tensor_shape_and_values(self, user_root):
+        width, height = NI.target_size("SDXL", False, 2.5, 16, "3:4", False)
+        self._write("img_ok.png", width, height, (51, 102, 153))
+        image, mask = NODE.AIHPhoneCanvas().execute(
+            "SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_ok.png", 0)
+        assert image.shape == (1, height, width, 3)
+        assert image.numpy().dtype == np.float32
+        assert image.numpy()[0, 0, 0] == pytest.approx(
+            [51 / 255, 102 / 255, 153 / 255], abs=1e-6)
+        assert mask.shape == (1, height, width)
+        assert float(mask.numpy().sum()) == 0.0, "sans alpha : MASK nul"
+
+    def test_transparent_background_becomes_the_mask(self, user_root):
+        """Fond TRANSPARENT (défaut de la page) → MASK = 1 - alpha."""
+        width, height = NI.target_size("SDXL", False, 2.5, 16, "3:4", False)
+        self._write("img_transp.png", width, height, (0, 0, 0), alpha=0)
+        _image, mask = NODE.AIHPhoneCanvas().execute(
+            "SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_transp.png", 0)
+        assert float(mask.numpy()[0, 0, 0]) == pytest.approx(1.0, abs=1e-5)
+
+    def test_missing_drawing_raises_a_clear_error(self, user_root):
+        with pytest.raises(ValueError) as excinfo:
+            NODE.AIHPhoneCanvas().execute(
+                "SDXL", False, 2.5, 16, "3:4", False, "letterbox", "", 0)
+        assert str(excinfo.value) == NODE.NO_IMAGE_MESSAGE
+        assert "phone" in NODE.NO_IMAGE_MESSAGE.lower()
+        with pytest.raises(ValueError) as excinfo2:
+            NODE.AIHPhoneCanvas().execute(
+                "SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_absent.png", 0)
+        assert str(excinfo2.value) == NODE.NO_IMAGE_MESSAGE
+
+    def test_invalid_name_raises_value_error(self, user_root):
+        with pytest.raises(ValueError) as excinfo:
+            NODE.AIHPhoneCanvas().execute(
+                "SDXL", False, 2.5, 16, "3:4", False, "letterbox", "../evil.png", 0)
+        assert "invalid image_file" in str(excinfo.value)
+
+    def test_converts_in_memory_without_writing(self, user_root):
+        width, height = NI.target_size("SDXL", False, 2.5, 16, "3:4", False)
+        path = self._write("img_petit.png", 32, 32, (200, 10, 10))
+        before = Path(path).read_bytes()
+        image, _mask = NODE.AIHPhoneCanvas().execute(
+            "SDXL", False, 2.5, 16, "3:4", False, "letterbox", "img_petit.png", 0)
+        assert image.shape == (1, height, width, 3)
+        assert image.numpy()[0, 0, 0].sum() == 0.0          # barre noire (letterbox)
+        assert Path(path).read_bytes() == before, "execute() n'écrit JAMAIS"
+        assert sorted(os.listdir(NI.node_images_dir())) == ["img_petit.png"]
+
+
+# ══════════════════ 4. Registre des sessions ════════════════════════════
+
+SETTINGS_DEFAULT = {
+    "model_type": "SDXL",
+    "use_hd": False,
+    "megapixels": 2.5,
+    "multiple_of": 16,
+    "aspect_ratio": "3:4",
+    "orientation": False,
+}
+
+
+class TestSessionRegistry:
+    def test_token_is_random_and_urlsafe(self):
+        first = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
+        second = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
+        assert first["token"] != second["token"]
+        assert len(first["token"]) >= 20
+        assert re.fullmatch(r"[A-Za-z0-9_\-]+", first["token"])
+        assert first["state"] == PD.STATE_PENDING
+
+    def test_ttl_default_and_env_bounds(self, monkeypatch):
+        monkeypatch.delenv(PD.ENV_TTL, raising=False)
+        assert PD.ttl_seconds() == 900
+        monkeypatch.setenv(PD.ENV_TTL, "120")
+        assert PD.ttl_seconds() == 120
+        monkeypatch.setenv(PD.ENV_TTL, "n'importe quoi")
+        assert PD.ttl_seconds() == PD.DEFAULT_TTL
+        monkeypatch.setenv(PD.ENV_TTL, "1")
+        assert PD.ttl_seconds() == PD.MIN_TTL
+        monkeypatch.setenv(PD.ENV_TTL, "999999")
+        assert PD.ttl_seconds() == PD.MAX_TTL
+
+    def test_expiry_is_lazy_then_purged_after_grace(self):
+        now = [1000.0]
+        PD.REGISTRY.clock = lambda: now[0]
+        record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT, ttl=60)
+        assert record["remaining"] == 60
+        now[0] += 59
+        assert PD.REGISTRY.get(record["token"])["state"] == PD.STATE_PENDING
+        now[0] += 2
+        expired = PD.REGISTRY.get(record["token"])
+        assert expired["state"] == PD.STATE_EXPIRED
+        assert expired["remaining"] == 0
+        # Grâce : la session répond encore « expired » au lieu de disparaître.
+        now[0] += PD.EXPIRED_GRACE
+        assert PD.REGISTRY.get(record["token"]) is None
+
+    def test_single_use(self):
+        record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
+        assert PD.REGISTRY.mark_done(record["token"], 5, 64, 64) is not None
+        assert PD.REGISTRY.get(record["token"])["state"] == PD.STATE_DONE
+        assert PD.REGISTRY.mark_done(record["token"], 6, 64, 64) is None, "usage unique"
+        assert PD.REGISTRY.get(record["token"])["rev"] == 5
+
+    def test_expired_session_cannot_be_consumed(self):
+        now = [2000.0]
+        PD.REGISTRY.clock = lambda: now[0]
+        record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT, ttl=30)
+        now[0] += 31
+        assert PD.REGISTRY.mark_done(record["token"], 1, 64, 64) is None
+
+    def test_registry_is_bounded(self):
+        for index in range(PD.MAX_SESSIONS + 10):
+            PD.REGISTRY.create("img_%d.png" % index, 64, 64, "letterbox", SETTINGS_DEFAULT)
+        assert len(PD.REGISTRY) == PD.MAX_SESSIONS
+
+    def test_delete_and_unknown_token(self):
+        record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
+        assert PD.REGISTRY.delete(record["token"]) is True
+        assert PD.REGISTRY.delete(record["token"]) is False
+        assert PD.REGISTRY.get(record["token"]) is None
+        assert PD.REGISTRY.get("") is None
+        assert PD.REGISTRY.get("jeton-inconnu") is None
+
+
+# ══════════════════ 5. Routes HTTP ══════════════════════════════════════
+
+class _Recorder:
+    """Reproduit ``_RecordingRoutes`` de aih/routes.py (get/post/delete)."""
+
+    def __init__(self, table, journal):
+        self._table = table
+        self._journal = journal
+
+    def get(self, path):
+        self._journal.append(("GET", path))
+        return self._table.get(path)
+
+    def post(self, path):
+        self._journal.append(("POST", path))
+        return self._table.post(path)
+
+    def delete(self, path):
+        self._journal.append(("DELETE", path))
+        return self._table.delete(path)
+
+
+def _build_app():
+    routes = web.RouteTableDef()
+    total = aih_routes._register_phone_draw_group(_Recorder(routes, []))
+    assert total == 5
+    application = web.Application()
+    application.add_routes(routes)
+    return application
+
+
+def _run(build_app, scenario):
+    async def runner():
+        client = TestClient(TestServer(build_app()))
+        await client.start_server()
+        try:
+            return await scenario(client)
+        finally:
+            await client.close()
+
+    return asyncio.run(runner())
+
+
+@pytest.fixture()
+def phone_app(user_root):
+    """Fabrique d'app (groupe « phone-draw » réel, stockage isolé).
+
+    ⚠️ Le fixture ne s'appelle PAS ``app`` (pytest-flask en réclame un).
+    """
+    return _build_app
+
+
+async def _create_session(client, **payload):
+    body = {"name": "img_dessin.png", "mode": "letterbox", "settings": dict(SETTINGS_DEFAULT)}
+    body.update(payload)
+    response = await client.post("/aih/draw-session", json=body)
+    return response, await response.json()
+
+
+def _post_draw(client, token, data, **fields):
+    form = FormData()
+    form.add_field("data", data, filename="drawing.png", content_type="image/png")
+    for key, value in fields.items():
+        form.add_field(key, str(value))
+    return client.post("/aih/draw/" + token, data=form)
+
+
+class TestRoutes:
+    def test_group_registers_five_routes(self):
+        routes = web.RouteTableDef()
+        journal = []
+        total = aih_routes._register_phone_draw_group(_Recorder(routes, journal))
+        assert total == 5
+        assert journal == [
+            ("POST", "/aih/draw-session"),
+            ("GET", "/aih/draw-session/{token}"),
+            ("DELETE", "/aih/draw-session/{token}"),
+            ("GET", "/aih/draw/{token}"),
+            ("POST", "/aih/draw/{token}"),
+        ]
+
+    def test_register_wires_the_group(self):
+        tree = ast.parse((PACKAGE_DIR / "aih" / "routes.py").read_text(encoding="utf-8"))
+        register = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "register"
+        )
+        calls = []
+        for node in ast.walk(register):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id == "_safe":
+                calls.append(tuple(a.value for a in node.args if isinstance(a, ast.Constant)))
+        assert ("phone-draw",) in calls
+
+    # ── Création de session ────────────────────────────────────────────
+    def test_create_session_returns_token_and_ttl(self, phone_app):
+        async def scenario(client):
+            response, payload = await _create_session(client)
+            return response.status, payload
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 200
+        assert payload["token"]
+        assert payload["ttl"] == PD.ttl_seconds()
+        assert payload["name"] == "img_dessin.png"
+        assert (payload["width"], payload["height"]) == NI.target_size(**SETTINGS_DEFAULT)
+        assert payload["settings"] == SETTINGS_DEFAULT
+
+    def test_create_session_generates_a_name_when_absent(self, phone_app):
+        async def scenario(client):
+            response, payload = await _create_session(client, name="")
+            return response.status, payload
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 200
+        assert NI.is_valid_name(payload["name"])
+
+    def test_create_session_refuses_an_invalid_name(self, phone_app):
+        async def scenario(client):
+            response, payload = await _create_session(client, name="../evil.png")
+            return response.status, payload
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 403
+        assert "refus" in payload["error"] or "invalide" in payload["error"]
+
+    def test_create_session_refuses_random_ratio(self, phone_app):
+        async def scenario(client):
+            settings = dict(SETTINGS_DEFAULT)
+            settings["aspect_ratio"] = "Random"
+            response, payload = await _create_session(client, settings=settings)
+            return response.status, payload
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 400
+        assert "aspect_ratio" in payload["error"]
+
+    def test_create_session_refuses_garbage(self, phone_app):
+        async def scenario(client):
+            bad_json = await client.post("/aih/draw-session", data=b"{oops",
+                                         headers={"Content-Type": "application/json"})
+            not_object = await client.post("/aih/draw-session", json=["a"])
+            bad_mode = await client.post("/aih/draw-session",
+                                         json={"mode": "stretch",
+                                               "settings": dict(SETTINGS_DEFAULT)})
+            return bad_json.status, not_object.status, bad_mode.status
+
+        assert _run(phone_app, scenario) == (400, 400, 400)
+
+    def test_create_session_accepts_explicit_size(self, phone_app):
+        """Sans ``settings``, un couple w/h valide est accepté (borné)."""
+        async def scenario(client):
+            ok = await client.post("/aih/draw-session", json={"w": 64, "h": 48})
+            too_big = await client.post("/aih/draw-session",
+                                        json={"w": NI.MAX_SIDE + 1, "h": 10})
+            missing = await client.post("/aih/draw-session", json={"name": "img_x.png"})
+            return (ok.status, await ok.json(), too_big.status, missing.status)
+
+        status, payload, too_big, missing = _run(phone_app, scenario)
+        assert status == 200
+        assert (payload["width"], payload["height"]) == (64, 48)
+        assert too_big == 400
+        assert missing == 400
+
+    def test_two_sessions_are_independent(self, phone_app):
+        async def scenario(client):
+            first = await _create_session(client, name="img_un.png")
+            second = await _create_session(client, name="img_deux.png")
+            _r1, one = first
+            _r2, two = second
+            await _post_draw(client, one["token"], _png_bytes(32, 32))
+            done_one = await client.get("/aih/draw-session/" + one["token"])
+            pending_two = await client.get("/aih/draw-session/" + two["token"])
+            return (one["token"], two["token"],
+                    (await done_one.json())["state"], (await pending_two.json())["state"])
+
+        token_one, token_two, state_one, state_two = _run(phone_app, scenario)
+        assert token_one != token_two
+        assert state_one == PD.STATE_DONE
+        assert state_two == PD.STATE_PENDING
+
+    # ── Polling de l'état ─────────────────────────────────────────────
+    def test_session_state_route(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw-session/" + created["token"])
+            return response.status, await response.json(), dict(response.headers)
+
+        status, payload, headers = _run(phone_app, scenario)
+        assert status == 200
+        assert payload["state"] == PD.STATE_PENDING
+        assert (payload["width"], payload["height"]) == NI.target_size(**SETTINGS_DEFAULT)
+        assert payload["remaining"] > 0
+        assert payload["settings"] == SETTINGS_DEFAULT
+        assert headers.get("Cache-Control") == "no-store"
+
+    def test_unknown_session_is_404(self, phone_app):
+        async def scenario(client):
+            response = await client.get("/aih/draw-session/inconnu")
+            return response.status, await response.json()
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 404
+        assert "introuvable" in payload["error"]
+
+    def test_expired_session_is_reported_as_expired(self, phone_app):
+        """TTL écoulé : la node lit ``expired`` (pas un 404 sec)."""
+        now = [5000.0]
+        PD.REGISTRY.clock = lambda: now[0]
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            now[0] += PD.ttl_seconds() + 1
+            response = await client.get("/aih/draw-session/" + created["token"])
+            return response.status, await response.json()
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 200
+        assert payload["state"] == PD.STATE_EXPIRED
+        assert payload["remaining"] == 0
+
+    def test_delete_session_then_404(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            first = await client.delete("/aih/draw-session/" + created["token"])
+            first_body = await first.json()
+            second = await client.delete("/aih/draw-session/" + created["token"])
+            state = await client.get("/aih/draw-session/" + created["token"])
+            return (first.status, first_body, (await second.json())["deleted"], state.status)
+
+        status, body, second_deleted, state_status = _run(phone_app, scenario)
+        assert status == 200
+        assert body == {"deleted": True}
+        assert second_deleted is False
+        assert state_status == 404
+
+    # ── La page de dessin ─────────────────────────────────────────────
+    def test_page_is_served_with_hardened_headers(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw/" + created["token"] + "?l=fr")
+            body = await response.text()
+            return response.status, dict(response.headers), body, created
+
+        status, headers, body, created = _run(phone_app, scenario)
+        assert status == 200
+        assert headers.get("Content-Type", "").startswith("text/html")
+        assert headers.get("Cache-Control") == "no-store"
+        assert headers.get("X-Robots-Tag") == "noindex"
+        assert headers.get("Referrer-Policy") == "no-referrer"
+        assert headers.get("X-Content-Type-Options") == "nosniff"
+        csp = headers.get("Content-Security-Policy", "")
+        for directive in ("default-src 'none'", "img-src data: blob:",
+                          "style-src 'unsafe-inline'", "script-src 'unsafe-inline'",
+                          "connect-src 'self'"):
+            assert directive in csp, f"CSP incomplète : {directive} manquant ({csp})"
+        assert created["token"] in body, "le jeton est injecté dans la page"
+
+    def test_page_contains_the_drawing_tools(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw/" + created["token"])
+            return await response.text()
+
+        body = _run(phone_app, scenario)
+        for needle in ('id="canvas"', 'id="tool-pen"', 'id="tool-eraser"',
+                       'id="stroke-color"', 'id="stroke-width"', 'id="bg-color"',
+                       'id="bg-transparent"', 'id="import"', 'accept="image/*"',
+                       'id="undo"', 'id="redo"', 'id="clear"', 'id="send"',
+                       'id="retry"', "setPointerCapture", "pointerdown",
+                       "destination-out", "toBlob"):
+            assert needle in body, f"la page doit contenir {needle}"
+        # Fond TRANSPARENT par défaut (checkbox cochée).
+        assert re.search(r'id="bg-transparent"[^>]*checked', body)
+        # Le quota d'octets du PNG est envoyé en multipart sous le champ "data".
+        assert 'form.append("data"' in body
+
+    def test_page_options_come_from_node_image(self, phone_app):
+        """MUTANT : un formulaire de ratio recopié en dur doit rougir."""
+        async def scenario(client):
+            settings = dict(SETTINGS_DEFAULT)
+            settings.update({"model_type": "Megapixels", "aspect_ratio": "9:16",
+                             "multiple_of": 32, "orientation": True})
+            _response, created = await _create_session(client, settings=settings)
+            response = await client.get("/aih/draw/" + created["token"] + "?l=fr")
+            return await response.text(), created
+
+        body, created = _run(phone_app, scenario)
+        specs = NI.resolution_input_specs()
+        expected_model = [str(v) for v in specs["model_type"][0]]
+        assert expected_model == [str(v) for v in
+                                  V2.HolafResolutionPresetV2.INPUT_TYPES()["required"]
+                                  ["model_type"][0]]
+        model_select = body.split('id="model_type">', 1)[1].split("</select>", 1)[0]
+        assert [m for m in re.findall(r'value="([^"]+)"', model_select)] == expected_model
+        aspect_select = body.split('id="aspect_ratio">', 1)[1].split("</select>", 1)[0]
+        assert re.findall(r'value="([^"]+)"', aspect_select) == list(NI.ratio_options())
+        multiple_select = body.split('id="multiple_of">', 1)[1].split("</select>", 1)[0]
+        assert re.findall(r'value="([^"]+)"', multiple_select) == [
+            str(v) for v in specs["multiple_of"][0]]
+        # Les valeurs courantes de la session sont sélectionnées.
+        assert re.search(r'<option value="9:16" selected>', aspect_select)
+        assert re.search(r'id="orientation"[^>]*checked', body)
+        # La cible affichée est celle de target_size (source unique).
+        width, height = NI.target_size(**created["settings"])
+        assert f"{width}×{height}" in body
+
+    def test_page_source_hardcodes_no_ratio_list(self):
+        source = (PACKAGE_DIR / "aih" / "phone_draw_page.py").read_text(encoding="utf-8")
+        for forbidden in ('"9:16"', '"4:5"', "[8, 16, 32, 64]", "1048576",
+                          "MASTER_RESOLUTIONS"):
+            assert forbidden not in source, f"{forbidden} recopié en dur dans la page"
+
+    def test_every_script_id_exists_in_the_page(self, phone_app):
+        """Chaque élément piloté par le script existe (aucun bouton mort)."""
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw/" + created["token"])
+            return await response.text()
+
+        body = _run(phone_app, scenario)
+        ids = set(re.findall(r'id="([^"]+)"', body))
+        used = set(re.findall(r'byId\("([^"]+)"\)', body))
+        used |= set(re.findall(r'control\("([^"]+)"\)', body))
+        assert used, "le script doit piloter des éléments par id"
+        assert used <= ids, f"ids absents du HTML : {sorted(used - ids)}"
+        # Chaque outil a un gestionnaire d'événement (bouton câblé).
+        for control in ('byId("tool-pen").addEventListener',
+                        'byId("tool-eraser").addEventListener',
+                        'byId("undo").addEventListener',
+                        'byId("redo").addEventListener',
+                        'byId("clear").addEventListener',
+                        'byId("send").addEventListener',
+                        'byId("retry").addEventListener',
+                        'byId("import").addEventListener'):
+            assert control in body, f"gestionnaire manquant : {control}"
+        # Les 6 réglages de résolution sont relus par le script (envoi + /size).
+        for name in ("model_type", "use_hd", "megapixels", "multiple_of",
+                     "aspect_ratio", "orientation"):
+            assert name in body
+
+    def test_page_script_runs_in_jsdom(self, tmp_path):
+        """Exécute le SCRIPT RÉEL de la page (harnais jsdom hors pack).
+
+        Le HTML est construit par Python : un harnais Node (jsdom + canvas
+        simulé) reçoit les pages rendues et vérifie le CÂBLAGE RÉEL des
+        outils (pinceau, gomme, couleur, épaisseur, fond, palette, import,
+        annuler/rétablir, résolution, envoi, page expirée).
+
+        SKIP explicite si ``node`` ou ``jsdom`` manque (comme la suite JS).
+        """
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node absent : le script de la page n'est pas exécuté")
+        session = {"token": "jeton-page-test", "width": 100, "height": 50,
+                   "remaining": 300, "settings": SETTINGS_DEFAULT}
+        draw_page = tmp_path / "page.html"
+        draw_page.write_text(PAGE.render_draw_page(session, "fr"), encoding="utf-8")
+        expired_session = dict(session, remaining=0)
+        expired_page = tmp_path / "expiree.html"
+        expired_page.write_text(PAGE.render_draw_page(expired_session, "fr"), encoding="utf-8")
+        harness = PACKAGE_DIR / "js" / "test_helpers" / "phone_draw_page_runtime.mjs"
+        proc = subprocess.run(
+            [node, str(harness), str(draw_page), str(expired_page)],
+            cwd=str(PACKAGE_DIR / "js"),
+            capture_output=True, text=True, timeout=180,
+        )
+        if proc.returncode == 2:
+            pytest.skip("jsdom absent : le script de la page n'est pas exécuté")
+        assert proc.returncode == 0, (
+            "le script de la page a échoué :\n" + (proc.stdout or "")[-3000:]
+            + (proc.stderr or "")[-1500:]
+        )
+
+    def test_page_is_in_english_with_l_en(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw/" + created["token"] + "?l=en")
+            return await response.text()
+
+        body = _run(phone_app, scenario)
+        assert 'lang="en"' in body
+        assert PAGE.STRINGS["en"]["page.heading"] in body
+
+    def test_page_unknown_token_is_404_html(self, phone_app):
+        async def scenario(client):
+            response = await client.get("/aih/draw/inconnu")
+            return response.status, dict(response.headers), await response.text()
+
+        status, headers, body = _run(phone_app, scenario)
+        assert status == 404
+        assert headers.get("Content-Type", "").startswith("text/html")
+        assert headers.get("Content-Security-Policy") == PAGE.PAGE_CSP
+        assert PAGE.STRINGS["fr"]["page.invalid"] in body
+
+    def test_page_expired_token_is_410_html(self, phone_app):
+        now = [9000.0]
+        PD.REGISTRY.clock = lambda: now[0]
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            now[0] += PD.ttl_seconds() + 1
+            response = await client.get("/aih/draw/" + created["token"])
+            return response.status, await response.text()
+
+        status, body = _run(phone_app, scenario)
+        assert status == 410
+        assert PAGE.STRINGS["fr"]["page.expiredBody"] in body
+
+    def test_page_used_token_is_410_html(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            await _post_draw(client, created["token"], _png_bytes(32, 32))
+            response = await client.get("/aih/draw/" + created["token"])
+            return response.status, await response.text()
+
+        status, body = _run(phone_app, scenario)
+        assert status == 410
+        assert PAGE.STRINGS["fr"]["page.usedBody"] in body
+
+    # ── Envoi du dessin ───────────────────────────────────────────────
+    def test_post_saves_under_the_session_name(self, phone_app, user_root):
+        """MUTANT : un nom envoyé par le client ne doit JAMAIS être retenu."""
+        width, height = NI.target_size(**SETTINGS_DEFAULT)
+
+        async def scenario(client):
+            _response, created = await _create_session(client, name="img_impose.png")
+            response = await _post_draw(
+                client, created["token"], _png_bytes(width, height, (20, 40, 60)),
+                name="../evil.png")
+            return response.status, await response.json(), created
+
+        status, payload, created = _run(phone_app, scenario)
+        assert status == 200
+        assert payload["name"] == "img_impose.png"
+        assert payload["rev"] > 0
+        assert (payload["width"], payload["height"]) == (width, height)
+        assert payload["settings"] == SETTINGS_DEFAULT
+        assert NI.exists("img_impose.png")
+        assert not (user_root / "evil.png").exists()
+        assert sorted(os.listdir(NI.node_images_dir())) == ["img_impose.png"]
+
+    def test_post_converts_to_the_phone_settings(self, phone_app):
+        """Les réglages du téléphone font foi : conversion à la cible."""
+        phone_settings = dict(SETTINGS_DEFAULT)
+        phone_settings.update({"aspect_ratio": "1:1", "model_type": "Megapixels",
+                               "megapixels": 0.25, "multiple_of": 64})
+        expected = NI.target_size(**phone_settings)
+        assert expected != NI.target_size(**SETTINGS_DEFAULT)
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await _post_draw(
+                client, created["token"], _png_bytes(64, 64, (200, 10, 10)),
+                model_type="Megapixels", use_hd="false", megapixels="0.25",
+                multiple_of="64", aspect_ratio="1:1", orientation="false")
+            payload = await response.json()
+            return response.status, payload, created
+
+        status, payload, created = _run(phone_app, scenario)
+        assert status == 200
+        assert (payload["width"], payload["height"]) == expected
+        assert payload["settings"]["aspect_ratio"] == "1:1"
+        stored = _decode(Path(NI.path_for("img_dessin.png")).read_bytes())
+        assert stored.size == expected
+        # La session porte le dessin ET les réglages retenus (pour la node).
+        state, settings = _run(phone_app, lambda client: _state_of(client, created["token"]))
+        assert state == PD.STATE_DONE
+        assert settings["aspect_ratio"] == "1:1"
+        assert settings["megapixels"] == 0.25
+
+    def test_post_second_time_is_410(self, phone_app):
+        """MUTANT : un jeton réutilisable (2e envoi accepté) doit rougir."""
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            first = await _post_draw(client, created["token"], _png_bytes(32, 32, (1, 2, 3)))
+            second = await _post_draw(client, created["token"], _png_bytes(32, 32, (9, 9, 9)))
+            return (first.status, second.status, await second.json(),
+                    _decode(Path(NI.path_for("img_dessin.png")).read_bytes()))
+
+        first, second, body, stored = _run(phone_app, scenario)
+        width, height = NI.target_size(**SETTINGS_DEFAULT)
+        assert first == 200
+        assert second == 410
+        assert body["state"] == PD.STATE_DONE
+        assert stored.getpixel((width // 2, height // 2)) == (1, 2, 3), (
+            "le 2e envoi ne doit RIEN écraser")
+
+    def test_post_after_expiry_is_410(self, phone_app):
+        now = [7000.0]
+        PD.REGISTRY.clock = lambda: now[0]
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            now[0] += PD.ttl_seconds() + 1
+            response = await _post_draw(client, created["token"], _png_bytes(32, 32))
+            return response.status, await response.json()
+
+        status, body = _run(phone_app, scenario)
+        assert status == 410
+        assert body["state"] == PD.STATE_EXPIRED
+        assert not NI.exists("img_dessin.png")
+
+    def test_post_unknown_token_is_404(self, phone_app):
+        async def scenario(client):
+            response = await _post_draw(client, "inconnu", _png_bytes(16, 16))
+            return response.status, await response.json()
+
+        status, body = _run(phone_app, scenario)
+        assert status == 404
+        assert body["state"] == "missing"
+
+    def test_post_rejects_a_non_png(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await _post_draw(client, created["token"], b"GIF89a-pas-un-png")
+            return response.status, await response.json(), created
+
+        status, body, created = _run(phone_app, scenario)
+        assert status == 400
+        assert "PNG" in body["error"]
+        assert not NI.exists("img_dessin.png")
+        # La session n'est PAS consommée par un envoi refusé.
+        assert _run(phone_app, lambda client: _state_of(client, created["token"]))[0] == (
+            PD.STATE_PENDING)
+
+    def test_post_rejects_empty_and_non_multipart(self, phone_app):
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            form = FormData()
+            form.add_field("data", b"", filename="vide.png", content_type="image/png")
+            empty = await client.post("/aih/draw/" + created["token"], data=form)
+            not_multipart = await client.post("/aih/draw/" + created["token"],
+                                              json={"data": "x"})
+            return empty.status, not_multipart.status
+
+        assert _run(phone_app, scenario) == (400, 400)
+
+    def test_post_413_above_the_cap(self, phone_app, monkeypatch):
+        monkeypatch.setenv(NI.ENV_MAX_BYTES, str(NI.MIN_MAX_BYTES))
+        noisy = Image.fromarray((np.random.rand(200, 200, 3) * 255).astype("uint8"), mode="RGB")
+        payload = NI.png_bytes(noisy)
+        assert len(payload) > NI.MIN_MAX_BYTES
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await _post_draw(client, created["token"], payload)
+            body = await response.json()
+            after = await client.get("/aih/draw-session/" + created["token"])
+            return response.status, body, (await after.json())["state"]
+
+        status, body, state = _run(phone_app, scenario)
+        assert status == 413
+        assert "volumineuse" in body["error"]
+        assert state == PD.STATE_PENDING
+        assert not NI.exists("img_dessin.png")
+
+    def test_post_keeps_the_session_mode(self, phone_app):
+        """``resize_mode`` de la node (``crop``) pilote la conversion."""
+        async def scenario(client):
+            _response, created = await _create_session(client, mode="crop")
+            response = await _post_draw(client, created["token"], _png_bytes(100, 50))
+            return response.status, await response.json()
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 200
+        assert payload["mode"] == "crop"
+        assert (payload["width"], payload["height"]) == NI.target_size(**SETTINGS_DEFAULT)
+
+    def test_post_accepts_a_missing_resolution_form(self, phone_app):
+        """Sans champ de résolution : la cible de la session s'applique."""
+        width, height = NI.target_size(**SETTINGS_DEFAULT)
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await _post_draw(client, created["token"], _png_bytes(32, 32))
+            return response.status, await response.json()
+
+        status, payload = _run(phone_app, scenario)
+        assert status == 200
+        assert (payload["width"], payload["height"]) == (width, height)
+
+
+async def _state_of(client, token):
+    """``(state, settings)`` de la session (helper asynchrone des scénarios)."""
+    response = await client.get("/aih/draw-session/" + token)
+    data = await response.json()
+    return data["state"], data["settings"]
+
+
+# ══════════════════ 6. Contrat « zéro mot de passe » ════════════════════
+
+#: Mots interdits par tests/test_no_password.py (le contrat vaut pour TOUT le
+#: code du pack, donc aussi pour les fichiers ajoutés par cette fonctionnalité).
+AUTH_TOKENS = (
+    "holaf_auth",
+    "require_auth",
+    "holaf_session",
+    "session_secret",
+    "ensureAuthenticated",
+    "expireSession",
+    "authFetch",
+    "postAuthenticated",
+    "withAuthRetry",
+    "HolafAuth",
+    "is_authenticated",
+    "/holaf/auth",
+    "password_hash",
+)
+
+NEW_FILES = (
+    "aih/phone_draw.py",
+    "aih/phone_draw_page.py",
+    "nodes/holaf_phone_canvas.py",
+    "js/holaf_phone_canvas.js",
+)
+
+
+class TestNoAuthContract:
+    @pytest.mark.parametrize("relpath", NEW_FILES)
+    def test_no_forbidden_auth_token(self, relpath):
+        text = (PACKAGE_DIR / relpath).read_text(encoding="utf-8", errors="replace")
+        for token in AUTH_TOKENS:
+            assert token not in text, f"{relpath}: mot interdit '{token}'"
+
+    def test_phone_draw_group_has_no_auth_guard(self):
+        """Balayage AST du groupe (aucun ``require_auth``/``guard``)."""
+        source = (PACKAGE_DIR / "aih" / "routes.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        group = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_register_phone_draw_group"
+        )
+        uses = []
+        for node in ast.walk(group):
+            if isinstance(node, ast.Attribute) and node.attr == "require_auth":
+                uses.append(node.attr)
+            if isinstance(node, ast.Name) and node.id in ("require_auth", "guard"):
+                uses.append(node.id)
+            if isinstance(node, ast.Name) and node.id == "holaf_auth":
+                uses.append(node.id)
+        assert uses == []
+
+    def test_session_token_is_the_only_key(self):
+        """Le jeton vient de ``secrets`` (aucun mot de passe, aucun cookie)."""
+        source = (PACKAGE_DIR / "aih" / "phone_draw.py").read_text(encoding="utf-8")
+        assert "secrets.token_urlsafe" in source
+        assert "set_cookie" not in source and "cookies" not in source
+
+
+# ══════════════════ 7. i18n FR/EN ════════════════════════════════════════
+
+EMOJI = re.compile(
+    "[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u2B00-\u2BFF]", re.UNICODE
+)
+
+#: Clés ``pc.*`` utilisées par le front de la node (parité STRICTE FR/EN).
+PC_KEYS = (
+    "pc.drawOnPhone", "pc.sessionStarting", "pc.sessionReady", "pc.sessionError",
+    "pc.qrAlt", "pc.qrUnavailable", "pc.shortCode", "pc.expiresIn",
+    "pc.expiredShort", "pc.expired", "pc.sessionGone", "pc.saved",
+    "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
+    "pc.sessionCancelled", "pc.pollError",
+)
+
+
+class TestI18n:
+    def test_pc_keys_have_fr_en_parity_without_emoji(self):
+        source = (PACKAGE_DIR / "js" / "aih_strings.js").read_text(encoding="utf-8")
+        for key in PC_KEYS:
+            occurrences = source.count('"%s"' % key)
+            assert occurrences == 2, f"clé {key} attendue une fois en FR ET une fois en EN"
+        fr_block = source.split("/* Phone Canvas")[1].split("/*")[0]
+        en_block = source.split("/* Phone Canvas")[2].split("/*")[0]
+        for key in PC_KEYS:
+            assert '"%s"' % key in fr_block, f"{key} manquante en FR"
+            assert '"%s"' % key in en_block, f"{key} manquante en EN"
+        assert not EMOJI.search(fr_block), "aucun emoji dans les libellés FR"
+        assert not EMOJI.search(en_block), "aucun emoji dans les libellés EN"
+        # Les libellés FR et EN diffèrent (vraie traduction).
+        fr_value = re.search(r'"pc.drawOnPhone": "([^"]*)"', fr_block).group(1)
+        en_value = re.search(r'"pc.drawOnPhone": "([^"]*)"', en_block).group(1)
+        assert fr_value != en_value
+
+    def test_every_pc_key_used_by_the_front_exists(self):
+        source = (PACKAGE_DIR / "js" / "holaf_phone_canvas.js").read_text(encoding="utf-8")
+        used = set(re.findall(r'"(pc\.[A-Za-z]+)"', source))
+        assert used, "le front doit utiliser les clés pc.*"
+        assert used <= set(PC_KEYS), f"clés pc.* utilisées hors liste : {used - set(PC_KEYS)}"
+
+    def test_page_strings_have_fr_en_parity(self):
+        fr = PAGE.STRINGS["fr"]
+        en = PAGE.STRINGS["en"]
+        assert set(fr) == set(en), "parité stricte des clés de la page"
+        for key in fr:
+            assert fr[key] and en[key], f"libellé vide pour {key}"
+            assert not EMOJI.search(fr[key]), f"emoji en FR pour {key}"
+            assert not EMOJI.search(en[key]), f"emoji en EN pour {key}"
+            placeholders = lambda text: sorted(re.findall(r"\{[a-z]+\}", text))
+            assert placeholders(fr[key]) == placeholders(en[key]), (
+                f"placeholders divergents ({key})")
+        assert fr["page.send"] != en["page.send"], "vraie traduction attendue"
+
+    def test_page_renders_no_emoji(self):
+        session = {"token": "jeton-test", "width": 64, "height": 48,
+                   "remaining": 120, "settings": SETTINGS_DEFAULT}
+        for lang in PAGE.LANGS:
+            html_body = PAGE.render_draw_page(session, lang)
+            assert not EMOJI.search(html_body), f"emoji dans la page ({lang})"
+
+
+# ══════════════════ 8. Réparation de workflow & front ═══════════════════
+
+class TestWorkflowRepairAndFront:
+    def test_dom_widget_is_not_a_legacy_residue(self):
+        assert RW.is_legacy_widget_reference("aih_phone_canvas_ui") is False
+        assert "aih_phone_canvas_ui" in RW.CURRENT_EXTENSION_WIDGETS
+        assert RW.is_legacy_widget_reference("holaf_phone_canvas_ui") is True
+
+    def test_front_declares_the_same_widget_name(self):
+        source = (PACKAGE_DIR / "js" / "holaf_phone_canvas.js").read_text(encoding="utf-8")
+        match = None
+        for line in source.splitlines():
+            if "DOM_WIDGET_NAME" in line and "=" in line and '"' in line:
+                match = line.split('"')[1]
+                break
+        assert match == "aih_phone_canvas_ui"
+        assert not match.startswith("holaf_")
+
+    def test_front_targets_the_python_key(self):
+        source = (PACKAGE_DIR / "js" / "holaf_phone_canvas.js").read_text(encoding="utf-8")
+        assert 'const NODE_TYPES = ["AIHPhoneCanvas"]' in source
+        assert 'const EXTENSION_NAME = "AIH.PhoneCanvas"' in source
+
+    def test_front_has_no_second_source_of_the_formula(self):
+        source = (PACKAGE_DIR / "js" / "holaf_phone_canvas.js").read_text(encoding="utf-8")
+        for forbidden in ("Math.sqrt", "1048576", "PIXELS_PER_MP", "MASTER_RESOLUTIONS",
+                          "ASPECT_RATIOS", '"Random"', "'Random'"):
+            assert forbidden not in source, f"{forbidden} ne doit pas apparaître dans le front"
+        assert "/aih/node-image/size" in source
+
+    def test_front_uses_the_vendored_qr_brick(self):
+        source = (PACKAGE_DIR / "js" / "holaf_phone_canvas.js").read_text(encoding="utf-8")
+        assert 'from "./vendor/holaf/holaf-qrcode.js"' in source
+        assert "HolafQrcode.render(" in source
+        assert (PACKAGE_DIR / "js" / "vendor" / "holaf" / "holaf-qrcode.js").is_file()
+        manifest = json.loads(
+            (PACKAGE_DIR / "js" / "vendor" / "holaf" / "holaf-manifest.json").read_text(
+                encoding="utf-8"))
+        assert "qrcode" in manifest, "la brique QR doit être déclarée au manifeste vendoré"
+
+    def test_front_polls_and_updates_the_widgets(self):
+        source = (PACKAGE_DIR / "js" / "holaf_phone_canvas.js").read_text(encoding="utf-8")
+        assert "const POLL_MS = 2000" in source
+        assert '"/aih/draw-session"' in source
+        assert '"/aih/draw-session/"' in source
+        assert 'widgetOf(node, "image_file")' in source
+        assert 'widgetOf(node, "revision")' in source
+        assert "refreshPreview(node)" in source
+        assert "applySettings(node, data.settings)" in source
+
+    def test_front_dom_widget_height_is_decoupled_from_node_size(self):
+        source = (PACKAGE_DIR / "js" / "holaf_phone_canvas.js").read_text(encoding="utf-8")
+        assert "getMinHeight: () => MIN_DOM_HEIGHT" in source
+        assert "getMaxHeight: () => MAX_DOM_HEIGHT" in source
+        assert "domWidget.computeSize" not in source
+        assert source.count("computeSize =") == 1
+        assert "style.height = " not in source
+        bornes = dict(re.findall(r"const (MIN_DOM_HEIGHT|MAX_DOM_HEIGHT) = (\d+);", source))
+        assert set(bornes) == {"MIN_DOM_HEIGHT", "MAX_DOM_HEIGHT"}
+        assert 0 < int(bornes["MIN_DOM_HEIGHT"]) < int(bornes["MAX_DOM_HEIGHT"])
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(pytest.main([__file__, "-v"]))
