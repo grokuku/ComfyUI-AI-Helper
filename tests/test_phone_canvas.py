@@ -247,6 +247,23 @@ def clean_registry():
         PD.reset()
 
 
+def _write_credentials(server_url="", api_key="clef-test"):
+    """Écrit ``credentials.json`` dans la racine utilisateur ISOLÉE.
+
+    Le module ``aih.credentials`` garde en cache le CHEMIN résolu ET les
+    valeurs : on remet les deux à zéro pour que la route relise ce fichier.
+    """
+    from aih import credentials as creds_module
+
+    path = holaf_user_paths.p_credentials()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"api_key": api_key, "server_url": server_url}, handle)
+    creds_module._CREDENTIALS_PATH = None
+    creds_module.invalidate_cache()
+    return path
+
+
 def _png_bytes(width, height, color=(10, 20, 30), mode="RGB", alpha=None):
     fill = color if alpha is None else tuple(color) + (alpha,)
     image = Image.new(mode, (width, height), fill)
@@ -607,6 +624,70 @@ class TestRoutes:
                     and node.func.id == "_safe":
                 calls.append(tuple(a.value for a in node.args if isinstance(a, ast.Constant)))
         assert ("phone-draw",) in calls
+        assert ("draw-config",) in calls
+
+    # ── Base du QR : relais AI-Helper (GET /aih/draw-config) ────────────
+
+    def test_draw_config_group_registers_one_route(self):
+        """Le groupe « draw-config » : UNE route, GET /aih/draw-config."""
+        routes = web.RouteTableDef()
+        journal = []
+        total = aih_routes._register_draw_config_group(_Recorder(routes, journal))
+        assert total == 1
+        assert journal == [("GET", "/aih/draw-config")]
+
+    def test_draw_config_returns_the_ai_helper_server_url(self, user_root):
+        """La base du QR = ``server_url`` des credentials (source « Serveur »).
+
+        Réutiliser CE réglage (et pas un nouveau) : une seule configuration
+        pour la galerie distante ET le QR de la node.
+        """
+        _write_credentials(server_url="https://aih.holaf.fr/")
+        routes = web.RouteTableDef()
+        aih_routes._register_draw_config_group(_Recorder(routes, []))
+        application = web.Application()
+        application.add_routes(routes)
+
+        async def scenario(client):
+            response = await client.get("/aih/draw-config")
+            return response.status, await response.json(), response.headers
+
+        status, payload, headers = _run(lambda: application, scenario)
+        assert status == 200
+        assert payload == {"base_url": "https://aih.holaf.fr"}
+        assert headers["Cache-Control"] == "no-store"
+
+    def test_draw_config_is_empty_without_credentials(self, user_root):
+        """Sans ``server_url`` : base vide → le front retombe sur l'origine."""
+        _write_credentials(server_url="")
+        routes = web.RouteTableDef()
+        aih_routes._register_draw_config_group(_Recorder(routes, []))
+        application = web.Application()
+        application.add_routes(routes)
+
+        async def scenario(client):
+            response = await client.get("/aih/draw-config")
+            return response.status, await response.json()
+
+        status, payload = _run(lambda: application, scenario)
+        assert status == 200
+        assert payload == {"base_url": ""}
+
+    def test_draw_config_ignores_a_non_http_server_url(self, user_root):
+        """Une valeur qui n'est pas une URL http(s) n'est jamais proposée."""
+        _write_credentials(server_url="aih.holaf.fr")
+        routes = web.RouteTableDef()
+        aih_routes._register_draw_config_group(_Recorder(routes, []))
+        application = web.Application()
+        application.add_routes(routes)
+
+        async def scenario(client):
+            response = await client.get("/aih/draw-config")
+            return response.status, await response.json()
+
+        status, payload = _run(lambda: application, scenario)
+        assert status == 200
+        assert payload == {"base_url": ""}
 
     # ── Création de session ────────────────────────────────────────────
     def test_create_session_returns_token_and_ttl(self, phone_app):
@@ -887,6 +968,50 @@ class TestRoutes:
             "le script de la page a échoué :\n" + (proc.stdout or "")[-3000:]
             + (proc.stderr or "")[-1500:]
         )
+
+    def test_page_script_runs_behind_the_ai_helper_relay(self, tmp_path):
+        """MÊME page, servie cette fois par le relais AI-Helper.
+
+        Derrière le relais, la page est à ``/api/comfy/draw/<jeton>`` : son
+        envoi doit viser CE chemin (pas ``/aih/draw/<jeton>``, qui n'existe
+        pas côté AI-Helper) et la résolution cible
+        ``/api/comfy/node-image/size``. Le harnais est paramétré par
+        ``AIH_DRAW_PAGE_BASE`` : le script de la page est le MÊME.
+        """
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node absent : le script de la page n'est pas exécuté")
+        session = {"token": "jeton-relais-test", "width": 100, "height": 50,
+                   "remaining": 300, "settings": SETTINGS_DEFAULT}
+        draw_page = tmp_path / "page.html"
+        draw_page.write_text(PAGE.render_draw_page(session, "fr"), encoding="utf-8")
+        harness = PACKAGE_DIR / "js" / "test_helpers" / "phone_draw_page_runtime.mjs"
+        env = dict(os.environ, AIH_DRAW_PAGE_BASE="http://localhost/api/comfy/draw/")
+        proc = subprocess.run(
+            [node, str(harness), str(draw_page)],
+            cwd=str(PACKAGE_DIR / "js"),
+            capture_output=True, text=True, timeout=180, env=env,
+        )
+        if proc.returncode == 2:
+            pytest.skip("jsdom absent : le script de la page n'est pas exécuté")
+        assert proc.returncode == 0, (
+            "la page ne fonctionne pas derrière le relais :\n"
+            + (proc.stdout or "")[-3000:] + (proc.stderr or "")[-1500:]
+        )
+        assert "/api/comfy/draw/" in proc.stdout
+
+    def test_page_paths_are_relative_to_the_serving_route(self):
+        """Aucun chemin ABSOLU en dur dans le script de la page."""
+        script = PAGE._SCRIPT
+        # L'envoi vise le chemin de la PAGE (même route, méthode POST) et la
+        # résolution cible le préfixe du groupe qui la sert : la même page
+        # marche donc servie par le pack (/aih/) comme par le relais
+        # (/api/comfy/).
+        assert 'fetch(UPLOAD_URL,' in script
+        assert 'fetch(ROUTE_BASE + "node-image/size?"' in script
+        assert 'window.location' in script
+        assert 'fetch("/aih/draw/' not in script
+        assert 'fetch("/aih/node-image/size' not in script
 
     def test_page_is_in_english_with_l_en(self, phone_app):
         async def scenario(client):

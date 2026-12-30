@@ -15,6 +15,11 @@
  *     ``<svg>`` — aucun service tiers, l'URL ne quitte pas le poste), le CODE
  *     COURT du jeton, le COMPTE À REBOURS du TTL et un bouton « Copier le
  *     lien » ;
+ *   - l'URL du QR : ``{base}/api/comfy/draw/{jeton}`` quand le pack connaît un
+ *     serveur AI-Helper (``GET /aih/draw-config`` → ``credentials.json``,
+ *     ``server_url``) — le téléphone passe alors par le RELAIS AI-Helper, sans
+ *     compte ni Authentik ; sinon l'origine courante
+ *     ``{origine}/aih/draw/{jeton}`` (page servie par le pack lui-même) ;
  *   - la node INTERROGE ``GET /aih/draw-session/{token}`` toutes les 2 s
  *     jusqu'à ``done`` ou ``expired`` ;
  *   - ``done`` → ``image_file`` = le nom imposé par la session, ``revision``
@@ -76,6 +81,13 @@ const t = (key, params) => {
 
     // Nom de BASE d'une image de node (miroir de aih/node_image.py NAME_RE).
     const NAME_RX = /^[A-Za-z0-9_-]{1,64}\.png$/;
+
+    // Base du RELAIS AI-Helper pour la page de dessin ("" = aucun relais :
+    // la page est servie par le pack, sur l'origine courante). Résolue à chaque
+    // ouverture de session depuis ``GET /aih/draw-config`` (le réglage vit côté
+    // serveur : credentials.json, ``server_url``). Le QR pointe alors sur
+    // ``{base}/api/comfy/draw/{jeton}`` — joignable de partout, sans compte.
+    let drawRelayBase = "";
 
     // Hauteur minimale DÉCLARÉE de la zone DOM widget (3 lignes de contrôles +
     // le bloc QR/session + l'aperçu minimal). Constantes : ce sont les seules
@@ -157,11 +169,40 @@ const t = (key, params) => {
         return locale === "en" ? "en" : "fr";
     }
 
+    /** Base du relais : URL http(s) absolue, sinon "" (repli sur l'origine). */
+    function normalizeRelayBase(raw) {
+        const value = String(raw === undefined || raw === null ? "" : raw)
+            .trim().replace(/\/+$/, "");
+        if (!/^https?:\/\//i.test(value)) return "";
+        // Contenu mixte : une page https ne peut pas ouvrir un relais http
+        // (le navigateur le bloquerait → QR mort).
+        const proto = (window.location && window.location.protocol) || "";
+        if (proto === "https:" && /^http:\/\//i.test(value)) return "";
+        return value;
+    }
+
+    /** Lit la base du relais côté pack ; toute erreur → repli silencieux. */
+    async function resolveRelayBase() {
+        try {
+            const response = await fetch("/aih/draw-config", {
+                method: "GET",
+                credentials: "same-origin",
+            });
+            if (!response.ok) return "";
+            const data = await response.json();
+            return normalizeRelayBase(data && data.base_url);
+        } catch (err) {
+            return "";
+        }
+    }
+
     /** URL de la page de dessin (encodée dans le QR code). */
     function drawUrl(token) {
+        const suffix = "draw/" + encodeURIComponent(token) + "?l=" + langOf();
+        if (drawRelayBase) return drawRelayBase + "/api/comfy/" + suffix;
         const origin = (window.location && window.location.origin)
             ? String(window.location.origin) : "";
-        return origin + "/aih/draw/" + encodeURIComponent(token) + "?l=" + langOf();
+        return origin + "/aih/" + suffix;
     }
 
     function formatTime(seconds) {
@@ -509,6 +550,9 @@ const t = (key, params) => {
             const token = String((data && data.token) || "");
             if (!token) throw new Error("jeton absent");
             const ttl = Number(data && data.ttl) || 0;
+            // Base du QR : relais AI-Helper si le pack en connaît un, sinon
+            // l'origine courante (repli inchangé).
+            drawRelayBase = await resolveRelayBase();
             s.token = token;
             s.link = drawUrl(token);
             s.deadline = Date.now() + ttl * 1000;

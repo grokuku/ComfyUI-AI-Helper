@@ -78,6 +78,11 @@ Groupes (ordre historique des commits du chantier C) :
      POST /aih/draw/{token} (envoi du PNG) — dessin sur smartphone de la node
      ``AIHPhoneCanvas`` (session éphémère à jeton usage unique, registre dans
      ``aih/phone_draw.py``, page dans ``aih/phone_draw_page.py``).
+  9. ``draw-config`` : GET /aih/draw-config → ``{base_url}`` — base du QR de la
+     même node : l'URL du serveur AI-Helper déjà configurée pour la source
+     « Serveur » de la galerie (``credentials.json``, ``server_url``), pour que
+     le QR pointe sur le RELAIS AI-Helper (``{base_url}/api/comfy/draw/{jeton}``)
+     au lieu de l'origine de ComfyUI ; vide → le front garde l'origine courante.
 
 Non portés volontairement :
   - GET /aih/terminal (WebSocket PTY **sans mot de passe**) : ABANDONNÉ —
@@ -3518,6 +3523,45 @@ def _register_phone_draw_group(r):
     return 5
 
 
+def _register_draw_config_group(r):
+    """GET /aih/draw-config — base URL du QR de la node AIHPhoneCanvas.
+
+    La page de dessin (``GET /aih/draw/{jeton}``) est servie par le pack, donc
+    sur l'origine de ComfyUI — derrière Authentik, injoignable d'un téléphone en
+    4G. Un RELAIS AI-Helper existe (``GET {AI-Helper}/api/comfy/draw/{jeton}``) :
+    il ne demande aucun compte, le jeton à usage unique est la capacité.
+
+    La base du QR est donc l'URL du serveur AI-Helper **déjà configurée** pour la
+    source « Serveur » de la galerie (``credentials.json``, clé ``server_url``) :
+    une seule configuration, une seule vérité. Vide = aucun relais configuré →
+    le front retombe sur l'origine courante (comportement d'origine).
+
+    Cette route est SAME-ORIGIN et sans authentification, comme toutes les
+    routes ``/aih/*`` (contrat ``tests/test_no_password.py``) ; elle ne révèle
+    qu'une URL déjà connue du navigateur qui l'appelle.
+    """
+
+    @r.get("/aih/draw-config")
+    async def aih_draw_config_route(request):
+        """Base du QR : ``{"base_url": "https://aih.exemple"}`` (vide = repli)."""
+        try:
+            creds = credentials._load_aih_credentials(use_cache=False)
+            base = str(creds.get("server_url") or "").strip().rstrip("/")
+        except Exception:
+            logging.exception("[AIH-PhoneDraw] lecture des credentials impossible")
+            base = ""
+        # Une base qui n'est pas une URL http(s) absolue n'est pas exploitable
+        # par le navigateur : on préfère le repli (origine courante) au lien mort.
+        if base and not base.lower().startswith(("http://", "https://")):
+            base = ""
+        return web.json_response(
+            {"base_url": base},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return 1
+
+
 def register(server_routes):
     """Enregistre toutes les routes AIH sur l'objet routes du PromptServer.
 
@@ -3552,6 +3596,7 @@ def register(server_routes):
     _safe("minipaint", _register_minipaint_group, r)
     _safe("node-image", _register_node_image_group, r)
     _safe("phone-draw", _register_phone_draw_group, r)
+    _safe("draw-config", _register_draw_config_group, r)
     if _safe("local", _register_local_group, r):
         # Comportement d'origine de la source : le moteur de synchronisation
         # daemon du mode miroir démarre avec le chargement des routes local.

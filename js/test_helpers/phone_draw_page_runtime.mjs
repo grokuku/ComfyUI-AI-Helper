@@ -28,10 +28,36 @@ if (!pagePath) {
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
+// Base de la PAGE : « /aih/draw/ » (page servie par le pack) ou
+// « /api/comfy/draw/ » (page relayée par AI-Helper). Le harnais se paramètre
+// par AIH_DRAW_PAGE_BASE : les deux modes exécutent le MÊME script, ce qui
+// prouve que la page fonctionne à l'identique derrière le relais.
+const PAGE_BASE = process.env.AIH_DRAW_PAGE_BASE || "http://localhost/aih/draw/";
+// Préfixe (chemin) du groupe de routes qui sert la page : « /aih/ » quand le
+// pack la sert, « /api/comfy/ » quand AI-Helper la relaie. Le script de la page
+// vise des CHEMINS (même origine que la page), pas des URL absolues.
+const ROUTE_BASE = new URL(PAGE_BASE).pathname.replace(/draw\/$/, "");
+const SIZE_URL = ROUTE_BASE + "node-image/size";
+const UPLOAD_PATH = ROUTE_BASE + "draw/";
+
+/** URL de la page : le script se câble sur ``location.pathname``.
+ *
+ * La page est SERVIE à ``/aih/draw/<jeton>`` (le pack) ou, derrière le relais
+ * AI-Helper, à ``/api/comfy/draw/<jeton>`` : son envoi vise le CHEMIN DE LA PAGE
+ * (même route, méthode POST) et la résolution cible ``{base}/node-image/size``.
+ * Le harnais charge donc la page à son URL réelle (jeton lu dans ``AIH_DRAW``),
+ * pour exercer exactement le câblage de production.
+ */
+function pageUrl(html) {
+    const match = html.match(/"token"\s*:\s*"([A-Za-z0-9_-]+)"/);
+    const token = match ? match[1] : "0000000000000000000000";
+    return PAGE_BASE + token;
+}
+
 /** Charge une page rendue et exécute ses scripts inline (fetch simulé). */
 function boot(htmlPath) {
     const html = readFileSync(htmlPath, "utf8");
-    const dom = new JSDOM(html, { runScripts: "outside-only", url: "http://localhost/" });
+    const dom = new JSDOM(html, { runScripts: "outside-only", url: pageUrl(html) });
     const { window } = dom;
     const doc = window.document;
     const calls = [];
@@ -107,7 +133,7 @@ function boot(htmlPath) {
     window.fetch = async (url, init = {}) => {
         const method = (init.method || "GET").toUpperCase();
         calls.push({ url: String(url), method, body: init.body });
-        if (String(url).startsWith("/aih/node-image/size")) {
+        if (String(url).startsWith(SIZE_URL)) {
             return { ok: true, status: 200, json: async () => ({ width: 120, height: 60 }) };
         }
         return {
@@ -141,6 +167,7 @@ const strings = (window) => window.AIH_DRAW.strings;
 const startsWithString = (text, template) => text.startsWith(template.split("{")[0]);
 
 // ══ 1. Page valide : outils, résolution, import, envoi ═══════════════════
+console.log("0. Page servie sous " + ROUTE_BASE + " (base " + PAGE_BASE + ")");
 console.log("1. La page s'exécute et câble ses outils");
 const page = boot(pagePath);
 {
@@ -252,13 +279,13 @@ const page = boot(pagePath);
     assert.ok(startsWithString(status(doc), strings(window)["page.imported"]),
         `import confirmé (${status(doc)})`);
 
-    console.log("7. Résolution : changement de réglage → /aih/node-image/size + redimensionnement");
+    console.log("7. Résolution : changement de réglage → " + SIZE_URL + " + redimensionnement");
     const beforeSize = calls.length;
     const aspect = doc.getElementById("aspect_ratio");
     aspect.value = aspect.options[0].value;
     aspect.dispatchEvent(new window.Event("change"));
     await tick(260);
-    assert.ok(calls.slice(beforeSize).some((c) => c.url.startsWith("/aih/node-image/size")),
+    assert.ok(calls.slice(beforeSize).some((c) => c.url.startsWith(SIZE_URL)),
         "la cible est redemandée au serveur (source unique)");
     assert.strictEqual(canvas.width, 120, "le canvas est redimensionné à la nouvelle largeur");
     assert.strictEqual(canvas.height, 60, "le canvas est redimensionné à la nouvelle hauteur");
@@ -268,9 +295,10 @@ const page = boot(pagePath);
     console.log("8. Envoi : multipart data + les 6 réglages de résolution");
     doc.getElementById("send").dispatchEvent(new window.Event("click"));
     await tick(80);
-    const post = calls.find((c) => c.method === "POST" && c.url.startsWith("/aih/draw/"));
-    assert.ok(post, "POST /aih/draw/<jeton> attendu");
-    assert.strictEqual(post.url, "/aih/draw/" + window.AIH_DRAW.token, "URL avec le jeton");
+    const post = calls.find((c) => c.method === "POST" && c.url.startsWith(UPLOAD_PATH));
+    assert.ok(post, "POST " + UPLOAD_PATH + "<jeton> attendu");
+    assert.strictEqual(post.url, UPLOAD_PATH + window.AIH_DRAW.token,
+        "URL avec le jeton (chemin de la page, quelle que soit l'origine qui la sert)");
     assert.ok(post.body.get("data"), "champ « data » (le PNG)");
     for (const name of ["model_type", "use_hd", "megapixels", "multiple_of",
         "aspect_ratio", "orientation"]) {

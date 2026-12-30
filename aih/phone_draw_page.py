@@ -296,6 +296,17 @@ _SCRIPT = r"""
     var TOKEN = String(D.token || "");
     var LANG = String(D.lang || "fr");
 
+    // Préfixe du groupe de routes qui sert CETTE page (tout est relatif à
+    // l'origine qui l'a servie) :
+    //   * le pack la sert lui-même         → /aih/draw/<jeton>        → « /aih/ »
+    //   * le relais AI-Helper la relaie    → /api/comfy/draw/<jeton>  → « /api/comfy/ »
+    // L'envoi du PNG vise le CHEMIN DE LA PAGE (même route, méthode POST) :
+    // la même page fonctionne donc à l'identique dans les deux cas.
+    var PAGE_PATH = String((window.location && window.location.pathname) || "");
+    var SERVED_BY_ROUTE = /draw\/[^\/]*$/.test(PAGE_PATH);
+    var ROUTE_BASE = SERVED_BY_ROUTE ? PAGE_PATH.replace(/draw\/[^\/]*$/, "") : "/aih/";
+    var UPLOAD_URL = SERVED_BY_ROUTE ? PAGE_PATH : "/aih/draw/" + encodeURIComponent(TOKEN);
+
     function t(key, params) {
         var text = (I18N[key] === undefined || I18N[key] === null) ? String(key) : String(I18N[key]);
         if (params) {
@@ -608,7 +619,7 @@ _SCRIPT = r"""
     function applyResolution() {
         var seq = ++resizeSeq;
         var params = new URLSearchParams(currentSettings());
-        return fetch("/aih/node-image/size?" + params.toString(), {
+        return fetch(ROUTE_BASE + "node-image/size?" + params.toString(), {
             method: "GET",
             credentials: "same-origin"
         }).then(function (response) {
@@ -714,7 +725,7 @@ _SCRIPT = r"""
             Object.keys(settings).forEach(function (name) {
                 form.append(name, settings[name]);
             });
-            fetch("/aih/draw/" + encodeURIComponent(TOKEN), {
+            fetch(UPLOAD_URL, {
                 method: "POST",
                 body: form,
                 credentials: "same-origin"
