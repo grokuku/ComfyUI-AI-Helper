@@ -98,6 +98,10 @@ let nextToken = TOKEN;
 // aucun relais configuré (route 404 → repli sur l'origine courante).
 let drawConfig = null;
 let drawConfigStatus = 200;
+// Champs ``relay_registered`` / ``relay_base`` de la réponse de
+// ``POST /aih/draw-session`` : c'est EUX qui décident du choix relais/origine.
+let relayRegistered = false;
+let relayBaseField = "";
 
 function jsonResponse(status, body) {
     return {
@@ -142,6 +146,8 @@ globalThis.fetch = async (url, init = {}) => {
             height: TARGET.height,
             mode: payload.mode || "letterbox",
             settings: sessionSettings,
+            relay_registered: relayRegistered,
+            relay_base: relayBaseField,
         });
     }
     if (target.startsWith("/aih/draw-session/") && method === "GET") {
@@ -524,6 +530,7 @@ const KEYS = [
     "pc.expiredShort", "pc.expired", "pc.sessionGone", "pc.saved",
     "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
     "pc.sessionCancelled", "pc.pollError",
+    "pc.localLinkRefused", "pc.localLinkNoRelay",
 ];
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2B00}-\u{2BFF}]/u;
 const strings = readFileSync(join(HERE, "aih_strings.js"), "utf8");
@@ -552,20 +559,22 @@ for (const key of usedPrefixes) {
 }
 ok(`parité FR/EN stricte (${KEYS.length} clés pc.*), aucun emoji`);
 
-console.log("17. Relais AI-Helper configuré → le QR pointe sur /api/comfy/draw/<jeton>");
+console.log("17. Session enregistrée auprès du relais → le QR pointe sur /api/comfy/draw/<jeton>");
 {
-    // Le pack connaît un serveur AI-Helper (credentials.json, server_url) : le
+    // Le pack a ENREGISTRÉ le jeton auprès d'AI-Helper (``relay_registered``) : le
     // QR doit pointer sur le RELAIS (joignable de partout), PAS sur l'origine
     // de ComfyUI (derrière Authentik).
-    drawConfig = { base_url: "https://aih.holaf.fr/" };
+    drawConfig = null;
+    relayRegistered = true;
+    relayBaseField = "https://aih.holaf.fr/";
     nextToken = "jetonRelais01234567890";
     const nodeRelay = await attachFor("AIHPhoneCanvas");
     await tick(30);
     const beforeRelay = calls.length;
     q(nodeRelay, "draw").dispatchEvent(new window.Event("click"));
     await tick(40);
-    assert.ok(calls.slice(beforeRelay).some((c) => c.method === "GET" && c.url === "/aih/draw-config"),
-        "la base du QR est demandée au pack (GET /aih/draw-config)");
+    assert.ok(calls.slice(beforeRelay).some((c) => c.method === "POST" && c.url === "/aih/draw-session"),
+        "session créée sur le pack (même origine)");
     const relayUrl = "https://aih.holaf.fr/api/comfy/draw/jetonRelais01234567890?l=fr";
     const svgRelay = q(nodeRelay, "qr").querySelector("svg");
     assert.ok(svgRelay, "le QR est rendu");
@@ -574,20 +583,64 @@ console.log("17. Relais AI-Helper configuré → le QR pointe sur /api/comfy/dra
         refRelay.querySelector("path").getAttribute("d"),
         "le QR code encode EXACTEMENT l'URL du RELAIS AI-Helper");
     assert.strictEqual(q(nodeRelay, "link").textContent, relayUrl, "le lien affiché est celui du relais");
+    // Relayé : AUCUN message « lien local » sous le QR.
+    assert.strictEqual(q(nodeRelay, "relay-note").style.display, "none",
+        "lien relayé : pas de message de repli");
     // « Copier le lien » copie la MÊME URL (pas l'origine ComfyUI).
     q(nodeRelay, "copy").dispatchEvent(new window.Event("click"));
     await tick(20);
     assert.strictEqual(clipboard[clipboard.length - 1], relayUrl, "URL du relais copiée");
-    // Et la session elle-même reste SAME-ORIGIN (création + polling sur le pack).
-    assert.ok(calls.some((c) => c.method === "POST" && c.url === "/aih/draw-session"),
-        "la session reste ouverte sur le pack (même origine)");
     q(nodeRelay, "cancel").dispatchEvent(new window.Event("click"));
     await tick(20);
-    ok("base du relais : QR + lien + copie vers {AI-Helper}/api/comfy/draw/<jeton>");
+    ok("relais enregistré : QR + lien + copie vers {AI-Helper}/api/comfy/draw/<jeton>");
 }
 
-console.log("18. Base invalide ou route en échec → repli sur l'origine courante");
+console.log("17 bis. relay_base fourni par la réponse (aucun appel /aih/draw-config nécessaire)");
 {
+    drawConfig = { base_url: "https://autre.example/" };
+    relayRegistered = true;
+    relayBaseField = "https://relais.example/";
+    nextToken = "jetonBaseRep01234567890";
+    const nodeBase = await attachFor("AIHPhoneCanvas");
+    await tick(30);
+    const before = calls.length;
+    q(nodeBase, "draw").dispatchEvent(new window.Event("click"));
+    await tick(40);
+    assert.strictEqual(q(nodeBase, "link").textContent,
+        "https://relais.example/api/comfy/draw/jetonBaseRep01234567890?l=fr",
+        "la base annoncée par la session prime sur /aih/draw-config");
+    assert.ok(!calls.slice(before).some((c) => c.url === "/aih/draw-config"),
+        "aucun appel /aih/draw-config quand la session fournit relay_base");
+    q(nodeBase, "cancel").dispatchEvent(new window.Event("click"));
+    await tick(20);
+    relayBaseField = "";
+    ok("relay_base de la session utilisé tel quel (normalisé)");
+}
+
+console.log("17 ter. relay_base absent → repli sur GET /aih/draw-config (compat)");
+{
+    drawConfig = { base_url: "https://aih.holaf.fr/" };
+    relayRegistered = true;
+    relayBaseField = "";
+    nextToken = "jetonConfig012345678901";
+    const nodeCfg = await attachFor("AIHPhoneCanvas");
+    await tick(30);
+    const before = calls.length;
+    q(nodeCfg, "draw").dispatchEvent(new window.Event("click"));
+    await tick(40);
+    assert.ok(calls.slice(before).some((c) => c.method === "GET" && c.url === "/aih/draw-config"),
+        "sans relay_base, la base est demandée au pack (GET /aih/draw-config)");
+    assert.strictEqual(q(nodeCfg, "link").textContent,
+        "https://aih.holaf.fr/api/comfy/draw/jetonConfig012345678901?l=fr",
+        "base lue de /aih/draw-config");
+    q(nodeCfg, "cancel").dispatchEvent(new window.Event("click"));
+    await tick(20);
+    ok("compatibilité /aih/draw-config conservée quand relay_base est vide");
+}
+
+console.log("18. Base invalide ou route en échec → repli sur l'origine courante + message sous le QR");
+{
+    relayRegistered = true;
     for (const config of [{ base_url: "pas-une-url" }, { base_url: "javascript:alert(1)" },
         { base_url: "ftp://aih.holaf.fr" }, {}]) {
         drawConfig = config;
@@ -602,6 +655,12 @@ console.log("18. Base invalide ou route en échec → repli sur l'origine couran
         assert.strictEqual(svgFb.querySelector("path").getAttribute("d"),
             refFb.querySelector("path").getAttribute("d"),
             `base inexploitable (${JSON.stringify(config)}) : repli sur l'origine`);
+        // Le repli est DIT (aucun QR silencieusement inutilisable).
+        assert.strictEqual(q(nodeFallback, "relay-note").style.display, "block",
+            "message de repli affiché sous le QR");
+        assert.strictEqual(q(nodeFallback, "relay-note").textContent,
+            window.AIH.I18n.t("pc.localLinkNoRelay"),
+            "message : aucune adresse de relais exploitable");
         q(nodeFallback, "cancel").dispatchEvent(new window.Event("click"));
         await tick(20);
     }
@@ -619,7 +678,43 @@ console.log("18. Base invalide ou route en échec → repli sur l'origine couran
     await tick(20);
     drawConfigStatus = 200;
     drawConfig = null;
+    relayRegistered = false;
     ok("base invalide / route en échec : repli sur location.origin (aucun QR mort)");
+}
+
+console.log("19. Enregistrement relais REFUSÉ → repli sur l'origine + message explicite");
+{
+    // Le relais n'a PAS accepté le jeton (``relay_registered: false``), même si
+    // un serveur AI-Helper est configuré côté pack : le QR pointe sur le pack
+    // et le dit (le téléphone doit pouvoir joindre cette adresse).
+    drawConfig = { base_url: "https://aih.holaf.fr/" };
+    relayRegistered = false;
+    relayBaseField = "";
+    nextToken = "jetonRefus012345678901";
+    const nodeRefused = await attachFor("AIHPhoneCanvas");
+    await tick(30);
+    const before = calls.length;
+    q(nodeRefused, "draw").dispatchEvent(new window.Event("click"));
+    await tick(40);
+    const expected = "http://localhost/aih/draw/jetonRefus012345678901?l=fr";
+    assert.strictEqual(q(nodeRefused, "link").textContent, expected,
+        "relay_registered=false : le QR reste sur l'origine courante");
+    assert.ok(!calls.slice(before).some((c) => c.url === "/aih/draw-config"),
+        "aucun appel /aih/draw-config quand l'enregistrement a échoué");
+    const note = q(nodeRefused, "relay-note");
+    assert.strictEqual(note.style.display, "block", "message affiché sous le QR");
+    assert.strictEqual(note.textContent, window.AIH.I18n.t("pc.localLinkRefused"),
+        "message : enregistrement refusé, lien direct sur le pack");
+    // « Copier le lien » copie l'URL directe (celle du QR).
+    q(nodeRefused, "copy").dispatchEvent(new window.Event("click"));
+    await tick(20);
+    assert.strictEqual(clipboard[clipboard.length - 1], expected, "URL directe copiée");
+    q(nodeRefused, "cancel").dispatchEvent(new window.Event("click"));
+    await tick(20);
+    assert.strictEqual(q(nodeRefused, "relay-note").style.display, "none",
+        "message retiré avec la session");
+    drawConfig = null;
+    ok("enregistrement refusé : repli sur l'origine + message clair sous le QR");
 }
 
 console.log(`✅ AIH Phone Canvas (UI) : TOUS LES TESTS PASSENT (${n} assertions)`);

@@ -15,11 +15,12 @@
  *     ``<svg>`` — aucun service tiers, l'URL ne quitte pas le poste), le CODE
  *     COURT du jeton, le COMPTE À REBOURS du TTL et un bouton « Copier le
  *     lien » ;
- *   - l'URL du QR : ``{base}/api/comfy/draw/{jeton}`` quand le pack connaît un
- *     serveur AI-Helper (``GET /aih/draw-config`` → ``credentials.json``,
- *     ``server_url``) — le téléphone passe alors par le RELAIS AI-Helper, sans
- *     compte ni Authentik ; sinon l'origine courante
- *     ``{origine}/aih/draw/{jeton}`` (page servie par le pack lui-même) ;
+ *   - l'URL du QR : ``{relay_base}/api/comfy/draw/{jeton}`` QUAND le pack a pu
+ *     ENREGISTRER la session auprès du relais AI-Helper (config PAR UTILISATEUR :
+ *     ``POST /aih/draw-session`` → ``relay_registered: true`` + ``relay_base``) ;
+ *     sinon l'origine courante ``{origine}/aih/draw/{jeton}`` (page servie par
+ *     le pack lui-même) — un message sous le QR dit alors POURQUOI le lien
+ *     pointe sur le pack, plutôt qu'un QR silencieusement inutilisable ;
  *   - la node INTERROGE ``GET /aih/draw-session/{token}`` toutes les 2 s
  *     jusqu'à ``done`` ou ``expired`` ;
  *   - ``done`` → ``image_file`` = le nom imposé par la session, ``revision``
@@ -84,9 +85,11 @@ const t = (key, params) => {
 
     // Base du RELAIS AI-Helper pour la page de dessin ("" = aucun relais :
     // la page est servie par le pack, sur l'origine courante). Résolue à chaque
-    // ouverture de session depuis ``GET /aih/draw-config`` (le réglage vit côté
-    // serveur : credentials.json, ``server_url``). Le QR pointe alors sur
-    // ``{base}/api/comfy/draw/{jeton}`` — joignable de partout, sans compte.
+    // ouverture de session : ``relay_base`` de la réponse de
+    // ``POST /aih/draw-session`` (le relais a accepté le jeton), avec repli sur
+    // ``GET /aih/draw-config`` (credentials.json, ``server_url``). Le QR pointe
+    // alors sur ``{base}/api/comfy/draw/{jeton}`` — joignable de partout, sans
+    // compte. Vide = repli sur l'origine (l'URL directe du pack).
     let drawRelayBase = "";
 
     // Hauteur minimale DÉCLARÉE de la zone DOM widget (3 lignes de contrôles +
@@ -124,6 +127,7 @@ const t = (key, params) => {
                 name: "",
                 target: null,      // {width, height} — résolution cible connue
                 debounce: null,
+                localNote: "",     // clé i18n du message si le QR pointe sur le pack
             };
         }
         return node._aihPhoneCanvas;
@@ -325,6 +329,10 @@ const t = (key, params) => {
         ui.code.textContent = "";
         ui.countdown.textContent = "";
         ui.link.textContent = "";
+        if (ui.relayNote) {
+            ui.relayNote.textContent = "";
+            ui.relayNote.style.display = "none";
+        }
     }
 
     function showQr(node, token, ttl) {
@@ -362,6 +370,12 @@ const t = (key, params) => {
         ui.code.textContent = t("pc.shortCode", { code: token.slice(0, 8) });
         ui.countdown.textContent = t("pc.expiresIn", { time: formatTime(ttl) });
         ui.link.textContent = link;
+        // Lien direct sur le pack (relais indisponible) : on le DIT sous le QR.
+        if (ui.relayNote) {
+            const note = session(node).localNote;
+            ui.relayNote.textContent = note ? t(note) : "";
+            ui.relayNote.style.display = note ? "block" : "none";
+        }
     }
 
     function stopTimers(node) {
@@ -384,6 +398,7 @@ const t = (key, params) => {
         s.token = "";
         s.link = "";
         s.deadline = 0;
+        s.localNote = "";
     }
 
     function tickCountdown(node) {
@@ -550,9 +565,16 @@ const t = (key, params) => {
             const token = String((data && data.token) || "");
             if (!token) throw new Error("jeton absent");
             const ttl = Number(data && data.ttl) || 0;
-            // Base du QR : relais AI-Helper si le pack en connaît un, sinon
-            // l'origine courante (repli inchangé).
-            drawRelayBase = await resolveRelayBase();
+            // Base du QR : le RELAIS AI-Helper seulement si le pack a pu
+            // ENREGISTRER le jeton auprès de lui (``relay_registered``) ET
+            // qu'une base exploitable est connue ; sinon repli sur l'origine
+            // courante (URL directe du pack), avec un message explicite.
+            const registered = !!data && data.relay_registered === true;
+            const announced = normalizeRelayBase(data && data.relay_base);
+            const relayBase = registered ? (announced || await resolveRelayBase()) : "";
+            drawRelayBase = relayBase;
+            s.localNote = relayBase ? ""
+                : (registered ? "pc.localLinkNoRelay" : "pc.localLinkRefused");
             s.token = token;
             s.link = drawUrl(token);
             s.deadline = Date.now() + ttl * 1000;
@@ -677,6 +699,13 @@ const t = (key, params) => {
         ui.cancelButton.textContent = t("pc.cancelSession");
         applyResizeModeLabels(node);
         updateOrientationLabel(node);
+        // Message sous le QR (lien direct sur le pack) : retraduit au changement
+        // de langue, comme le reste des libellés.
+        if (ui.relayNote) {
+            const note = session(node).localNote;
+            ui.relayNote.textContent = note ? t(note) : "";
+            ui.relayNote.style.display = note ? "block" : "none";
+        }
         const name = String(widgetValue(node, "image_file", "")).trim();
         if (!NAME_RX.test(name)) ui.placeholder.textContent = t("ic.noImage");
     }
@@ -851,6 +880,7 @@ const t = (key, params) => {
         qrBox.setAttribute("data-aih-pc", "qr-box");
         Object.assign(qrBox.style, {
             display: "none", flex: "0 0 auto", alignItems: "center", gap: "6px",
+            flexWrap: "wrap",
             backgroundColor: "rgba(255, 255, 255, 0.06)", borderRadius: "4px",
             padding: "4px", boxSizing: "border-box", pointerEvents: "none",
         });
@@ -881,6 +911,16 @@ const t = (key, params) => {
             overflow: "hidden", textOverflow: "ellipsis",
         });
 
+        // Message SOUS le QR : dit pourquoi le lien pointe sur le pack quand
+        // le relais AI-Helper ne peut pas servir la page (aucun message
+        // silencieux : un QR inutilisable serait sinon indétectable).
+        const relayNote = document.createElement("div");
+        relayNote.setAttribute("data-aih-pc", "relay-note");
+        Object.assign(relayNote.style, {
+            flex: "1 1 100%", fontSize: "10px", color: "#ffbe6b", lineHeight: "1.3",
+            whiteSpace: "normal", overflowWrap: "anywhere", display: "none",
+        });
+
         const qrButtons = document.createElement("div");
         Object.assign(qrButtons.style, { display: "flex", gap: "4px", flexWrap: "wrap" });
         const copyButton = smallButton("copy", "", false);
@@ -895,6 +935,7 @@ const t = (key, params) => {
 
         qrBox.appendChild(qrContainer);
         qrBox.appendChild(qrInfo);
+        qrBox.appendChild(relayNote);
 
         // ── Aperçu : en BAS de la node, dans la part d'espace libre restante ──
         const previewBox = document.createElement("div");
@@ -933,7 +974,7 @@ const t = (key, params) => {
             modelSelect, hdLabel, hdCheckbox, hdLabelText,
             megapixelsInput, multipleSelect, aspectSelect, orientationButton,
             resizeModeSelect, drawButton, resetButton, status,
-            qrBox, qrContainer, code, countdown, link, copyButton, cancelButton,
+            qrBox, qrContainer, code, countdown, link, relayNote, copyButton, cancelButton,
             img, placeholder,
         };
         node._aihPhoneCanvasUi = ui;

@@ -37,14 +37,37 @@ const PAGE_BASE = process.env.AIH_DRAW_PAGE_BASE || "http://localhost/aih/draw/"
 // pack la sert, « /api/comfy/ » quand AI-Helper la relaie. Le script de la page
 // vise des CHEMINS (même origine que la page), pas des URL absolues.
 const ROUTE_BASE = new URL(PAGE_BASE).pathname.replace(/draw\/$/, "");
-const SIZE_URL = ROUTE_BASE + "node-image/size";
 const UPLOAD_PATH = ROUTE_BASE + "draw/";
+//: Vrai quand la page est servie par le RELAIS AI-Helper : la sous-route de
+//: résolution porte alors le jeton (``/api/comfy/draw/<jeton>/node-image/size``).
+const RELAY_ROUTE_BASE = /\/api\/comfy\/$/;
+//: URL de résolution ATTENDUE de la page (recalculée dans ``boot()`` : elle
+//: dépend du jeton lu dans la page pour la base relayée).
+let SIZE_URL = ROUTE_BASE + "node-image/size";
+
+/** URL absolue de la page (chemin de résolution compris). */
+function pageUrlPath(html) {
+    const match = html.match(/"token"\s*:\s*"([A-Za-z0-9_-]+)"/);
+    const token = match ? match[1] : "0000000000000000000000";
+    return new URL(PAGE_BASE + token).pathname;
+}
+
+/** URL de résolution ATTENDUE pour la page rendue :
+ *   * pack     → ``/aih/node-image/size`` ;
+ *   * relais   → ``/api/comfy/draw/<jeton>/node-image/size`` (jeton dans le chemin).
+ */
+function expectedSizeUrl(html) {
+    if (RELAY_ROUTE_BASE.test(ROUTE_BASE)) return pageUrlPath(html) + "/node-image/size";
+    return ROUTE_BASE + "node-image/size";
+}
 
 /** URL de la page : le script se câble sur ``location.pathname``.
  *
  * La page est SERVIE à ``/aih/draw/<jeton>`` (le pack) ou, derrière le relais
  * AI-Helper, à ``/api/comfy/draw/<jeton>`` : son envoi vise le CHEMIN DE LA PAGE
- * (même route, méthode POST) et la résolution cible ``{base}/node-image/size``.
+ * (même route, méthode POST) et la résolution cible ``{base}/node-image/size``
+ * (pack) ou ``/api/comfy/draw/<jeton>/node-image/size`` (relais, jeton dans le
+ * chemin) — voir :func:`expectedSizeUrl`.
  * Le harnais charge donc la page à son URL réelle (jeton lu dans ``AIH_DRAW``),
  * pour exercer exactement le câblage de production.
  */
@@ -57,6 +80,8 @@ function pageUrl(html) {
 /** Charge une page rendue et exécute ses scripts inline (fetch simulé). */
 function boot(htmlPath) {
     const html = readFileSync(htmlPath, "utf8");
+    SIZE_URL = expectedSizeUrl(html);
+    console.log("   page " + pageUrl(html) + " → résolution attendue " + SIZE_URL);
     const dom = new JSDOM(html, { runScripts: "outside-only", url: pageUrl(html) });
     const { window } = dom;
     const doc = window.document;
@@ -286,7 +311,9 @@ const page = boot(pagePath);
     aspect.dispatchEvent(new window.Event("change"));
     await tick(260);
     assert.ok(calls.slice(beforeSize).some((c) => c.url.startsWith(SIZE_URL)),
-        "la cible est redemandée au serveur (source unique)");
+        `la cible est redemandée au serveur (source unique) : ${SIZE_URL}`);
+    assert.ok(calls.slice(beforeSize).every((c) => !c.url.includes("node-image/size") || c.url.startsWith(SIZE_URL)),
+        "aucun appel de résolution hors de l'URL attendue");
     assert.strictEqual(canvas.width, 120, "le canvas est redimensionné à la nouvelle largeur");
     assert.strictEqual(canvas.height, 60, "le canvas est redimensionné à la nouvelle hauteur");
     assert.ok(doc.getElementById("size").textContent.includes("120×60"),

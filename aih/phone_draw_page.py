@@ -21,7 +21,9 @@ Contenu de la page :
     ``orientation``). Les listes d'options sont INJECTÉES par le serveur depuis
     ``node_image.resolution_input_specs()`` / ``ratio_options()`` (source
     unique — aucune valeur recopiée) ; un changement de réglage redemande la
-    cible à ``GET /aih/node-image/size`` puis redimensionne le canvas ;
+    cible à ``GET /aih/node-image/size`` (ou, derrière le relais AI-Helper,
+    ``GET /api/comfy/draw/<jeton>/node-image/size`` : le jeton reste dans le
+    chemin) puis redimensionne le canvas ;
   * **import d'une image** du téléphone, dessinée dans le canvas (adaptée) ;
   * **gomme**, **couleur du trait** (+ palette), **épaisseur du trait**,
     **couleur du fond** (ou fond TRANSPARENT, défaut) ;
@@ -306,6 +308,14 @@ _SCRIPT = r"""
     var SERVED_BY_ROUTE = /draw\/[^\/]*$/.test(PAGE_PATH);
     var ROUTE_BASE = SERVED_BY_ROUTE ? PAGE_PATH.replace(/draw\/[^\/]*$/, "") : "/aih/";
     var UPLOAD_URL = SERVED_BY_ROUTE ? PAGE_PATH : "/aih/draw/" + encodeURIComponent(TOKEN);
+    // Résolution cible : MÊME groupe de routes que la page. Derrière le relais
+    // AI-Helper la sous-route PORTE LE JETON
+    // (``/api/comfy/draw/<jeton>/node-image/size``) ; servie par le pack, elle
+    // reste ``/aih/node-image/size``. Le jeton reste donc dans le chemin.
+    var RELAY_ROUTE_BASE = /\/api\/comfy\/$/;
+    var SIZE_URL = (SERVED_BY_ROUTE && RELAY_ROUTE_BASE.test(ROUTE_BASE))
+        ? PAGE_PATH + "/node-image/size?"
+        : ROUTE_BASE + "node-image/size?";
 
     function t(key, params) {
         var text = (I18N[key] === undefined || I18N[key] === null) ? String(key) : String(I18N[key]);
@@ -619,7 +629,7 @@ _SCRIPT = r"""
     function applyResolution() {
         var seq = ++resizeSeq;
         var params = new URLSearchParams(currentSettings());
-        return fetch(ROUTE_BASE + "node-image/size?" + params.toString(), {
+        return fetch(SIZE_URL + params.toString(), {
             method: "GET",
             credentials: "same-origin"
         }).then(function (response) {

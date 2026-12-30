@@ -35,6 +35,7 @@ import ast
 import asyncio
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -153,6 +154,7 @@ def _load_pack_modules():
             "routes": importlib.import_module("aih.routes"),
             "phone_draw": importlib.import_module("aih.phone_draw"),
             "phone_draw_page": importlib.import_module("aih.phone_draw_page"),
+            "draw_relay": importlib.import_module("aih.draw_relay"),
             "preset_v2": importlib.import_module("nodes.holaf_resolution_preset_v2"),
             "canvas_node": importlib.import_module("nodes.holaf_image_canvas"),
             "phone_node": importlib.import_module("nodes.holaf_phone_canvas"),
@@ -206,17 +208,19 @@ V2 = None
 PD = None
 PAGE = None
 aih_routes = None
+DRAW_RELAY = None
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _pack_modules():
     """Charge les modules du pack une seule fois (stubs retirés aussitôt)."""
-    global NI, NODE, CANVAS, V2, PD, PAGE, aih_routes
+    global NI, NODE, CANVAS, V2, PD, PAGE, aih_routes, DRAW_RELAY
     modules = _load_pack_modules()
     NI = modules["node_image"]
     aih_routes = modules["routes"]
     PD = modules["phone_draw"]
     PAGE = modules["phone_draw_page"]
+    DRAW_RELAY = modules["draw_relay"]
     V2 = modules["preset_v2"]
     CANVAS = modules["canvas_node"]
     NODE = modules["phone_node"]
@@ -245,6 +249,27 @@ def clean_registry():
         yield
     finally:
         PD.reset()
+
+
+@pytest.fixture(autouse=True)
+def clean_credentials_cache():
+    """Cache ``credentials`` (chemin résolu + valeurs) remis à zéro.
+
+    Sans cela, un test qui n'écrit AUCUN credentials hérite du fichier du test
+    précédent (le module garde le chemin et les valeurs en cache) : la
+    configuration du relais fuitait d'un test à l'autre.
+    """
+    from aih import credentials as creds_module
+
+    def _reset():
+        creds_module._CREDENTIALS_PATH = None
+        creds_module.invalidate_cache()
+
+    _reset()
+    try:
+        yield
+    finally:
+        _reset()
 
 
 def _write_credentials(server_url="", api_key="clef-test"):
@@ -968,6 +993,8 @@ class TestRoutes:
             "le script de la page a échoué :\n" + (proc.stdout or "")[-3000:]
             + (proc.stderr or "")[-1500:]
         )
+        assert "/aih/node-image/size" in (proc.stdout or ""), (
+            "la cible doit être demandée à /aih/node-image/size (page servie par le pack)")
 
     def test_page_script_runs_behind_the_ai_helper_relay(self, tmp_path):
         """MÊME page, servie cette fois par le relais AI-Helper.
@@ -975,8 +1002,9 @@ class TestRoutes:
         Derrière le relais, la page est à ``/api/comfy/draw/<jeton>`` : son
         envoi doit viser CE chemin (pas ``/aih/draw/<jeton>``, qui n'existe
         pas côté AI-Helper) et la résolution cible
-        ``/api/comfy/node-image/size``. Le harnais est paramétré par
-        ``AIH_DRAW_PAGE_BASE`` : le script de la page est le MÊME.
+        ``/api/comfy/draw/<jeton>/node-image/size`` (le jeton reste dans le
+        chemin). Le harnais est paramétré par ``AIH_DRAW_PAGE_BASE`` : le
+        script de la page est le MÊME.
         """
         node = shutil.which("node")
         if not node:
@@ -999,6 +1027,8 @@ class TestRoutes:
             + (proc.stdout or "")[-3000:] + (proc.stderr or "")[-1500:]
         )
         assert "/api/comfy/draw/" in proc.stdout
+        assert "/api/comfy/draw/jeton-relais-test/node-image/size" in (proc.stdout or ""), (
+            "la résolution doit viser la sous-route PAR JETON derrière le relais")
 
     def test_page_paths_are_relative_to_the_serving_route(self):
         """Aucun chemin ABSOLU en dur dans le script de la page."""
@@ -1008,10 +1038,14 @@ class TestRoutes:
         # marche donc servie par le pack (/aih/) comme par le relais
         # (/api/comfy/).
         assert 'fetch(UPLOAD_URL,' in script
-        assert 'fetch(ROUTE_BASE + "node-image/size?"' in script
+        assert 'fetch(SIZE_URL + params.toString(),' in script
+        assert 'var SIZE_URL' in script
         assert 'window.location' in script
         assert 'fetch("/aih/draw/' not in script
         assert 'fetch("/aih/node-image/size' not in script
+        # La base relayée porte le JETON dans le chemin de la sous-route.
+        assert 'PAGE_PATH + "/node-image/size?"' in script
+        assert 'ROUTE_BASE + "node-image/size?"' in script
 
     def test_page_is_in_english_with_l_en(self, phone_app):
         async def scenario(client):
@@ -1229,6 +1263,317 @@ async def _state_of(client, token):
     return data["state"], data["settings"]
 
 
+# ══════════════════ 5 bis. Relais AI-Helper (config par utilisateur) ════
+
+
+def _recorder_send(journal, status=200):
+    """Remplace ``draw_relay._send`` : enregistre les appels, rend ``status``."""
+    async def _send(method, url, api_key, payload=None, timeout=0):
+        journal.append({"method": method, "url": url, "api_key": api_key,
+                        "payload": payload, "timeout": timeout})
+        return status
+
+    return _send
+
+
+class TestDrawRelay:
+    def test_register_posts_the_token_and_the_expiry_with_a_bearer(self, user_root,
+                                                                   monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-secrete-xyz")
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 201))
+        ok = asyncio.run(DRAW_RELAY.register_draw_link("jeton-abc", 1700000000.7))
+        assert ok is True
+        assert len(journal) == 1
+        call = journal[0]
+        assert call["method"] == "POST"
+        assert call["url"] == "https://aih.holaf.fr/api/comfy/draw-links"
+        assert call["api_key"] == "clef-secrete-xyz"
+        assert call["payload"] == {"token": "jeton-abc", "expires": 1700000000}
+
+    def test_register_without_credentials_is_false_and_silent(self, user_root, monkeypatch):
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 200))
+        # fichier absent : ni serveur ni clé → aucun appel réseau
+        assert asyncio.run(DRAW_RELAY.register_draw_link("jeton-abc", 1700000000)) is False
+        assert journal == []
+        # clé présente mais serveur vide : même repli
+        _write_credentials(server_url="", api_key="clef-test")
+        assert asyncio.run(DRAW_RELAY.register_draw_link("jeton-abc", 1700000000)) is False
+        assert journal == []
+
+    @pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500, 503])
+    def test_register_refused_by_the_relay_is_false(self, user_root, monkeypatch, status):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send([], status))
+        assert asyncio.run(DRAW_RELAY.register_draw_link("jeton-abc", 1700000000)) is False
+
+    @pytest.mark.parametrize("error", [OSError("réseau"), TimeoutError("lent"),
+                                       RuntimeError("boum")])
+    def test_network_failure_is_false_and_never_raises(self, user_root, monkeypatch, error):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+
+        async def _boom(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
+        assert asyncio.run(DRAW_RELAY.register_draw_link("jeton-abc", 1700000000)) is False
+
+    def test_invalid_token_or_expiry_is_false(self, user_root, monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 200))
+        assert asyncio.run(DRAW_RELAY.register_draw_link("", 1700000000)) is False
+        assert asyncio.run(DRAW_RELAY.register_draw_link("jeton", "pas-une-date")) is False
+        assert journal == []
+
+    def test_logs_never_contain_the_token_nor_the_api_key(self, user_root, monkeypatch,
+                                                         caplog):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-tres-secrete")
+        journal = []
+
+        async def _boom(*args, **kwargs):
+            raise OSError("réseau coupé")
+
+        with caplog.at_level(logging.DEBUG):
+            monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
+            assert asyncio.run(
+                DRAW_RELAY.register_draw_link("jeton-secret-0123456789", 1700000000)) is False
+            monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 500))
+            assert asyncio.run(
+                DRAW_RELAY.register_draw_link("jeton-secret-0123456789", 1700000000)) is False
+            monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 200))
+            assert asyncio.run(
+                DRAW_RELAY.register_draw_link("jeton-secret-0123456789", 1700000000)) is True
+            assert asyncio.run(
+                DRAW_RELAY.unregister_draw_link("jeton-secret-0123456789")) is True
+        assert "jeton-secret-0123456789" not in caplog.text
+        assert "clef-tres-secrete" not in caplog.text
+
+    def test_unregister_deletes_the_link_with_the_token_in_the_path(self, user_root,
+                                                                   monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr/", api_key="clef-test")
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 204))
+        assert asyncio.run(DRAW_RELAY.unregister_draw_link("jeton/a b")) is True
+        assert journal[0]["method"] == "DELETE"
+        assert journal[0]["url"] == "https://aih.holaf.fr/api/comfy/draw-links/jeton%2Fa%20b"
+        assert journal[0]["payload"] is None
+        # Retrait refusé ou réseau coupé : False, jamais d'exception.
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send([], 404))
+        assert asyncio.run(DRAW_RELAY.unregister_draw_link("jeton-abc")) is False
+
+        async def _boom(*args, **kwargs):
+            raise OSError("réseau")
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
+        assert asyncio.run(DRAW_RELAY.unregister_draw_link("jeton-abc")) is False
+
+    def test_relay_base_is_the_server_url_without_the_api_suffix(self, user_root):
+        _write_credentials(server_url="https://aih.holaf.fr/", api_key="clef-test")
+        assert DRAW_RELAY.relay_base() == "https://aih.holaf.fr"
+        _write_credentials(server_url="", api_key="clef-test")
+        assert DRAW_RELAY.relay_base() == ""
+        _write_credentials(server_url="aih.holaf.fr", api_key="clef-test")
+        assert DRAW_RELAY.relay_base() == ""
+
+    def test_real_http_round_trip_against_a_local_relay(self, user_root):
+        """Transport réel (aiohttp) : méthode, en-tête Bearer et corps JSON."""
+        seen = []
+
+        async def _relay_handler(request):
+            seen.append({
+                "auth": request.headers.get("Authorization"),
+                "body": await request.json(),
+                "method": request.method,
+                "path": request.path,
+            })
+            return web.json_response({"linked": True}, status=201)
+
+        async def scenario():
+            app = web.Application()
+            app.router.add_post("/api/comfy/draw-links", _relay_handler)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                base = str(client.make_url("/")).rstrip("/")
+                _write_credentials(server_url=base, api_key="clef-reelle")
+                return await DRAW_RELAY.register_draw_link("jeton-reseau", 1700000123)
+            finally:
+                await client.close()
+
+        assert asyncio.run(scenario()) is True
+        assert seen == [{"auth": "Bearer clef-reelle",
+                         "body": {"token": "jeton-reseau", "expires": 1700000123},
+                         "method": "POST", "path": "/api/comfy/draw-links"}]
+
+    def test_real_http_failure_is_false(self, user_root):
+        """Relais qui répond 503 : False (aucune exception)."""
+        async def _refuse(request):
+            return web.json_response({"error": "refusé"}, status=503)
+
+        async def scenario():
+            app = web.Application()
+            app.router.add_post("/api/comfy/draw-links", _refuse)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                base = str(client.make_url("/")).rstrip("/")
+                _write_credentials(server_url=base, api_key="clef-test")
+                return await DRAW_RELAY.register_draw_link("jeton-reseau", 1700000123)
+            finally:
+                await client.close()
+
+        assert asyncio.run(scenario()) is False
+
+
+class TestSessionRelayRegistration:
+    """La création de session enregistre le jeton, SANS jamais échouer."""
+
+    def test_create_session_registers_the_token_and_reports_it(self, user_root, phone_app,
+                                                               monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 201))
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            return response.status, created
+
+        status, created = _run(phone_app, scenario)
+        assert status == 200
+        assert created["relay_registered"] is True
+        assert created["relay_base"] == "https://aih.holaf.fr"
+        assert len(journal) == 1
+        assert journal[0]["payload"] == {"token": created["token"],
+                                        "expires": int(created["expires"])}
+        # Le reste du contrat de réponse est inchangé.
+        for key in ("token", "ttl", "expires", "name", "width", "height", "mode",
+                    "settings"):
+            assert key in created
+
+    @pytest.mark.parametrize("status", [401, 503])
+    def test_relay_refusal_still_creates_the_session(self, user_root, phone_app, monkeypatch,
+                                                     status):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send([], status))
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            state = await client.get("/aih/draw-session/" + created["token"])
+            return response.status, created, (await state.json())["state"]
+
+        code, created, state = _run(phone_app, scenario)
+        assert code == 200
+        assert created["relay_registered"] is False
+        assert created["relay_base"] == ""
+        assert created["token"]
+        assert state == PD.STATE_PENDING
+
+    def test_network_failure_still_creates_the_session(self, user_root, phone_app, monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+
+        async def _boom(*args, **kwargs):
+            raise OSError("réseau coupé")
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            page = await client.get("/aih/draw/" + created["token"])
+            return response.status, created, page.status
+
+        code, created, page_status = _run(phone_app, scenario)
+        assert code == 200
+        assert created["relay_registered"] is False
+        assert page_status == 200, "la page de dessin reste servie par le pack"
+
+    def test_an_unexpected_relay_crash_cannot_break_the_session(self, user_root, phone_app,
+                                                                monkeypatch):
+        async def _explode(*args, **kwargs):
+            raise RuntimeError("bug du relais")
+
+        monkeypatch.setattr(DRAW_RELAY, "register_draw_link", _explode)
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            return response.status, created
+
+        code, created = _run(phone_app, scenario)
+        assert code == 200
+        assert created["relay_registered"] is False
+        assert created["token"]
+
+    def test_no_relay_configured_is_false_without_network(self, user_root, phone_app,
+                                                          monkeypatch):
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 200))
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            return response.status, created
+
+        code, created = _run(phone_app, scenario)
+        assert code == 200
+        assert created["relay_registered"] is False
+        assert created["relay_base"] == ""
+        assert journal == [], "aucun appel réseau sans serveur AI-Helper configuré"
+
+    def test_delete_session_unregisters_the_link_best_effort(self, user_root, phone_app,
+                                                             monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 200))
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            journal.clear()
+            deleted = await client.delete("/aih/draw-session/" + created["token"])
+            return created["token"], deleted.status, await deleted.json()
+
+        token, status, body = _run(phone_app, scenario)
+        assert (status, body) == (200, {"deleted": True})
+        assert len(journal) == 1
+        assert journal[0]["method"] == "DELETE"
+        assert journal[0]["url"].endswith("/api/comfy/draw-links/" + token)
+
+    def test_delete_still_succeeds_when_the_relay_is_unreachable(self, user_root, phone_app,
+                                                                 monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+
+        async def _boom(*args, **kwargs):
+            raise OSError("réseau coupé")
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            deleted = await client.delete("/aih/draw-session/" + created["token"])
+            return response.status, deleted.status, await deleted.json()
+
+        code, status, body = _run(phone_app, scenario)
+        assert code == 200
+        assert (status, body) == (200, {"deleted": True})
+
+    def test_route_logs_never_contain_the_token_nor_the_api_key(self, user_root, phone_app,
+                                                              monkeypatch, caplog):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-ultra-secrete")
+
+        async def _boom(*args, **kwargs):
+            raise OSError("réseau coupé")
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            return created["token"]
+
+        with caplog.at_level(logging.DEBUG):
+            token = _run(phone_app, scenario)
+        assert token not in caplog.text
+        assert "clef-ultra-secrete" not in caplog.text
+
+
 # ══════════════════ 6. Contrat « zéro mot de passe » ════════════════════
 
 #: Mots interdits par tests/test_no_password.py (le contrat vaut pour TOUT le
@@ -1252,6 +1597,7 @@ AUTH_TOKENS = (
 NEW_FILES = (
     "aih/phone_draw.py",
     "aih/phone_draw_page.py",
+    "aih/draw_relay.py",
     "nodes/holaf_phone_canvas.py",
     "js/holaf_phone_canvas.js",
 )
@@ -1301,7 +1647,7 @@ PC_KEYS = (
     "pc.qrAlt", "pc.qrUnavailable", "pc.shortCode", "pc.expiresIn",
     "pc.expiredShort", "pc.expired", "pc.sessionGone", "pc.saved",
     "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
-    "pc.sessionCancelled", "pc.pollError",
+    "pc.sessionCancelled", "pc.pollError", "pc.localLinkRefused", "pc.localLinkNoRelay",
 )
 
 

@@ -659,6 +659,8 @@ import "./aih_i18n.js";
         "pc.cancelSession": "Annuler la session",
         "pc.sessionCancelled": "Session de dessin annulée.",
         "pc.pollError": "Serveur injoignable : {message}",
+        "pc.localLinkRefused": "Lien direct sur ce pack : l'enregistrement auprès du relais AI-Helper a échoué, le téléphone doit donc pouvoir joindre cette adresse.",
+        "pc.localLinkNoRelay": "Lien direct sur ce pack : aucune adresse de relais AI-Helper exploitable n'est configurée, le téléphone doit donc pouvoir joindre cette adresse.",
 
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "Terminal AIH",
@@ -2463,6 +2465,8 @@ import "./aih_i18n.js";
         "pc.cancelSession": "Cancel session",
         "pc.sessionCancelled": "Drawing session cancelled.",
         "pc.pollError": "Server unreachable: {message}",
+        "pc.localLinkRefused": "Direct link to this pack: registration with the AI-Helper relay failed, so the phone must be able to reach this address.",
+        "pc.localLinkNoRelay": "Direct link to this pack: no usable AI-Helper relay address is configured, so the phone must be able to reach this address.",
 
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "AIH Terminal",

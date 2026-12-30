@@ -3272,10 +3272,14 @@ def _register_phone_draw_group(r):
     et le CSRF same-host du middleware global reste actif) :
 
       * ``POST   /aih/draw-session``        → crée la session éphémère
-        (``{name?, mode?, settings?, w?, h?}`` → ``{token, ttl, ...}``) ;
+        (``{name?, mode?, settings?, w?, h?}`` → ``{token, ttl, relay_registered,
+        relay_base, ...}``) et ENREGISTRE le jeton auprès du relais AI-Helper
+        (``aih/draw_relay.py``, best-effort : ``relay_registered`` dit si le QR
+        peut pointer sur ``{relay_base}/api/comfy/draw/{jeton}``) ;
       * ``GET    /aih/draw-session/{token}`` → état pour le polling de la node
         (``pending`` / ``done`` / ``expired``) + la cible et les settings ;
-      * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic) ;
+      * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic) et le
+        retire du relais (best-effort) ;
       * ``GET    /aih/draw/{token}``        → la PAGE de dessin (HTML sous CSP
         stricte, ``no-store``) ; ``?l=en`` pour l'anglais ;
       * ``POST   /aih/draw/{token}``        → le PNG du téléphone (multipart
@@ -3286,7 +3290,7 @@ def _register_phone_draw_group(r):
     Le registre (jetons, TTL borné, purge, borne mémoire) vit dans
     ``aih/phone_draw.py`` ; la page dans ``aih/phone_draw_page.py``.
     """
-    from aih import node_image, phone_draw, phone_draw_page
+    from aih import draw_relay, node_image, phone_draw, phone_draw_page
 
     #: Les 6 réglages de résolution (les 5 widgets repris de la v2 + le ratio).
     RESOLUTION_FIELDS = tuple(node_image.RESOLUTION_WIDGETS) + ("aspect_ratio",)
@@ -3345,6 +3349,20 @@ def _register_phone_draw_group(r):
         record = phone_draw.REGISTRY.create(
             name=name, width=width, height=height, mode=mode, settings=settings
         )
+        # Enregistrement auprès du RELAIS AI-Helper (config PAR UTILISATEUR) :
+        # le jeton est associé au propriétaire du pack, ce qui permet au relais
+        # public ``/api/comfy/draw/{jeton}`` de savoir quel pack appeler sans
+        # que le téléphone s'authentifie. BEST-EFFORT : un relais absent ou en
+        # échec ne doit JAMAIS empêcher l'ouverture de la session — le front
+        # retombe alors sur l'URL directe du pack (comportement d'origine).
+        relay_registered = False
+        try:
+            relay_registered = bool(
+                await draw_relay.register_draw_link(record["token"], record["expires"])
+            )
+        except Exception:
+            logging.exception("[AIH-PhoneDraw] enregistrement auprès du relais impossible")
+            relay_registered = False
         return web.json_response(
             {
                 "token": record["token"],
@@ -3355,6 +3373,11 @@ def _register_phone_draw_group(r):
                 "height": record["height"],
                 "mode": record["mode"],
                 "settings": record["settings"],
+                # ``relay_registered`` pilote le CHOIX du QR côté front :
+                # vrai = ``{relay_base}/api/comfy/draw/{jeton}``, faux = repli
+                # sur l'origine courante (``{origine}/aih/draw/{jeton}``).
+                "relay_registered": relay_registered,
+                "relay_base": draw_relay.relay_base() if relay_registered else "",
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -3372,7 +3395,15 @@ def _register_phone_draw_group(r):
     @r.delete("/aih/draw-session/{token}")
     async def aih_draw_session_delete_route(request):
         """Jette le jeton (200 ; ``deleted`` dit s'il existait encore)."""
-        deleted = phone_draw.REGISTRY.delete(request.match_info.get("token", ""))
+        token = request.match_info.get("token", "")
+        deleted = phone_draw.REGISTRY.delete(token)
+        if deleted:
+            # Le lien enregistré côté relais est RETIRÉ (best-effort : jamais
+            # bloquant, jamais bloquant la réponse).
+            try:
+                await draw_relay.unregister_draw_link(token)
+            except Exception:
+                logging.info("[AIH-PhoneDraw] retrait du relais ignoré")
         return web.json_response({"deleted": deleted}, headers={"Cache-Control": "no-store"})
 
     # ── 4. La page de dessin (téléphone) ─────────────────────────────
