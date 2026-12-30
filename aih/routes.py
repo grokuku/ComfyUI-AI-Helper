@@ -83,6 +83,10 @@ Groupes (ordre historique des commits du chantier C) :
      « Serveur » de la galerie (``credentials.json``, ``server_url``), pour que
      le QR pointe sur le RELAIS AI-Helper (``{base_url}/api/comfy/draw/{jeton}``)
      au lieu de l'origine de ComfyUI ; vide → le front garde l'origine courante.
+ 10. ``monitor``     : GET /aih/monitor (instantané unique ``{queue, system, gpu,
+     preview, last_runs}``, caches par ressource) et GET /aih/monitor/preview
+     (dernière trame de prévisualisation, ``no-store``) — monitoring agrégé
+     consommé par l'app compagnon ; logique dans ``aih/monitor.py``.
 
 Non portés volontairement :
   - GET /aih/terminal (WebSocket PTY **sans mot de passe**) : ABANDONNÉ —
@@ -3562,6 +3566,69 @@ def _register_draw_config_group(r):
     return 1
 
 
+def _register_monitor_group(r):
+    """Monitoring agrégé pour l'app compagnon (AI-Helper-Companion).
+
+    Deux routes, et rien d'autre :
+
+      * ``GET /aih/monitor`` → l'INSTANTANÉ unique ``{queue, system, gpu,
+        preview, last_runs}`` (logique et caches dans ``aih/monitor.py``) :
+        une seule requête pour l'app au lieu de multiplier les sondages ;
+      * ``GET /aih/monitor/preview`` → la dernière trame de prévisualisation
+        (``image/jpeg``/``image/png``/``image/webp``, ``no-store``), ou 404.
+
+    Lecture SEULE (aucune écriture : le middleware CSRF same-host n'a rien à
+    filtrer) et aucune authentification applicative — même régime que les
+    autres routes ``/aih/*`` (contrat ``tests/test_no_password.py``).
+
+    Le groupe POSE aussi l'espion de prévisualisation sur
+    ``PromptServer.instance.send_sync`` (chaînage : le hook du profiler reste
+    appelé).
+    """
+    import asyncio
+
+    from aih import monitor
+
+    def _json_error(message, status):
+        """Erreur JSON du groupe : jamais de corps mis en cache."""
+        return web.json_response(
+            {"error": message}, status=status, headers={"Cache-Control": "no-store"}
+        )
+
+    # ── 1. Instantané unique ────────────────────────────────────────────
+    @r.get("/aih/monitor")
+    async def aih_monitor_route(request):
+        """Instantané ``{queue, system, gpu, preview, last_runs}`` (no-store)."""
+        try:
+            # Bloqant (HTTP local + collecte perf) : hors de la boucle d'événements.
+            instantane = await asyncio.get_running_loop().run_in_executor(
+                None, monitor.instantane
+            )
+        except Exception as exc:
+            logging.warning("[AIH-Monitor] instantané indisponible: %s", exc)
+            return _json_error("état de la file d'exécution indisponible", 503)
+        return web.json_response(instantane, headers={"Cache-Control": "no-store"})
+
+    # ── 2. Dernière image de prévisualisation ───────────────────────────
+    @r.get("/aih/monitor/preview")
+    async def aih_monitor_preview_route(request):
+        """Dernière trame de preview (octets + type mime), ou 404."""
+        courante = monitor.preview_courante()
+        if courante is None:
+            return _json_error("aucune image de prévisualisation", 404)
+        octets, type_mime = courante
+        return web.Response(
+            body=octets,
+            status=200,
+            content_type=type_mime,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # Espion de preview : CHAÎNE le send_sync existant (celui du profiler).
+    monitor.installer_hook()
+    return 2
+
+
 def register(server_routes):
     """Enregistre toutes les routes AIH sur l'objet routes du PromptServer.
 
@@ -3597,6 +3664,7 @@ def register(server_routes):
     _safe("node-image", _register_node_image_group, r)
     _safe("phone-draw", _register_phone_draw_group, r)
     _safe("draw-config", _register_draw_config_group, r)
+    _safe("monitor", _register_monitor_group, r)
     if _safe("local", _register_local_group, r):
         # Comportement d'origine de la source : le moteur de synchronisation
         # daemon du mode miroir démarre avec le chargement des routes local.
