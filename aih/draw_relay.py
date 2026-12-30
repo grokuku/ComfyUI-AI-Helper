@@ -18,7 +18,7 @@ média) :
     POST   {api_url}/comfy/draw-links   Bearer <api_key>   {"token": …, "expires": …}
     DELETE {api_url}/comfy/draw-links/{jeton}              (retrait, best-effort)
 
-Règles (verrouillées par ``tests/test_phone_canvas.py``) :
+Règles (verrouillées par ``tests/test_phone_draw.py``) :
 
   1. **JAMAIS d'exception propagée** : la création de la session de dessin ne
      doit pas dépendre du relais. Tout échec (serveur non configuré, réseau

@@ -75,9 +75,10 @@ Groupes (ordre historique des commits du chantier C) :
      ``aih/node_image.py``.
   8. ``phone-draw``  : POST /aih/draw-session, GET/DELETE
      /aih/draw-session/{token}, GET /aih/draw/{token} (page de dessin),
-     POST /aih/draw/{token} (envoi du PNG) — dessin sur smartphone de la node
-     ``AIHPhoneCanvas`` (session éphémère à jeton usage unique, registre dans
-     ``aih/phone_draw.py``, page dans ``aih/phone_draw_page.py``).
+     POST /aih/draw/{token} (envoi du PNG) — panneau « Dessiner sur le
+     téléphone » de la node ``AIHImageCanvas`` (session éphémère à jeton usage
+     unique, registre dans ``aih/phone_draw.py``, page dans
+     ``aih/phone_draw_page.py``).
   9. ``draw-config`` : GET /aih/draw-config → ``{base_url}`` — base du QR de la
      même node : l'URL du serveur AI-Helper déjà configurée pour la source
      « Serveur » de la galerie (``credentials.json``, ``server_url``), pour que
@@ -3264,9 +3265,11 @@ def _register_node_image_group(r):
 
 
 def _register_phone_draw_group(r):
-    """Dessin sur smartphone (AIHPhoneCanvas) : session éphémère, page, envoi.
+    """Dessin sur smartphone (panneau de la node AIHImageCanvas) : session
+    éphémère, page, envoi.
 
-    La node ``AIHPhoneCanvas`` appaire un téléphone par QR code. Cinq routes,
+    Le panneau « Dessiner sur le téléphone » de ``AIHImageCanvas`` appaire un
+    téléphone par QR code. Cinq routes,
     toutes SAME-ORIGIN (le pack n'a AUCUNE authentification applicative —
     contrat ``tests/test_no_password.py`` : le jeton à usage unique EST la clé,
     et le CSRF same-host du middleware global reste actif) :
@@ -3409,10 +3412,16 @@ def _register_phone_draw_group(r):
     # ── 4. La page de dessin (téléphone) ─────────────────────────────
     @r.get("/aih/draw/{token}")
     async def aih_draw_page_route(request):
-        """Page de dessin du téléphone (HTML autonome, CSP stricte, no-store)."""
+        """Page de dessin du téléphone (HTML autonome, CSP stricte, no-store).
+
+        ⚠️ Ouvrir la page = **CONNEXION** : la session passe ``connected`` et
+        n'expire plus (plus de compte à rebours). C'est ce que la node attend
+        pour retirer le QR de son panneau.
+        """
         lang = phone_draw_page.normalize_lang(request.query.get("l"))
         labels = phone_draw_page.strings(lang)
-        record = phone_draw.REGISTRY.get(request.match_info.get("token", ""))
+        token = request.match_info.get("token", "")
+        record = phone_draw.REGISTRY.get(token)
         if record is None:
             return _page(
                 phone_draw_page.render_message_page(
@@ -3427,14 +3436,24 @@ def _register_phone_draw_group(r):
                 ),
                 410,
             )
-        if record["state"] != phone_draw.STATE_PENDING:
+        if record["state"] not in (phone_draw.STATE_PENDING, phone_draw.STATE_CONNECTED):
             return _page(
                 phone_draw_page.render_message_page(
                     labels["page.expiredTitle"], labels["page.expiredBody"], lang
                 ),
                 410,
             )
-        return _page(phone_draw_page.render_draw_page(record, lang), 200)
+        # Connexion : la session devient ``connected`` (idempotent sur un
+        # rechargement de page) — plus aucune limite de temps d'usage.
+        connected = phone_draw.REGISTRY.mark_connected(token)
+        if connected is None:
+            return _page(
+                phone_draw_page.render_message_page(
+                    labels["page.expiredTitle"], labels["page.expiredBody"], lang
+                ),
+                410,
+            )
+        return _page(phone_draw_page.render_draw_page(connected, lang), 200)
 
     # ── 5. Envoi du dessin (multipart, usage unique) ──────────────────
     @r.post("/aih/draw/{token}")
@@ -3448,7 +3467,7 @@ def _register_phone_draw_group(r):
             return _json_error(
                 "ce lien de dessin a déjà été utilisé", 410, {"state": phone_draw.STATE_DONE}
             )
-        if record["state"] != phone_draw.STATE_PENDING:
+        if record["state"] not in (phone_draw.STATE_PENDING, phone_draw.STATE_CONNECTED):
             return _json_error(
                 "cette session de dessin a expiré", 410, {"state": phone_draw.STATE_EXPIRED}
             )
@@ -3514,7 +3533,7 @@ def _register_phone_draw_group(r):
             else:
                 settings = dict(record["settings"])
                 width, height = int(record["width"]), int(record["height"])
-            mode = node_image.parse_resize_mode(record["mode"])
+            mode = node_image.parse_resize_mode(fields.get("resize_mode") or record["mode"])
 
             data = bytes(payload)
             node_image.check_png_magic(data)
@@ -3537,6 +3556,7 @@ def _register_phone_draw_group(r):
             width=info["width"],
             height=info["height"],
             settings=settings,
+            mode=mode,
         )
         if done is None:  # course : une autre requête a consommé la session
             return _json_error(
@@ -3559,7 +3579,7 @@ def _register_phone_draw_group(r):
 
 
 def _register_draw_config_group(r):
-    """GET /aih/draw-config — base URL du QR de la node AIHPhoneCanvas.
+    """GET /aih/draw-config — base URL du QR de dessin (AIHImageCanvas).
 
     La page de dessin (``GET /aih/draw/{jeton}``) est servie par le pack, donc
     sur l'origine de ComfyUI — derrière Authentik, injoignable d'un téléphone en

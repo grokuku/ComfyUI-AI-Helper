@@ -1,17 +1,18 @@
 // ─────────────────────────────────────────────────────────────────────────
-// Harnais d'EXÉCUTION de la page de dessin du téléphone (AIHPhoneCanvas).
+// Harnais d'EXÉCUTION de la page de dessin du téléphone (panneau « Dessiner
+// sur le téléphone » de la node AIHImageCanvas).
 //
 // La page (HTML + script inline) est construite par PYTHON
 // (aih/phone_draw_page.py) : elle ne peut pas être rendue ici. Ce harnais
 // reçoit donc les fichiers HTML déjà rendus et les EXÉCUTE dans jsdom :
 //
-//     node js/test_helpers/phone_draw_page_runtime.mjs <page.html> [<expiree.html>]
+//     node js/test_helpers/phone_draw_page_runtime.mjs <page.html> [<expiree.html>] [<connectee.html>]
 //
 // jsdom n'implémente pas le canvas 2D : un contexte SIMULÉ enregistre chaque
 // opération (lineTo, stroke, fillRect, drawImage, toBlob…) et permet de
 // vérifier le CÂBLAGE RÉEL des outils (pinceau, gomme, couleur du trait,
 // épaisseur, couleur de fond, palette, import, annuler/rétablir/effacer,
-// résolution, envoi). Appelé par tests/test_phone_canvas.py.
+// résolution, envoi). Appelé par tests/test_phone_draw.py.
 //
 // Code de sortie : 0 = PASS, 1 = FAIL, 2 = SKIP (jsdom absent).
 // ─────────────────────────────────────────────────────────────────────────
@@ -20,9 +21,9 @@ import { readFileSync } from "node:fs";
 import { loadJsdomOrSkip } from "./jsdom_loader.mjs";
 
 const JSDOM = await loadJsdomOrSkip("phone_draw_page_runtime");
-const [pagePath, expiredPath] = process.argv.slice(2);
+const [pagePath, expiredPath, connectedPath] = process.argv.slice(2);
 if (!pagePath) {
-    console.error("usage: node phone_draw_page_runtime.mjs <page.html> [<expiree.html>]");
+    console.error("usage: node phone_draw_page_runtime.mjs <page.html> [<expiree.html>] [<connectee.html>]");
     process.exit(1);
 }
 
@@ -177,11 +178,11 @@ function boot(htmlPath) {
 }
 
 /** Événement pointeur (tactile) sur le canvas. */
-function pointer(window, type, x, y) {
+function pointer(window, type, x, y, pointerId = 1) {
     const event = new window.Event(type, { bubbles: true, cancelable: true });
     event.clientX = x;
     event.clientY = y;
-    event.pointerId = 1;
+    event.pointerId = pointerId;
     event.pointerType = "touch";
     event.button = 0;
     return event;
@@ -319,6 +320,111 @@ const page = boot(pagePath);
     assert.ok(doc.getElementById("size").textContent.includes("120×60"),
         "la nouvelle cible est affichée");
 
+    console.log("7 bis. Panneaux pliables indépendants (Résolution / Outils)");
+    const sectionRes = doc.getElementById("section-resolution");
+    const sectionTools = doc.getElementById("section-tools");
+    const btnRes = doc.getElementById("toggle-resolution");
+    const btnTools = doc.getElementById("toggle-tools");
+    assert.ok(sectionRes && sectionTools, "les deux sections existent");
+    assert.ok(btnRes && btnTools, "les deux boutons de pliage existent");
+    assert.strictEqual(sectionRes.classList.contains("collapsed"), false,
+        "section Résolution visible au départ");
+    btnRes.dispatchEvent(new window.Event("click"));
+    assert.strictEqual(sectionRes.classList.contains("collapsed"), true,
+        "un clic plie la section Résolution");
+    assert.strictEqual(btnRes.getAttribute("aria-expanded"), "false", "aria-expanded suit");
+    assert.strictEqual(sectionTools.classList.contains("collapsed"), false,
+        "pliage INDÉPENDANT : la section Outils reste ouverte");
+    btnRes.dispatchEvent(new window.Event("click"));
+    assert.strictEqual(sectionRes.classList.contains("collapsed"), false,
+        "un second clic la déplie");
+    assert.strictEqual(btnRes.getAttribute("aria-expanded"), "true", "aria-expanded revient");
+    btnTools.dispatchEvent(new window.Event("click"));
+    assert.strictEqual(sectionTools.classList.contains("collapsed"), true,
+        "la section Outils se plie aussi, séparément");
+    assert.strictEqual(sectionRes.classList.contains("collapsed"), false,
+        "la section Résolution n'est pas touchée");
+    btnTools.dispatchEvent(new window.Event("click"));
+    assert.strictEqual(sectionTools.classList.contains("collapsed"), false, "Outils dépliée");
+
+    console.log("7 ter. Mode « Déplacer/Zoom » : pincer pour zoomer, glisser pour déplacer");
+    const modeButton = doc.getElementById("mode-toggle");
+    const zoomLabel = doc.getElementById("zoom-label");
+    assert.strictEqual(modeButton.getAttribute("aria-pressed"), "false",
+        "mode dessin par défaut");
+    assert.ok(zoomLabel.textContent.includes("1.0"),
+        `zoom initial affiché (${zoomLabel.textContent})`);
+    modeButton.dispatchEvent(new window.Event("click"));
+    assert.strictEqual(modeButton.getAttribute("aria-pressed"), "true",
+        "un clic passe en mode Déplacer/Zoom");
+    assert.ok(modeButton.textContent.includes(strings(window)["page.modePan"]),
+        `le bouton annonce le mode courant (${modeButton.textContent})`);
+    assert.strictEqual(doc.getElementById("hint").textContent, strings(window)["page.hintPan"],
+        "l'aide suit le mode");
+    // Pincer : deux doigts qui s'écartent → zoom ×4.
+    const strokesBeforePan = log.filter((o) => o.op === "stroke").length;
+    canvas.dispatchEvent(pointer(window, "pointerdown", 10, 10, 1));
+    canvas.dispatchEvent(pointer(window, "pointerdown", 30, 10, 2));
+    canvas.dispatchEvent(pointer(window, "pointermove", 90, 10, 2));
+    assert.match(canvas.style.transform, /scale\(4\)/,
+        `le pincement zoome le canvas (${canvas.style.transform})`);
+    assert.ok(zoomLabel.textContent.includes("4.0"),
+        `le zoom affiché suit (${zoomLabel.textContent})`);
+    assert.strictEqual(log.filter((o) => o.op === "stroke").length, strokesBeforePan,
+        "en mode déplacement AUCUN trait n'est peint");
+    canvas.dispatchEvent(pointer(window, "pointerup", 90, 10, 2));
+    canvas.dispatchEvent(pointer(window, "pointerup", 10, 10, 1));
+    // Glisser avec un doigt → déplacement (borné au canvas).
+    const readPan = () => {
+        const m = /translate\((-?[\d.]+)px,(-?[\d.]+)px\)/.exec(canvas.style.transform);
+        return m ? [Number(m[1]), Number(m[2])] : [0, 0];
+    };
+    const panBefore = readPan();
+    canvas.dispatchEvent(pointer(window, "pointerdown", 50, 50, 3));
+    canvas.dispatchEvent(pointer(window, "pointermove", 20, 30, 3));
+    const panAfter = readPan();
+    assert.ok(Math.abs((panAfter[0] - panBefore[0]) + 30) < 0.01
+        && Math.abs((panAfter[1] - panBefore[1]) + 20) < 0.01,
+        `glisser déplace la vue de la distance du doigt (${panBefore} → ${panAfter})`);
+    canvas.dispatchEvent(pointer(window, "pointerup", 20, 30, 3));
+    // « Recentrer » remet la vue à l'échelle 1.
+    doc.getElementById("fit-view").dispatchEvent(new window.Event("click"));
+    assert.match(canvas.style.transform, /scale\(1\)/, "Recentrer remet le zoom à 1");
+    assert.ok(zoomLabel.textContent.includes("1.0"), "zoom affiché à 1.0");
+    // Retour au mode dessin : le doigt dessine à nouveau.
+    modeButton.dispatchEvent(new window.Event("click"));
+    assert.strictEqual(modeButton.getAttribute("aria-pressed"), "false", "retour au mode dessin");
+    assert.strictEqual(doc.getElementById("hint").textContent, strings(window)["page.hint"],
+        "l'aide revient au dessin");
+    const strokesBeforeDraw = log.filter((o) => o.op === "stroke").length;
+    canvas.dispatchEvent(pointer(window, "pointerdown", 12, 12, 4));
+    canvas.dispatchEvent(pointer(window, "pointermove", 32, 22, 4));
+    canvas.dispatchEvent(pointer(window, "pointerup", 32, 22, 4));
+    assert.ok(log.filter((o) => o.op === "stroke").length > strokesBeforeDraw,
+        "en mode dessin le doigt peint à nouveau");
+
+    console.log("7 quater. Mode de conversion (Crop / Scale / Letterbox) de la node");
+    const resizeSelect = doc.getElementById("resize_mode");
+    assert.ok(resizeSelect, "le sélecteur resize_mode est présent dans la section Résolution");
+    assert.deepStrictEqual(Array.from(resizeSelect.options).map((o) => o.value),
+        ["letterbox", "crop", "scale"], "mêmes valeurs que le widget resize_mode de la node");
+    assert.deepStrictEqual(Array.from(resizeSelect.options).map((o) => o.textContent),
+        ["Letterbox", "Crop", "Scale"],
+        "libellés de la node (Letterbox / Crop / Scale), sans parenthèses");
+    assert.strictEqual(resizeSelect.value, window.AIH_DRAW.mode,
+        "la valeur courante de la node est présélectionnée");
+    // Changer le mode sur le téléphone : N'ENVOIE RIEN tant que le dessin
+    // n'est pas envoyé (aucune synchro en direct par polling).
+    const beforeModeChange = calls.length;
+    resizeSelect.value = "crop";
+    resizeSelect.dispatchEvent(new window.Event("change"));
+    await tick(260);
+    const modeCalls = calls.slice(beforeModeChange);
+    assert.ok(modeCalls.some((c) => c.method === "GET" && c.url.startsWith(SIZE_URL)),
+        "un changement de mode redemande la cible (source unique)");
+    assert.ok(!modeCalls.some((c) => c.method === "POST"),
+        "AUCUN POST avant l'envoi du dessin (pas de synchro live)");
+
     console.log("8. Envoi : multipart data + les 6 réglages de résolution");
     doc.getElementById("send").dispatchEvent(new window.Event("click"));
     await tick(80);
@@ -328,9 +434,11 @@ const page = boot(pagePath);
         "URL avec le jeton (chemin de la page, quelle que soit l'origine qui la sert)");
     assert.ok(post.body.get("data"), "champ « data » (le PNG)");
     for (const name of ["model_type", "use_hd", "megapixels", "multiple_of",
-        "aspect_ratio", "orientation"]) {
+        "aspect_ratio", "orientation", "resize_mode"]) {
         assert.notStrictEqual(post.body.get(name), null, `réglage envoyé : ${name}`);
     }
+    assert.strictEqual(post.body.get("resize_mode"), "crop",
+        "le mode de conversion choisi sur le téléphone part avec le dessin");
     assert.strictEqual(post.body.get("aspect_ratio"), aspect.value, "ratio courant envoyé");
     assert.ok(startsWithString(status(doc), strings(window)["page.sent"]),
         `envoi confirmé (${status(doc)})`);
@@ -353,6 +461,28 @@ if (expiredPath) {
     canvas.dispatchEvent(pointer(window, "pointerup", 4, 4));
     assert.ok(!expired.ops.slice(before).some((o) => o.op === "stroke"),
         "lien expiré : le dessin est bloqué");
+}
+
+// ══ 3. Page CONNECTÉE (page ouverte : plus aucune limite de temps) ══════
+if (connectedPath) {
+    console.log("10. Page connectée : pas de compte à rebours, dessin et envoi possibles");
+    const linked = boot(connectedPath);
+    const { window, doc } = linked;
+    assert.strictEqual(String(window.AIH_DRAW.state), "connected", "état connecté injecté");
+    assert.strictEqual(doc.getElementById("countdown").textContent, "",
+        "aucune ligne « Connexion possible encore … » une fois connecté");
+    assert.strictEqual(doc.getElementById("countdown").hidden, true,
+        "la ligne de compte à rebours est masquée");
+    assert.strictEqual(doc.getElementById("send").disabled, false,
+        "l'envoi reste possible (session sans limite de temps)");
+    assert.strictEqual(status(doc), "", "aucun message d'expiration");
+    const canvas2 = doc.getElementById("canvas");
+    const before2 = linked.ops.length;
+    canvas2.dispatchEvent(pointer(window, "pointerdown", 6, 6));
+    canvas2.dispatchEvent(pointer(window, "pointermove", 26, 16));
+    canvas2.dispatchEvent(pointer(window, "pointerup", 26, 16));
+    assert.ok(linked.ops.slice(before2).some((o) => o.op === "stroke"),
+        "le doigt dessine sur une session connectée");
 }
 
 console.log("✅ page de dessin (script réel) : TOUS LES TESTS PASSENT");

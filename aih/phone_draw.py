@@ -5,26 +5,30 @@
 # the terms of the GNU General Public License, version 3 or any later
 # version. <https://www.gnu.org/licenses/>
 
-"""phone_draw.py — registre des sessions de dessin ÉPHÉMÈRES (AIHPhoneCanvas).
+"""phone_draw.py — registre des sessions de dessin ÉPHÉMÈRES (AIHImageCanvas).
 
-La node ``AIHPhoneCanvas`` (``nodes/holaf_phone_canvas.py``) appaire un
+Le panneau « Dessiner sur le téléphone » de la node ``AIHImageCanvas``
+(``nodes/holaf_image_canvas.py``, UI ``js/holaf_image_canvas.js``) appaire un
 téléphone par QR code. Le canal d'appairage est un JETON ALÉATOIRE à USAGE
 UNIQUE, gardé EN MÉMOIRE du process — rien n'est écrit sur le disque, rien ne
 survit à un redémarrage de ComfyUI :
 
   * ``POST   /aih/draw-session``        → crée une session (``{token, ttl}``) ;
-  * ``GET    /aih/draw-session/{token}`` → état (``pending`` / ``done`` /
-    ``expired``) pour le polling de la node ;
+  * ``GET    /aih/draw-session/{token}`` → état (``pending`` / ``connected`` /
+    ``done`` / ``expired``) pour le polling de la node ;
   * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic sur la node) ;
   * ``GET    /aih/draw/{token}``        → la page de dessin (téléphone) ;
   * ``POST   /aih/draw/{token}``        → le PNG du téléphone (usage unique).
 
-Règles du registre (verrouillées par ``tests/test_phone_canvas.py``) :
+Règles du registre (verrouillées par ``tests/test_phone_draw.py``) :
 
   1. **jeton** = ``secrets.token_urlsafe(16)`` (imprévisible, ~22 caractères) ;
-  2. **TTL** = 900 s par défaut, surchargeable par ``AIH_PHONE_DRAW_TTL`` et
-     BORNÉ (``MIN_TTL`` … ``MAX_TTL``) : une valeur absurde ne peut ni expirer
-     dans la milliseconde ni ouvrir un lien éternel ;
+  2. **deux phases** : la FENÊTRE DE CONNEXION (``pending``) dure 120 s par
+     défaut, surchargeable par ``AIH_PHONE_DRAW_TTL`` et BORNÉE (``MIN_TTL`` …
+     ``MAX_TTL``) ; dès que le téléphone OUVRE la page (``GET /aih/draw/{token}``)
+     la session passe ``connected`` et n'expire PLUS (aucune limite de durée
+     d'usage : elle reste valable jusqu'à l'envoi, au retrait par la node ou à
+     la borne de sécurité ``SESSION_MAX_S``) ;
   3. **usage unique** : le premier ``POST /aih/draw/{token}`` consommé passe la
      session à ``done`` ; un second envoi reçoit 410 (jamais un second fichier) ;
   4. **expiration** : l'état est calculé PARESSEUSEMENT à chaque lecture
@@ -45,32 +49,48 @@ import time
 
 logger = logging.getLogger("Holaf.PhoneDraw")
 
-#: TTL par défaut d'une session de dessin (15 minutes).
-DEFAULT_TTL = 900
+#: TTL par défaut de la FENÊTRE DE CONNEXION (2 minutes).
+#:
+#: Une session a DEUX phases :
+#:
+#:   1. ``pending`` : le QR est affiché, le téléphone ne s'est pas encore
+#:      connecté. Cette fenêtre est COURTE (:data:`DEFAULT_TTL`) — si personne
+#:      n'ouvre le lien, le jeton meurt et il faut relancer le QR ;
+#:   2. ``connected`` : la page de dessin a été OUVERTE (``GET /aih/draw/{token}``).
+#:      La session n'expire PLUS : elle reste valable jusqu'à l'envoi du dessin
+#:      (``done``), à son retrait par la node (``DELETE``) ou à la borne de
+#:      sécurité :data:`SESSION_MAX_S`.
+DEFAULT_TTL = 120
 
-#: Variable d'environnement qui surcharge le TTL (en secondes).
+#: Variable d'environnement qui surcharge la fenêtre de connexion (secondes).
 ENV_TTL = "AIH_PHONE_DRAW_TTL"
 
-#: Bornes du TTL : trop court, l'utilisateur n'a pas le temps d'ouvrir le lien ;
-#: trop long, un lien oublié reste vivant indéfiniment.
+#: Bornes de la fenêtre de connexion : trop courte, l'utilisateur n'a pas le
+#: temps de scanner ; trop longue, un QR oublié reste vivant.
 MIN_TTL = 30
-MAX_TTL = 7200
+MAX_TTL = 600
+
+#: Borne de SÉCURITÉ d'une session (24 h) : une session connectée ne survit pas
+#: indéfiniment dans la mémoire du process, même si la node a disparu sans
+#: appeler ``DELETE`` (onglet fermé, crash du navigateur…).
+SESSION_MAX_S = 86400
 
 #: Nombre maximal de sessions vivantes simultanées (borne mémoire).
 MAX_SESSIONS = 64
 
-#: Délai de GRÂCE après expiration : la session reste lisible en état
+#: Délai de GRÂCE après la mort d'une session : elle reste lisible en état
 #: ``expired`` (au lieu de disparaître en 404) le temps que la node le constate.
 EXPIRED_GRACE = 300
 
 #: États possibles d'une session.
-STATE_PENDING = "pending"
+STATE_PENDING = "pending"          # QR affiché, en attente du téléphone
+STATE_CONNECTED = "connected"      # page ouverte : plus de limite de temps
 STATE_DONE = "done"
 STATE_EXPIRED = "expired"
 
 
 def ttl_seconds():
-    """TTL courant d'une session (``AIH_PHONE_DRAW_TTL``, borné à MIN..MAX).
+    """Fenêtre de CONNEXION courante (``AIH_PHONE_DRAW_TTL``, bornée MIN..MAX).
 
     Lu à CHAQUE création : la variable d'environnement prend effet sans
     redémarrage, et un test peut l'abaisser sans toucher au code.
@@ -110,13 +130,24 @@ class SessionRegistry:
 
     # ── Purge / borne ───────────────────────────────────────────────────
 
+    @staticmethod
+    def _deadline_of(record):
+        """Instant où la session meurt (borne de purge, avec la grâce ensuite).
+
+        * ``pending`` / ``expired`` : la FIN de la fenêtre de connexion ;
+        * ``connected`` / ``done`` : la borne de sécurité (:data:`SESSION_MAX_S`).
+        """
+        if record["state"] in (STATE_PENDING, STATE_EXPIRED):
+            return float(record.get("connect_by") or record["expires"])
+        return float(record["expires"])
+
     def _purge_locked(self, now, keep=None):
-        """Retire les entrées expirées depuis plus que la grâce (ou en trop)."""
+        """Retire les entrées mortes depuis plus que la grâce (ou en trop)."""
         for token in list(self._items):
             if token == keep:
                 continue
             record = self._items[token]
-            if now >= record["expires"] + EXPIRED_GRACE:
+            if now >= self._deadline_of(record) + EXPIRED_GRACE:
                 self._items.pop(token, None)
         if len(self._items) <= self.max_sessions:
             return
@@ -124,7 +155,7 @@ class SessionRegistry:
         # celles qui sont déjà consommées ou expirées.
         def _rank(entry):
             token, record = entry
-            dead = record["state"] != STATE_PENDING or now >= record["expires"]
+            dead = self._state_of(record, now) != STATE_PENDING
             return (0 if dead else 1, record["created"], token)
 
         for token, _record in sorted(self._items.items(), key=_rank):
@@ -135,17 +166,31 @@ class SessionRegistry:
 
     # ── État calculé ────────────────────────────────────────────────────
 
-    @staticmethod
-    def _state_of(record, now):
-        """État EFFECTIF d'une session à l'instant ``now`` (expiration paresseuse)."""
-        if record["state"] == STATE_PENDING and now >= record["expires"]:
+    @classmethod
+    def _state_of(cls, record, now):
+        """État EFFECTIF d'une session à l'instant ``now`` (expiration paresseuse).
+
+        Seule la phase ``pending`` (fenêtre de connexion) ET la borne de
+        sécurité d'une session connectée peuvent expirer : une session
+        ``connected`` n'a AUCUNE limite de temps côté usage.
+        """
+        if record["state"] == STATE_PENDING:
+            if now >= float(record.get("connect_by") or record["expires"]):
+                return STATE_EXPIRED
+            return STATE_PENDING
+        if record["state"] == STATE_CONNECTED and now >= float(record["expires"]):
             return STATE_EXPIRED
         return record["state"]
 
     def _view(self, record, now):
         """Vue PUBLIQUE d'une session (jamais la structure interne)."""
         state = self._state_of(record, now)
-        remaining = 0 if state != STATE_PENDING else max(0, int(record["expires"] - now))
+        # ``remaining`` = temps restant de la FENÊTRE DE CONNEXION (0 hors
+        # phase « pending » : une session connectée n'a plus de compte à rebours).
+        remaining = 0
+        if state == STATE_PENDING:
+            connect_by = float(record.get("connect_by") or record["expires"])
+            remaining = max(0, int(connect_by - now))
         return {
             "token": record["token"],
             "name": record["name"],
@@ -156,6 +201,7 @@ class SessionRegistry:
             "rev": int(record["rev"]),
             "created": float(record["created"]),
             "expires": float(record["expires"]),
+            "connect_by": float(record.get("connect_by") or record["expires"]),
             "remaining": remaining,
             "settings": dict(record["settings"]),
         }
@@ -172,7 +218,9 @@ class SessionRegistry:
             height: hauteur cible (px).
             mode: mode de conversion (``letterbox``/``crop``/``scale``).
             settings: les 6 réglages de résolution normalisés (dict).
-            ttl: durée de vie en secondes (défaut : :func:`ttl_seconds`).
+            ttl: durée de la FENÊTRE DE CONNEXION en secondes (défaut :
+                :func:`ttl_seconds`). Une fois la page ouverte par le
+                téléphone, la session n'expire plus (borne :data:`SESSION_MAX_S`).
         """
         now = self.clock()
         lifetime = ttl_seconds() if ttl is None else max(MIN_TTL, min(MAX_TTL, int(ttl)))
@@ -185,7 +233,9 @@ class SessionRegistry:
             "state": STATE_PENDING,
             "rev": 0,
             "created": now,
-            "expires": now + lifetime,
+            # Fenêtre de CONNEXION (courte) puis borne de sécurité (longue).
+            "connect_by": now + lifetime,
+            "expires": now + float(SESSION_MAX_S),
             "settings": dict(settings or {}),
         }
         with self._lock:
@@ -214,8 +264,48 @@ class SessionRegistry:
         with self._lock:
             return self._items.pop(token, None) is not None
 
-    def mark_done(self, token, rev, width, height, settings=None):
+    def mark_connected(self, token):
+        """Le téléphone a OUVERT la page de dessin : fin de la fenêtre de connexion.
+
+        La session passe ``connected`` et n'expire PLUS (aucune limite de durée
+        d'usage) : elle reste valable jusqu'à l'envoi du dessin, son retrait par
+        la node (``DELETE``) ou la borne de sécurité :data:`SESSION_MAX_S`.
+
+        Idempotent : recharger la page d'une session déjà connectée rend la vue
+        sans rien changer.
+
+        Returns:
+            dict|None: la vue publique, ou ``None`` si la session est inconnue,
+            encore ``pending`` mais TROP TARDIVE, déjà consommée ou expirée.
+        """
+        token = str(token or "")
+        if not token:
+            return None
+        now = self.clock()
+        with self._lock:
+            record = self._items.get(token)
+            if record is None:
+                return None
+            state = self._state_of(record, now)
+            if state == STATE_PENDING:
+                record["state"] = STATE_CONNECTED
+                record["connected_at"] = now
+            elif state != STATE_CONNECTED:
+                return None
+            return self._view(record, now)
+
+    def mark_done(self, token, rev, width, height, settings=None, mode=None):
         """Consomme la session après un envoi réussi (USAGE UNIQUE).
+
+        Args:
+            token: jeton de la session.
+            rev: révision de l'image écrite.
+            width: largeur RÉELLE de l'image reçue (cible choisie sur le
+                téléphone).
+            height: hauteur RÉELLE de l'image reçue.
+            settings: les réglages utilisés sur le téléphone (ils font foi).
+            mode: mode de conversion réellement utilisé sur le téléphone, ou
+                ``None`` pour conserver celui de la session.
 
         Returns:
             dict|None: la vue publique de la session consommée, ou ``None`` si
@@ -230,7 +320,7 @@ class SessionRegistry:
             record = self._items.get(token)
             if record is None:
                 return None
-            if self._state_of(record, now) != STATE_PENDING:
+            if self._state_of(record, now) not in (STATE_PENDING, STATE_CONNECTED):
                 return None
             record["state"] = STATE_DONE
             record["rev"] = int(rev)
@@ -238,6 +328,8 @@ class SessionRegistry:
             record["height"] = int(height)
             if settings:
                 record["settings"] = dict(settings)
+            if mode:
+                record["mode"] = str(mode)
             return self._view(record, now)
 
     def clear(self):

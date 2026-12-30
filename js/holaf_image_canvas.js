@@ -4,35 +4,62 @@
  *
  * AIH Image Canvas — UI de la node autonome « AIHImageCanvas ».
  *
- * La node est un « mix » Resolution Preset v2 + Load Image + éditeur miniPaint :
- * elle possède SON image (aucun lien avec la galerie du site web), l'ouvre dans
- * l'éditeur ``/minipaint/`` servi same-origin par le pack, et la restitue.
+ * La node est un « mix » Resolution Preset v2 + Load Image + DEUX façons de
+ * dessiner l'image (aucun lien avec la galerie du site web) :
  *
- * RÔLE DE CE FICHIER : le DOM et le protocole d'ouverture/sauvegarde. Il ne
- * calcule AUCUNE résolution (source unique = le backend, via
- * ``GET /aih/node-image/size``) et n'écrit AUCUN fichier lui-même (la
- * sauvegarde passe par ``POST /aih/node-image``).
+ *   1. « Éditer l'image » — l'éditeur miniPaint vendu ``/minipaint/`` servi
+ *      same-origin par le pack, ouvert par ``window.open`` (repli en overlay
+ *      iframe sandboxé si le navigateur bloque la fenêtre) ;
+ *   2. « Dessiner sur le téléphone » — une SESSION ÉPHÉMÈRE de dessin
+ *      (``POST /aih/draw-session``) affichée en QR CODE dans la node ; le
+ *      téléphone ouvre la page de dessin et envoie son PNG
+ *      (``POST /aih/draw/{token}``), la node interroge la session toutes les
+ *      2 s jusqu'à ``done`` / ``expired``.
  *
- *   - les 9 widgets NATIFS restent dans ``node.widgets`` et portent la
- *     sérialisation du workflow ; ils sont MASQUÉS à l'écran (``widget.hidden``
- *     ET ``widget.options.hidden``, sans toucher au type ni à ``serialize``) ;
- *   - un seul DOM widget ``aih_image_canvas_ui`` (``serialize:false``) affiche
- *     3 lignes compactes + l'aperçu en bas. Il est « growable » : il DÉCLARE
- *     une hauteur minimale/maximale CONSTANTES (getMinHeight/getMaxHeight) et
- *     ne surcharge JAMAIS ``computeSize`` — la hauteur de l'aperçu est la part
- *     d'espace libre que le frontend lui attribue, jamais une valeur relue de
- *     ``node.size`` (sinon boucle : le widget demande la hauteur de la node →
- *     LiteGraph agrandit la node → le widget redemande, indéfiniment) ;
- *   - « Edit image » : résolution cible → image existante (ou canvas blanc
- *     opaque) → ``window.open`` sur ``/minipaint/`` (same-origin), avec repli
- *     en overlay iframe sandboxé si le navigateur bloque la fenêtre ;
- *   - l'API de l'éditeur (miniPaint 5.0.1) est ``win.miniPaint`` — AUCUN
- *     ``postMessage`` en 5.0.1 : ``open(source, {name})``, ``on_save({blob,
- *     name})`` (la valeur rendue est une PROMESSE : rejetée, le document reste
- *     « non enregistré ») ;
- *   - à la sauvegarde : ``image_file`` = nom du fichier stocké, ``revision``
- *     incrémenté (les deux sont les widgets natifs → persistés), aperçu
- *     rafraîchi avec ``rev`` en cache-busting.
+ * Les deux panneaux COHABITENT dans le même DOM widget : les 9 widgets NATIFS
+ * restent dans ``node.widgets`` et portent la sérialisation du workflow (ils
+ * sont MASQUÉS à l'écran sans toucher au type ni à ``serialize``), un seul DOM
+ * widget ``aih_image_canvas_ui`` (``serialize:false``) affiche 3 lignes
+ * compactes (résolution, conversion, boutons) + le bloc QR (masqué tant
+ * qu'aucune session n'est ouverte) + l'aperçu en bas.
+ *
+ * RÔLE DE CE FICHIER : le DOM et le protocole. Il ne calcule AUCUNE résolution
+ * (source unique = le backend, via ``GET /aih/node-image/size``) et n'écrit
+ * AUCUN fichier lui-même (miniPaint passe par ``POST /aih/node-image``, le
+ * téléphone par ``POST /aih/draw/{token}``).
+ *
+ * Points verrouillés par les tests :
+ *
+ *   - le DOM widget est « growable » : il DÉCLARE une hauteur minimale et
+ *     maximale CONSTANTES (getMinHeight / getMaxHeight) et ne surcharge JAMAIS
+ *     ``computeSize`` — la hauteur de l'aperçu est la part d'espace libre que
+ *     le frontend lui attribue, jamais une valeur relue de ``node.size``
+ *     (sinon boucle : le widget demande la hauteur de la node → LiteGraph
+ *     agrandit la node → le widget redemande, indéfiniment) ;
+ *   - « Éditer l'image » : résolution cible → image existante (ou canvas blanc
+ *     opaque) → ``window.open`` sur ``/minipaint/`` (same-origin) ; l'API de
+ *     l'éditeur (miniPaint 5.0.1) est ``win.miniPaint`` — AUCUN ``postMessage``
+ *     en 5.0.1 : ``open(source, {name})``, ``on_save({blob, name})`` (la valeur
+ *     rendue est une PROMESSE : rejetée, le document reste « non enregistré ») ;
+ *   - « Dessiner sur le téléphone » : ``POST /aih/draw-session`` (name, mode,
+ *     settings de résolution) → ``{token, ttl}`` ; QR CODE rendu par la brique
+ *     vendorée ``vendor/holaf/holaf-qrcode.js`` (``HolafQrcode.render({text})``
+ *     → une ``<svg>`` : aucun service tiers, l'URL ne quitte pas le poste),
+ *     CODE COURT du jeton, COMPTE À REBOURS du TTL et bouton « Copier le lien » ;
+ *   - l'URL du QR : ``{relay_base}/api/comfy/draw/{jeton}`` QUAND le pack a pu
+ *     ENREGISTRER la session auprès du relais AI-Helper (``relay_registered:
+ *     true`` + ``relay_base``), sinon l'origine courante ``{origine}/aih/draw/
+ *     {jeton}`` — un message sous le QR dit alors POURQUOI le lien pointe sur
+ *     le pack, plutôt qu'un QR silencieusement inutilisable ;
+ *   - polling ``GET /aih/draw-session/{token}`` toutes les 2 s : ``pending``
+ *     (QR + compte à rebours), ``connected`` (page OUVERTE : QR retiré, plus
+ *     aucune limite de temps), ``done`` (``image_file`` = le nom imposé par la
+ *     session, ``revision`` incrémenté, aperçu rechargé, QR retiré, widgets de
+ *     RÉSOLUTION et ``resize_mode`` mis à jour avec les choix du téléphone),
+ *     ``expired`` / 404 / 410 (message clair, QR retiré, minuteurs arrêtés) ;
+ *   - re-clic → ``DELETE`` de l'ancien jeton puis nouvelle session ; retrait de
+ *     la node, reconfiguration du workflow et fermeture de l'onglet
+ *     (``keepalive``) → ``DELETE`` des jetons vivants.
  *
  * ⚠️ Le nom du DOM widget NE porte PAS le préfixe ``holaf_`` : ``aih/repair_workflow.py``
  * traite tout widget ``holaf_*`` absent de ``CURRENT_EXTENSION_WIDGETS`` comme un
@@ -40,6 +67,7 @@
  */
 
 import "./aih_strings.js";
+import { HolafQrcode } from "./vendor/holaf/holaf-qrcode.js";
 
 // Helper i18n central (clé brute si le dictionnaire n'est pas encore chargé).
 const t = (key, params) => {
@@ -64,7 +92,7 @@ const t = (key, params) => {
     // Widgets natifs masqués à l'écran mais SÉRIALISÉS (persistance du workflow).
     const HIDDEN_WIDGETS = RESOLUTION_WIDGETS.concat(["resize_mode", "image_file", "revision"]);
 
-    // Fenêtre d'édition : nom RÉUTILISÉ (jamais deux éditions concurrentes).
+    // Fenêtre d'édition miniPaint : nom RÉUTILISÉ (jamais deux éditions concurrentes).
     const EDITOR_WIN_NAME = "aih_minipaint_editor";
     const EDITOR_WIN_WIDTH = 1280;
     const EDITOR_WIN_HEIGHT = 860;
@@ -72,6 +100,13 @@ const t = (key, params) => {
     const WATCH_MS = 300;
     // Débounce de l'appel /size au changement des widgets de résolution.
     const SIZE_DEBOUNCE_MS = 150;
+
+    // Session de dessin (téléphone) : polling toutes les 2 s, compte à rebours
+    // chaque seconde.
+    const POLL_MS = 2000;
+    const TICK_MS = 1000;
+    // Côté du QR code dans la node (px CSS).
+    const QR_SIZE = 132;
 
     const RESIZE_MODES = ["letterbox", "crop", "scale"];
     const DEFAULT_MULTIPLE = 16;
@@ -81,13 +116,31 @@ const t = (key, params) => {
     // Nom de BASE d'une image de node (miroir de aih/node_image.py NAME_RE).
     const NAME_RX = /^[A-Za-z0-9_-]{1,64}\.png$/;
 
-    // Hauteur minimale DÉCLARÉE de la zone DOM widget (3 lignes + aperçu
-    // minimal). C'est une CONSTANTE : c'est la seule hauteur que le frontend
-    // lit pour dimensionner la ligne du widget (getMinHeight).
+    // Base du RELAIS AI-Helper pour la page de dessin ("" = aucun relais :
+    // la page est servie par le pack, sur l'origine courante). Résolue à chaque
+    // ouverture de session : ``relay_base`` de la réponse de
+    // ``POST /aih/draw-session`` (le relais a accepté le jeton), avec repli sur
+    // ``GET /aih/draw-config`` (credentials.json, ``server_url``). Le QR pointe
+    // alors sur ``{base}/api/comfy/draw/{jeton}`` — joignable de partout, sans
+    // compte. Vide = repli sur l'origine (l'URL directe du pack).
+    let drawRelayBase = "";
+
+    // Nodes ayant une session de dessin VIVANTE : le jeton est retiré
+    // (``DELETE``) quand l'onglet se ferme (la node ne peut plus le faire).
+    const activeNodes = new Set();
+
+    // Hauteur minimale DÉCLARÉE de la zone DOM widget (3 lignes de contrôles +
+    // l'aperçu minimal). C'est une CONSTANTE : c'est la seule hauteur que le
+    // frontend lit pour dimensionner la ligne du widget (getMinHeight).
     const MIN_DOM_HEIGHT = 160;
     // Plafond de la zone (l'aperçu cesse de grandir au-delà, même si
     // l'utilisateur étire la node démesurément).
     const MAX_DOM_HEIGHT = 1024;
+    // Hauteur de la node jugée nécessaire quand le bloc QR/session est AFFICHÉ
+    // (constante elle aussi). Appliquée UNE SEULE FOIS, à l'ouverture de la
+    // session (action de l'utilisateur), jamais depuis un calcul de layout :
+    // la boucle de hauteur reste impossible.
+    const DRAW_NODE_HEIGHT = 320;
 
     // ── Petits utilitaires ───────────────────────────────────────────────
 
@@ -105,10 +158,11 @@ const t = (key, params) => {
         return widget.value === undefined || widget.value === null ? fallback : widget.value;
     }
 
-    /** État de session de CE node (fenêtre, iframe, hook, aperçu). */
+    /** État de session de CE node (édition miniPaint ET session de dessin). */
     function session(node) {
         if (!node._aihImageCanvas) {
             node._aihImageCanvas = {
+                // ── édition miniPaint ──
                 mode: "",          // "" | "window" | "overlay"
                 win: null,
                 frame: null,
@@ -122,7 +176,17 @@ const t = (key, params) => {
                 saving: false,
                 name: "",
                 source: null,
-                timer: null,
+                timer: null,       // surveillance de la fenêtre d'édition
+                // ── dessin sur le téléphone ──
+                token: "",         // jeton de la session de dessin en cours
+                link: "",          // URL complète encodée dans le QR
+                deadline: 0,       // échéance (ms epoch) du jeton
+                pollTimer: null,   // intervalle de polling de la session
+                ticker: null,      // intervalle du compte à rebours
+                drawLoading: false,
+                connected: false,  // le téléphone a OUVERT la page (plus de TTL)
+                localNote: "",     // clé i18n du message si le QR pointe sur le pack
+                // ── commun ──
                 target: null,      // {width, height} — résolution cible connue
                 debounce: null,
             };
@@ -170,6 +234,13 @@ const t = (key, params) => {
         return locale === "en" ? "en-gb" : "fr";
     }
 
+    /** Langue de la page de dessin (« fr » ou « en »). */
+    function langOf() {
+        const I = window.AIH && window.AIH.I18n;
+        const locale = (I && typeof I.getLocale === "function") ? String(I.getLocale()) : "fr";
+        return locale === "en" ? "en" : "fr";
+    }
+
     function editorUrl() {
         return "/minipaint/?lang=" + encodeURIComponent(miniPaintLang());
     }
@@ -196,6 +267,16 @@ const t = (key, params) => {
         return newImageName();
     }
 
+    /** Détail lisible d'une réponse en échec (``{error}`` ou ``HTTP nnn``). */
+    async function errorDetail(response) {
+        let detail = "HTTP " + (response && response.status);
+        try {
+            const data = await response.json();
+            if (data && data.error) detail = String(data.error);
+        } catch (err) { /* corps non JSON */ }
+        return detail;
+    }
+
     // ── Résolution cible (SOURCE UNIQUE = le backend) ────────────────────
 
     /**
@@ -218,14 +299,7 @@ const t = (key, params) => {
             method: "GET",
             credentials: "same-origin",
         });
-        if (!response.ok) {
-            let detail = "HTTP " + response.status;
-            try {
-                const data = await response.json();
-                if (data && data.error) detail = String(data.error);
-            } catch (err) { /* corps non JSON */ }
-            throw new Error(detail);
-        }
+        if (!response.ok) throw new Error(await errorDetail(response));
         const data = await response.json();
         const width = Number(data && data.width);
         const height = Number(data && data.height);
@@ -541,14 +615,7 @@ const t = (key, params) => {
                 body: form,
                 credentials: "same-origin",
             });
-            if (!response.ok) {
-                let detail = "HTTP " + response.status;
-                try {
-                    const data = await response.json();
-                    if (data && data.error) detail = String(data.error);
-                } catch (err) { /* corps non JSON */ }
-                throw new Error(detail);
-            }
+            if (!response.ok) throw new Error(await errorDetail(response));
             const data = await response.json();
             const stored = (data && data.name && NAME_RX.test(String(data.name)))
                 ? String(data.name) : name;
@@ -582,7 +649,7 @@ const t = (key, params) => {
         }
     }
 
-    // ── Ouverture de l'éditeur (clic « Edit image ») ─────────────────────
+    // ── Ouverture de l'éditeur (clic « Éditer l'image ») ─────────────────
 
     function blankCanvas(width, height) {
         const canvas = document.createElement("canvas");
@@ -660,6 +727,455 @@ const t = (key, params) => {
         }
     }
 
+    // ── Session de dessin (téléphone) : jeton + QR + polling ─────────────
+
+    /** Base du relais : URL http(s) absolue, sinon "" (repli sur l'origine). */
+    function normalizeRelayBase(raw) {
+        const value = String(raw === undefined || raw === null ? "" : raw)
+            .trim().replace(/\/+$/, "");
+        if (!/^https?:\/\//i.test(value)) return "";
+        // Contenu mixte : une page https ne peut pas ouvrir un relais http
+        // (le navigateur le bloquerait → QR mort).
+        const proto = (window.location && window.location.protocol) || "";
+        if (proto === "https:" && /^http:\/\//i.test(value)) return "";
+        return value;
+    }
+
+    /** Lit la base du relais côté pack ; toute erreur → repli silencieux. */
+    async function resolveRelayBase() {
+        try {
+            const response = await fetch("/aih/draw-config", {
+                method: "GET",
+                credentials: "same-origin",
+            });
+            if (!response.ok) return "";
+            const data = await response.json();
+            return normalizeRelayBase(data && data.base_url);
+        } catch (err) {
+            return "";
+        }
+    }
+
+    /** URL de la page de dessin (encodée dans le QR code). */
+    function drawUrl(token) {
+        const suffix = "draw/" + encodeURIComponent(token) + "?l=" + langOf();
+        if (drawRelayBase) return drawRelayBase + "/api/comfy/" + suffix;
+        const origin = (window.location && window.location.origin)
+            ? String(window.location.origin) : "";
+        return origin + "/aih/" + suffix;
+    }
+
+    function formatTime(seconds) {
+        const total = Math.max(0, Math.round(Number(seconds) || 0));
+        const minutes = Math.floor(total / 60);
+        const rest = total % 60;
+        return String(minutes) + ":" + (rest < 10 ? "0" : "") + String(rest);
+    }
+
+    /** Réglages de résolution courants de la node (envoyés à la session). */
+    function currentDrawSettings(node) {
+        return {
+            model_type: String(widgetValue(node, "model_type", "SDXL")),
+            use_hd: !!widgetValue(node, "use_hd", false),
+            megapixels: parseFloat(widgetValue(node, "megapixels", DEFAULT_MEGAPIXELS)),
+            multiple_of: parseInt(widgetValue(node, "multiple_of", DEFAULT_MULTIPLE), 10),
+            aspect_ratio: String(widgetValue(node, "aspect_ratio", DEFAULT_ASPECT)),
+            orientation: !!widgetValue(node, "orientation", false),
+        };
+    }
+
+    /** Réserve la place du bloc QR/session (une seule fois, à l'ouverture). */
+    function ensureDrawRoom(node) {
+        const needed = titleBarHeight() + DRAW_NODE_HEIGHT;
+        const size = node && node.size ? node.size : null;
+        if (size && size[1] >= needed) return;
+        const width = (size && size[0]) || 320;
+        if (typeof node.setSize === "function") node.setSize([width, needed]);
+        else if (node.size) node.size = [width, needed];
+    }
+
+    function hideQr(node) {
+        const ui = uiOf(node);
+        if (!ui) return;
+        ui.qrBox.style.display = "none";
+        ui.qrContainer.innerHTML = "";
+        ui.code.textContent = "";
+        ui.countdown.textContent = "";
+        ui.link.textContent = "";
+        if (ui.relayNote) {
+            ui.relayNote.textContent = "";
+            ui.relayNote.style.display = "none";
+        }
+    }
+
+    function showQr(node, token, ttl) {
+        const ui = uiOf(node);
+        if (!ui) return;
+        const link = drawUrl(token);
+        ui.qrBox.style.display = "flex";
+        ui.qrContainer.innerHTML = "";
+        let svg = null;
+        try {
+            // Brique vendorée : rendu LOCAL (aucun service tiers). Le style de
+            // la brique n'est pas injecté dans le document ComfyUI (CSP) : les
+            // dimensions sont posées ici.
+            svg = HolafQrcode.render({
+                text: link,
+                ecc: "M",
+                margin: 3,
+                size: QR_SIZE,
+                alt: t("pc.qrAlt"),
+                injectStyles: false,
+            });
+        } catch (err) {
+            svg = null;
+        }
+        if (svg) {
+            // Le style de la brique n'est pas injecté (CSP de la page hôte) :
+            // les dimensions sont posées ici, sans règle CSS globale.
+            svg.style.setProperty("display", "block");
+            svg.style.setProperty("max-width", "100%");
+            svg.style.setProperty("height", "auto");
+            ui.qrContainer.appendChild(svg);
+        } else {
+            ui.qrContainer.textContent = t("pc.qrUnavailable");
+        }
+        ui.code.textContent = t("pc.shortCode", { code: token.slice(0, 8) });
+        ui.countdown.textContent = t("pc.expiresIn", { time: formatTime(ttl) });
+        ui.link.textContent = link;
+        // Lien direct sur le pack (relais indisponible) : on le DIT sous le QR.
+        if (ui.relayNote) {
+            const note = session(node).localNote;
+            ui.relayNote.textContent = note ? t(note) : "";
+            ui.relayNote.style.display = note ? "block" : "none";
+        }
+        // Le bloc QR prend de la place : on agrandit la node UNE fois.
+        ensureDrawRoom(node);
+    }
+
+    function stopDrawTimers(node) {
+        const s = session(node);
+        if (s.pollTimer) {
+            try { clearInterval(s.pollTimer); } catch (err) { /* ignoré */ }
+            s.pollTimer = null;
+        }
+        if (s.ticker) {
+            try { clearInterval(s.ticker); } catch (err) { /* ignoré */ }
+            s.ticker = null;
+        }
+    }
+
+    /** Arrêt complet de la session de dessin (minuteurs + QR + jeton oublié). */
+    function stopDrawSession(node) {
+        const s = session(node);
+        stopDrawTimers(node);
+        hideQr(node);
+        s.token = "";
+        s.link = "";
+        s.deadline = 0;
+        s.localNote = "";
+        s.connected = false;
+        activeNodes.delete(node);
+    }
+
+    /** Le téléphone a OUVERT la page : le QR disparaît, le polling continue.
+     *
+     * La session est alors CONNECTÉE : plus aucune limite de temps (elle reste
+     * valable jusqu'à l'envoi) — le compte à rebours de connexion disparaît.
+     */
+    function applyConnected(node) {
+        const s = session(node);
+        if (s.connected) return;
+        s.connected = true;
+        s.deadline = 0;
+        const ui = uiOf(node);
+        if (ui) {
+            ui.qrContainer.innerHTML = "";
+            ui.code.textContent = "";
+            ui.countdown.textContent = "";
+            ui.link.textContent = "";
+        }
+        setStatus(node, t("pc.phoneConnected"));
+    }
+
+    function tickCountdown(node) {
+        const s = session(node);
+        const ui = uiOf(node);
+        // Session connectée : plus de compte à rebours (aucune limite de temps).
+        if (!ui || !s.token || s.connected) return;
+        const remaining = (s.deadline - Date.now()) / 1000;
+        if (remaining <= 0) {
+            // TTL écoulé : la session est finie. Le QR et le code court
+            // DISPARAISSENT (sinon un QR mort resterait affiché dans la node)
+            // et plus aucun polling n'est armé.
+            finishDrawExpired(node, t("pc.expired"));
+            return;
+        }
+        ui.countdown.textContent = t("pc.expiresIn", { time: formatTime(remaining) });
+    }
+
+    function startDrawTimers(node) {
+        stopDrawTimers(node);
+        const s = session(node);
+        if (typeof setInterval !== "function") return;
+        s.pollTimer = setInterval(() => { pollDrawTick(node); }, POLL_MS);
+        if (s.pollTimer && typeof s.pollTimer.unref === "function") s.pollTimer.unref();
+        s.ticker = setInterval(() => { tickCountdown(node); }, TICK_MS);
+        if (s.ticker && typeof s.ticker.unref === "function") s.ticker.unref();
+    }
+
+    /** Un champ de widget : n'écrit QUE si la valeur diffère (aucun bruit). */
+    function setNativeWidget(node, name, value) {
+        const widget = widgetOf(node, name);
+        if (!widget) return false;
+        if (widget.value === value) return false;
+        widget.value = value;
+        if (typeof widget.callback === "function") {
+            try { widget.callback(value); } catch (err) { /* ignoré */ }
+        }
+        return true;
+    }
+
+    /** Réglages de résolution du TÉLÉPHONE → widgets NATIFS de la node.
+     *
+     * N'APPELÉ JAMAIS ``scheduleTargetRefresh`` : la cible vient du téléphone,
+     * redemander la résolution au serveur serait un aller-retour inutile (et
+     * une boucle si le résultat différait).
+     *
+     * Returns:
+     *     bool: vrai si au moins une valeur du node a changé.
+     */
+    function applyPhoneSettings(node, settings) {
+        if (!settings || typeof settings !== "object") return false;
+        const wanted = [
+            ["model_type", settings.model_type === undefined
+                ? undefined : String(settings.model_type)],
+            ["use_hd", settings.use_hd === undefined ? undefined : !!settings.use_hd],
+            ["megapixels", settings.megapixels === undefined
+                ? undefined : parseFloat(settings.megapixels)],
+            ["multiple_of", settings.multiple_of === undefined
+                ? undefined : parseInt(settings.multiple_of, 10)],
+            ["aspect_ratio", settings.aspect_ratio === undefined
+                ? undefined : String(settings.aspect_ratio)],
+            ["orientation", settings.orientation === undefined
+                ? undefined : !!settings.orientation],
+        ];
+        let changed = false;
+        for (const [name, value] of wanted) {
+            if (value === undefined) continue;
+            if (typeof value === "number" && !Number.isFinite(value)) continue;
+            if (setNativeWidget(node, name, value)) changed = true;
+        }
+        if (changed) markDirty(node);
+        return changed;
+    }
+
+    /** Mode de conversion du téléphone → widget natif ``resize_mode``. */
+    function applyPhoneResizeMode(node, mode) {
+        if (!mode) return false;
+        const changed = setNativeWidget(node, "resize_mode", String(mode));
+        if (changed) markDirty(node);
+        return changed;
+    }
+
+    /** Cible choisie SUR LE TÉLÉPHONE (taille + mode) → widgets de la node.
+     *
+     * Appelée UNIQUEMENT quand le dessin arrive (« done ») : la node reçoit
+     * tout d'un bloc (image + taille + mode de conversion réellement utilisés).
+     * Aucun appel serveur n'est déclenché : la cible vient du téléphone.
+     */
+    function applyPhoneTarget(node, data) {
+        const s = session(node);
+        applyPhoneResizeMode(node, data && data.mode);
+        const width = Number(data && data.width) || 0;
+        const height = Number(data && data.height) || 0;
+        if (width > 0 && height > 0) s.target = { width: width, height: height };
+    }
+
+    /** Applique les réglages de résolution choisis sur le téléphone. */
+    function applySettings(node, settings) {
+        if (!settings || typeof settings !== "object") return;
+        applyPhoneSettings(node, settings);
+        syncDomFromWidgets(node);
+        scheduleTargetRefresh(node);
+    }
+
+    /** Le dessin est arrivé : widgets natifs, aperçu, QR retiré. */
+    function applyDone(node, data) {
+        const s = session(node);
+        const name = String((data && data.name) || "").trim();
+        stopDrawSession(node);
+        if (NAME_RX.test(name)) {
+            const fileWidget = widgetOf(node, "image_file");
+            if (fileWidget) {
+                fileWidget.value = name;
+                if (typeof fileWidget.callback === "function") fileWidget.callback(name);
+            }
+            s.name = name;
+        }
+        const revisionWidget = widgetOf(node, "revision");
+        if (revisionWidget) {
+            const next = (parseInt(revisionWidget.value, 10) || 0) + 1;
+            revisionWidget.value = next;
+            if (typeof revisionWidget.callback === "function") revisionWidget.callback(next);
+        }
+        // Synchro FINALE (au « done ») : les réglages et le mode du téléphone
+        // font foi — la cible d'abord (elle sert à l'URL de l'aperçu).
+        applyPhoneTarget(node, data);
+        if (data && data.settings) applySettings(node, data.settings);
+        markDirty(node);
+        refreshPreview(node);
+        const width = Number(data && data.width) || (s.target ? s.target.width : 0);
+        const height = Number(data && data.height) || (s.target ? s.target.height : 0);
+        setStatus(node, t("pc.saved", { width: width, height: height }));
+    }
+
+    function finishDrawExpired(node, message) {
+        stopDrawSession(node);
+        setStatus(node, message || t("pc.expired"));
+    }
+
+    /** Un tour de polling : l'état de la session décide de la suite. */
+    async function pollDrawTick(node) {
+        const s = session(node);
+        const token = s.token;
+        if (!token) return;
+        let response;
+        try {
+            response = await fetch("/aih/draw-session/" + encodeURIComponent(token), {
+                method: "GET",
+                credentials: "same-origin",
+            });
+        } catch (err) {
+            setStatus(node, t("pc.pollError", { message: (err && err.message) || err }));
+            return;
+        }
+        if (response.status === 404) {
+            finishDrawExpired(node, t("pc.sessionGone"));
+            return;
+        }
+        if (response.status === 410) {
+            finishDrawExpired(node, t("pc.expired"));
+            return;
+        }
+        if (!response.ok) {
+            setStatus(node, t("pc.pollError", { message: "HTTP " + response.status }));
+            return;
+        }
+        let data = null;
+        try {
+            data = await response.json();
+        } catch (err) {
+            setStatus(node, t("pc.pollError", { message: (err && err.message) || err }));
+            return;
+        }
+        if (s.token !== token) return; // session remplacée entre-temps
+        const state = String((data && data.state) || "");
+        if (state === "done") {
+            applyDone(node, data);
+            return;
+        }
+        if (state === "connected") {
+            // Le téléphone a ouvert la page : QR retiré, session SANS limite de
+            // temps (le polling continue jusqu'au dessin).
+            applyConnected(node);
+            return;
+        }
+        if (state === "expired") {
+            finishDrawExpired(node, t("pc.expired"));
+            return;
+        }
+        if (data && data.remaining !== undefined) {
+            s.deadline = Date.now() + (Number(data.remaining) || 0) * 1000;
+        }
+    }
+
+    /** Jette la session de dessin courante (re-clic, annulation, retrait). */
+    async function deleteDrawSession(node) {
+        const token = session(node).token;
+        stopDrawSession(node);
+        if (!token) return false;
+        try {
+            await fetch("/aih/draw-session/" + encodeURIComponent(token), {
+                method: "DELETE",
+                credentials: "same-origin",
+            });
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    /** Ouvre une session de dessin : jeton, QR, compte à rebours, polling. */
+    async function startDrawSession(node) {
+        const s = session(node);
+        if (s.drawLoading) return false;
+        s.drawLoading = true;
+        setStatus(node, t("pc.sessionStarting"));
+        try {
+            // Re-clic : l'ancien jeton est JETÉ avant d'en ouvrir un nouveau.
+            if (s.token) await deleteDrawSession(node);
+            const response = await fetch("/aih/draw-session", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({
+                    name: String(widgetValue(node, "image_file", "")).trim(),
+                    mode: String(widgetValue(node, "resize_mode", "letterbox")),
+                    settings: currentDrawSettings(node),
+                }),
+            });
+            if (!response.ok) throw new Error(await errorDetail(response));
+            const data = await response.json();
+            const token = String((data && data.token) || "");
+            if (!token) throw new Error("jeton absent");
+            const ttl = Number(data && data.ttl) || 0;
+            // Base du QR : le RELAIS AI-Helper seulement si le pack a pu
+            // ENREGISTRER le jeton auprès de lui (``relay_registered``) ET
+            // qu'une base exploitable est connue ; sinon repli sur l'origine
+            // courante (URL directe du pack), avec un message explicite.
+            const registered = !!data && data.relay_registered === true;
+            const announced = normalizeRelayBase(data && data.relay_base);
+            const relayBase = registered ? (announced || await resolveRelayBase()) : "";
+            drawRelayBase = relayBase;
+            s.localNote = relayBase ? ""
+                : (registered ? "pc.localLinkNoRelay" : "pc.localLinkRefused");
+            s.token = token;
+            s.link = drawUrl(token);
+            s.deadline = Date.now() + ttl * 1000;
+            s.connected = false;
+            activeNodes.add(node);
+            showQr(node, token, ttl);
+            setStatus(node, t("pc.sessionReady", { code: token.slice(0, 8) }));
+            startDrawTimers(node);
+            return true;
+        } catch (err) {
+            stopDrawSession(node);
+            setStatus(node, t("pc.sessionError", { message: (err && err.message) || err }));
+            return false;
+        } finally {
+            s.drawLoading = false;
+        }
+    }
+
+    /** Copie le lien de dessin dans le presse-papiers. */
+    async function copyDrawLink(node) {
+        const s = session(node);
+        if (!s.link) return false;
+        const nav = (typeof navigator !== "undefined") ? navigator : null;
+        try {
+            if (!nav || !nav.clipboard || typeof nav.clipboard.writeText !== "function") {
+                throw new Error("presse-papiers indisponible");
+            }
+            await nav.clipboard.writeText(s.link);
+            setStatus(node, t("pc.linkCopied"));
+            return true;
+        } catch (err) {
+            setStatus(node, t("pc.copyFailed"));
+            return false;
+        }
+    }
+
     async function resetImage(node) {
         const name = String(widgetValue(node, "image_file", "")).trim();
         if (!NAME_RX.test(name)) {
@@ -720,6 +1236,21 @@ const t = (key, params) => {
         return select;
     }
 
+    /** Petit bouton du panneau (même apparence pour Éditer / Dessiner / reset). */
+    function smallButton(dataAttr, primary) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("data-aih-ic", dataAttr);
+        Object.assign(button.style, {
+            flex: "0 0 auto", fontSize: "11px", padding: "2px 8px",
+            backgroundColor: primary ? "#333" : "#2c2c2c",
+            color: primary ? "#fff" : "#ccc",
+            border: "1px solid " + (primary ? "#555" : "#444"),
+            borderRadius: "3px", cursor: "pointer", pointerEvents: "auto",
+        });
+        return button;
+    }
+
     /** Libellés i18n des modes de conversion (valeurs = celles du backend). */
     function resizeModeLabel(mode) {
         if (mode === "crop") return t("ic.convertCrop");
@@ -740,7 +1271,10 @@ const t = (key, params) => {
         const ui = uiOf(node);
         if (!ui) return;
         ui.editButton.textContent = t("ic.editImage");
+        ui.drawButton.textContent = t("pc.drawOnPhone");
         ui.resetButton.textContent = t("ic.reset");
+        ui.copyButton.textContent = t("pc.copyLink");
+        ui.cancelButton.textContent = t("pc.cancelSession");
         ui.hdLabelText.textContent = t("ic.hd");
         ui.megapixelsInput.title = t("ic.megapixels");
         ui.megapixelsInput.setAttribute("aria-label", t("ic.megapixels"));
@@ -750,6 +1284,13 @@ const t = (key, params) => {
         ui.resizeModeSelect.setAttribute("aria-label", t("ic.resizeMode"));
         applyResizeModeLabels(node);
         updateOrientationLabel(node);
+        // Message sous le QR (lien direct sur le pack) : retraduit au changement
+        // de langue, comme le reste des libellés.
+        if (ui.relayNote) {
+            const note = session(node).localNote;
+            ui.relayNote.textContent = note ? t(note) : "";
+            ui.relayNote.style.display = note ? "block" : "none";
+        }
         const name = String(widgetValue(node, "image_file", "")).trim();
         if (!NAME_RX.test(name)) ui.placeholder.textContent = t("ic.noImage");
     }
@@ -871,13 +1412,10 @@ const t = (key, params) => {
             flex: "1 1 auto", minWidth: "0", fontSize: "11px", padding: "1px 2px", pointerEvents: "auto",
         });
 
-        const orientationButton = document.createElement("button");
-        orientationButton.type = "button";
-        orientationButton.setAttribute("data-aih-ic", "orientation");
+        const orientationButton = smallButton("orientation", true);
+        orientationButton.textContent = "";
         Object.assign(orientationButton.style, {
-            flexShrink: "0", fontSize: "11px", padding: "2px 6px", backgroundColor: "#333",
-            color: "#fff", border: "1px solid #555", borderRadius: "3px", cursor: "pointer",
-            pointerEvents: "auto",
+            flexShrink: "0", flex: "0 0 auto", fontSize: "11px", padding: "2px 6px",
         });
 
         const resizeModeSelect = buildSelect(RESIZE_MODES, "resize-mode");
@@ -889,38 +1427,91 @@ const t = (key, params) => {
         row2.appendChild(orientationButton);
         row2.appendChild(resizeModeSelect);
 
-        // ── Ligne 3 : bouton « Edit image » + bouton reset + ligne d'état ──
+        // ── Ligne 3 : les DEUX façons de dessiner + reset + ligne d'état ──
         const row3 = document.createElement("div");
-        Object.assign(row3.style, { display: "flex", gap: "4px", alignItems: "center", flex: "0 0 auto" });
-
-        const editButton = document.createElement("button");
-        editButton.type = "button";
-        editButton.setAttribute("data-aih-ic", "edit");
-        Object.assign(editButton.style, {
-            flex: "0 0 auto", fontSize: "11px", padding: "2px 8px", backgroundColor: "#333",
-            color: "#fff", border: "1px solid #555", borderRadius: "3px", cursor: "pointer",
-            pointerEvents: "auto",
+        Object.assign(row3.style, {
+            display: "flex", gap: "4px", alignItems: "center", flex: "0 0 auto", flexWrap: "wrap",
         });
 
-        const resetButton = document.createElement("button");
-        resetButton.type = "button";
-        resetButton.setAttribute("data-aih-ic", "reset");
-        Object.assign(resetButton.style, {
-            flex: "0 0 auto", fontSize: "11px", padding: "2px 8px", backgroundColor: "#2c2c2c",
-            color: "#ccc", border: "1px solid #444", borderRadius: "3px", cursor: "pointer",
-            pointerEvents: "auto",
-        });
+        // 1) éditeur miniPaint (fenêtre / overlay) ; 2) dessin sur le téléphone (QR).
+        const editButton = smallButton("edit", true);
+        const drawButton = smallButton("draw", true);
+        const resetButton = smallButton("reset", false);
 
         const status = document.createElement("div");
         status.setAttribute("data-aih-ic", "status");
         Object.assign(status.style, {
-            flex: "1 1 auto", minWidth: "0", fontSize: "10px", color: "#888",
+            flex: "1 1 60px", minWidth: "0", fontSize: "10px", color: "#888",
             lineHeight: "1.2", whiteSpace: "normal", overflowWrap: "anywhere",
         });
 
         row3.appendChild(editButton);
+        row3.appendChild(drawButton);
         row3.appendChild(resetButton);
         row3.appendChild(status);
+
+        // ── Bloc session de dessin : QR code + code court + compte à rebours
+        // + lien (MASQUÉ tant qu'aucune session n'est ouverte). ──
+        const qrBox = document.createElement("div");
+        qrBox.setAttribute("data-aih-ic", "qr-box");
+        Object.assign(qrBox.style, {
+            display: "none", flex: "0 0 auto", alignItems: "center", gap: "6px",
+            flexWrap: "wrap",
+            backgroundColor: "rgba(255, 255, 255, 0.06)", borderRadius: "4px",
+            padding: "4px", boxSizing: "border-box", pointerEvents: "none",
+        });
+
+        const qrContainer = document.createElement("div");
+        qrContainer.setAttribute("data-aih-ic", "qr");
+        Object.assign(qrContainer.style, {
+            flex: "0 0 auto", lineHeight: "0", pointerEvents: "none",
+        });
+
+        const qrInfo = document.createElement("div");
+        Object.assign(qrInfo.style, {
+            flex: "1 1 auto", minWidth: "0", display: "flex", flexDirection: "column", gap: "2px",
+        });
+
+        const code = document.createElement("div");
+        code.setAttribute("data-aih-ic", "code");
+        Object.assign(code.style, { fontSize: "11px", color: "#ddd", fontWeight: "600" });
+
+        const countdown = document.createElement("div");
+        countdown.setAttribute("data-aih-ic", "countdown");
+        Object.assign(countdown.style, { fontSize: "10px", color: "#9cf" });
+
+        const link = document.createElement("div");
+        link.setAttribute("data-aih-ic", "link");
+        Object.assign(link.style, {
+            fontSize: "9px", color: "#888", whiteSpace: "nowrap",
+            overflow: "hidden", textOverflow: "ellipsis",
+        });
+
+        // Message SOUS le QR : dit pourquoi le lien pointe sur le pack quand
+        // le relais AI-Helper ne peut pas servir la page (aucun message
+        // silencieux : un QR inutilisable serait sinon indétectable).
+        const relayNote = document.createElement("div");
+        relayNote.setAttribute("data-aih-ic", "relay-note");
+        Object.assign(relayNote.style, {
+            flex: "1 1 100%", fontSize: "10px", color: "#ffbe6b", lineHeight: "1.3",
+            whiteSpace: "normal", overflowWrap: "anywhere", display: "none",
+        });
+
+        const qrButtons = document.createElement("div");
+        Object.assign(qrButtons.style, { display: "flex", gap: "4px", flexWrap: "wrap" });
+        const copyButton = smallButton("copy", false);
+        const cancelButton = smallButton("cancel", false);
+        qrButtons.appendChild(copyButton);
+        qrButtons.appendChild(cancelButton);
+
+        qrInfo.appendChild(code);
+        qrInfo.appendChild(countdown);
+        qrInfo.appendChild(link);
+        qrInfo.appendChild(qrButtons);
+
+        qrBox.appendChild(qrContainer);
+        qrBox.appendChild(qrInfo);
+        qrBox.appendChild(relayNote);
 
         // ── Aperçu : en BAS de la node, dans la part d'espace libre restante
         // (hauteur bornée par getMinHeight / getMaxHeight ; l'image est en
@@ -953,13 +1544,16 @@ const t = (key, params) => {
         container.appendChild(row1);
         container.appendChild(row2);
         container.appendChild(row3);
+        container.appendChild(qrBox);
         container.appendChild(previewBox);
 
         const ui = {
             container, row1, row2, row3, previewBox,
             modelSelect, hdLabel, hdCheckbox, hdLabelText,
             megapixelsInput, multipleSelect, aspectSelect, orientationButton,
-            resizeModeSelect, editButton, resetButton, status, img, placeholder,
+            resizeModeSelect, editButton, drawButton, resetButton, status,
+            qrBox, qrContainer, code, countdown, link, relayNote, copyButton, cancelButton,
+            img, placeholder,
         };
         node._aihImageCanvasUi = ui;
         return ui;
@@ -995,7 +1589,7 @@ const t = (key, params) => {
                         // 1. Masquage des widgets natifs (sérialisation PRÉSERVÉE).
                         for (const name of HIDDEN_WIDGETS) hideWidget(node, name);
 
-                        // 2. Construction du DOM (3 lignes + aperçu).
+                        // 2. Construction du DOM (3 lignes + bloc QR + aperçu).
                         const ui = buildDom(node);
 
                         // 3. Un SEUL DOM widget, non sérialisé.
@@ -1070,7 +1664,13 @@ const t = (key, params) => {
 
                         // 5. Boutons (aucun bouton mort : chaque clic a un effet).
                         ui.editButton.addEventListener("click", () => { openEditor(node); });
+                        ui.drawButton.addEventListener("click", () => { startDrawSession(node); });
                         ui.resetButton.addEventListener("click", () => { resetImage(node); });
+                        ui.copyButton.addEventListener("click", () => { copyDrawLink(node); });
+                        ui.cancelButton.addEventListener("click", async () => {
+                            await deleteDrawSession(node);
+                            setStatus(node, t("pc.sessionCancelled"));
+                        });
 
                         // 6. Aperçu : une image absente est DITE, jamais muette.
                         ui.img.addEventListener("error", () => {
@@ -1087,10 +1687,13 @@ const t = (key, params) => {
                         // hauteur en px déduite de ``node.size`` rendrait la boucle
                         // de rétroaction possible à nouveau.
 
-                        // 8. Nettoyage au retrait de la node (aucun minuteur orphelin).
+                        // 8. Nettoyage au retrait de la node (aucun minuteur
+                        // orphelin) + les jetons de dessin sont RETIRÉS côté pack
+                        // (la session ne survit pas à la fermeture de la node).
                         const originalOnRemoved = node.onRemoved;
                         node.onRemoved = function () {
                             stopSession(node);
+                            deleteDrawSession(node);
                             const res = originalOnRemoved ? originalOnRemoved.apply(this, arguments) : undefined;
                             return res;
                         };
@@ -1129,6 +1732,9 @@ const t = (key, params) => {
                         const node = this;
                         setTimeout(() => {
                             if (!uiOf(node)) return;
+                            // Workflow changé / node reconfigurée : la session de
+                            // dessin précédente n'a plus de raison de vivre → DELETE.
+                            if (session(node).token) deleteDrawSession(node);
                             applyLocale(node);
                             syncDomFromWidgets(node);
                             refreshPreview(node);
@@ -1147,4 +1753,23 @@ const t = (key, params) => {
     }
 
     aihBoot();
+
+    // Fermeture de l'onglet / du panneau ComfyUI : les jetons de dessin
+    // vivants sont RETIRÉS (``keepalive``), sinon ils resteraient en mémoire
+    // du pack.
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("beforeunload", () => {
+            for (const node of Array.from(activeNodes)) {
+                const token = session(node).token;
+                if (!token) continue;
+                try {
+                    fetch("/aih/draw-session/" + encodeURIComponent(token), {
+                        method: "DELETE",
+                        credentials: "same-origin",
+                        keepalive: true,
+                    });
+                } catch (err) { /* ignoré : fermeture en cours */ }
+            }
+        });
+    }
 })();

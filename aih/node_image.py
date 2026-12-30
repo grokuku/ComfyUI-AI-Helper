@@ -324,10 +324,9 @@ def state_fingerprint(
 ):
     """Empreinte BON MARCHÉ de l'état d'une node canvas (clé de cache ComfyUI).
 
-    PARTAGÉE par ``AIHImageCanvas`` (``nodes/holaf_image_canvas.py``) et
-    ``AIHPhoneCanvas`` (``nodes/holaf_phone_canvas.py``) : les deux nodes ont
-    les MÊMES entrées et le MÊME contrat de cache — un seul calcul, donc une
-    parité mécanique (un test compare les deux empreintes).
+    SOURCE UNIQUE du contrat de cache de ``AIHImageCanvas``
+    (``nodes/holaf_image_canvas.py``), qui porte les DEUX façons de dessiner
+    (miniPaint et téléphone) sur la même image et les mêmes widgets.
 
     Elle change dès que : ``revision`` change (sauvegarde / dessin reçu), le
     fichier est réécrit (taille/mtime), ou la résolution cible change

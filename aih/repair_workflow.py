@@ -191,8 +191,6 @@ CURRENT_EXTENSION_WIDGETS = frozenset({
     "aih_image_canvas_ui",  # js/holaf_image_canvas.js (sans préfixe holaf_ :
                             # listé quand même, pour rester valide même si le
                             # préfixe legacy venait à être un jour renommé)
-    "aih_phone_canvas_ui",  # js/holaf_phone_canvas.js (même règle, même
-                            # absence de préfixe)
 })
 
 _NON_ALNUM_RX = re.compile(r"[^a-z0-9]")

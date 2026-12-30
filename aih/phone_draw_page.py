@@ -5,7 +5,7 @@
 # the terms of the GNU General Public License, version 3 or any later
 # version. <https://www.gnu.org/licenses/>
 
-"""phone_draw_page.py — la PAGE DE DESSIN du téléphone (AIHPhoneCanvas).
+"""phone_draw_page.py — la PAGE DE DESSIN du téléphone (AIHImageCanvas).
 
 Servie par ``GET /aih/draw/{token}`` (same-origin, aucun fichier statique du
 pack : le HTML est construit ICI, jeton par jeton). Elle n'a AUCUNE
@@ -69,14 +69,21 @@ PAGE_CSP = (
 LANGS = ("fr", "en")
 
 #: Textes de la page, à parité STRICTE FR/EN (aucun emoji) — verrouillé par
-#: ``tests/test_phone_canvas.py``. Les clés sont STABLES : la page les résout
+#: ``tests/test_phone_draw.py``. Les clés sont STABLES : la page les résout
 #: par ``t(clé, {paramètres})``.
 STRINGS = {
     "fr": {
         "page.title": "Dessin AIH",
         "page.heading": "Dessinez, puis envoyez",
         "page.hint": "Dessinez avec le doigt sur la zone blanche.",
+        "page.hintPan": "Pincez pour zoomer, glissez pour déplacer le dessin.",
         "page.canvasLabel": "Zone de dessin",
+        "page.modeLabel": "Mode : {mode}",
+        "page.modeDraw": "Dessin",
+        "page.modePan": "Déplacer/Zoom",
+        "page.zoomLabel": "Zoom ×{zoom}",
+        "page.fit": "Recentrer",
+        "page.resizeMode": "Mode de conversion",
         "page.resolution": "Résolution",
         "page.model": "Modèle",
         "page.hd": "Version HD",
@@ -106,10 +113,10 @@ STRINGS = {
         "page.sent": "Dessin envoyé ({width}×{height}). Vous pouvez fermer cette page.",
         "page.sendError": "Envoi impossible : {message}",
         "page.retry": "Réessayer",
-        "page.expired": "Délai écoulé : ce lien a expiré. Relancez le QR code dans ComfyUI.",
+        "page.expired": "Délai écoulé : le téléphone ne s'est pas connecté à temps. Relancez le QR code dans ComfyUI.",
         "page.used": "Ce lien a déjà été utilisé. Relancez le QR code dans ComfyUI.",
-        "page.countdown": "Lien valide encore {time}",
-        "page.expiredShort": "Lien expiré",
+        "page.countdown": "Connexion possible encore {time}",
+        "page.expiredShort": "Connexion impossible",
         "page.invalidTitle": "Lien invalide",
         "page.invalid": "Ce lien de dessin n'existe pas (ou plus). Relancez « Dessiner sur le téléphone » dans ComfyUI.",
         "page.expiredTitle": "Lien expiré",
@@ -121,7 +128,14 @@ STRINGS = {
         "page.title": "AIH drawing",
         "page.heading": "Draw, then send",
         "page.hint": "Draw with your finger on the white area.",
+        "page.hintPan": "Pinch to zoom, drag to pan the drawing.",
         "page.canvasLabel": "Drawing area",
+        "page.modeLabel": "Mode: {mode}",
+        "page.modeDraw": "Draw",
+        "page.modePan": "Pan/Zoom",
+        "page.zoomLabel": "Zoom ×{zoom}",
+        "page.fit": "Recenter",
+        "page.resizeMode": "Conversion mode",
         "page.resolution": "Resolution",
         "page.model": "Model",
         "page.hd": "HD version",
@@ -151,10 +165,10 @@ STRINGS = {
         "page.sent": "Drawing sent ({width}×{height}). You can close this page.",
         "page.sendError": "Send failed: {message}",
         "page.retry": "Retry",
-        "page.expired": "Time is up: this link expired. Scan the QR code again in ComfyUI.",
+        "page.expired": "Time is up: the phone did not connect in time. Scan the QR code again in ComfyUI.",
         "page.used": "This link was already used. Scan the QR code again in ComfyUI.",
-        "page.countdown": "Link valid for {time}",
-        "page.expiredShort": "Link expired",
+        "page.countdown": "Connection possible for {time}",
+        "page.expiredShort": "Connection closed",
         "page.invalidTitle": "Invalid link",
         "page.invalid": "This drawing link does not exist (any more). Click \"Draw on phone\" again in ComfyUI.",
         "page.expiredTitle": "Link expired",
@@ -162,6 +176,15 @@ STRINGS = {
         "page.usedTitle": "Link already used",
         "page.usedBody": "This drawing link was already used. Click \"Draw on phone\" again in ComfyUI.",
     },
+}
+
+#: Libellés AFFICHÉS des modes de conversion (mêmes mots que la node :
+#: ``ic.convertLetterbox`` / ``ic.convertCrop`` / ``ic.convertScale``, sans
+#: parenthèses). La VALEUR transmise reste celle du widget ``resize_mode``.
+RESIZE_MODE_LABELS = {
+    "letterbox": "Letterbox",
+    "crop": "Crop",
+    "scale": "Scale",
 }
 
 #: Palette de couleurs proposée (couleurs FIXES, sans dépendance au thème).
@@ -248,6 +271,12 @@ def resolution_form(session):
             "value": values["aspect_ratio"],
         },
         "orientation": {"options": [], "value": bool(values["orientation"])},
+        # Mode de CONVERSION de la node (widget ``resize_mode``) : valeurs et
+        # défaut viennent de ``node_image.RESIZE_MODES`` (source unique).
+        "resize_mode": {
+            "options": [str(item) for item in node_image.RESIZE_MODES],
+            "value": node_image.parse_resize_mode(session.get("mode")),
+        },
     }
 
 
@@ -261,6 +290,7 @@ body{padding:8px 8px 24px;max-width:900px;margin:0 auto}
 h1{font-size:16px;margin:4px 0 8px}
 p.hint{font-size:12px;color:#aaa;margin:0 0 8px}
 fieldset{border:1px solid #333;border-radius:6px;margin:0 0 8px;padding:6px 8px}
+fieldset.collapsed{display:none}
 legend{font-size:11px;color:#9cf;padding:0 4px}
 .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .row+.row{margin-top:6px}
@@ -279,12 +309,15 @@ input[type=range]{width:120px}
 .swatch{width:24px;height:24px;border-radius:4px;border:1px solid #555;padding:0;cursor:pointer}
 .canvas-wrap{margin-top:8px;background:
 repeating-conic-gradient(#2a2a2a 0% 25%,#1f1f1f 0% 50%) 50%/16px 16px;border:1px solid #333;
-border-radius:6px;padding:4px}
+border-radius:6px;padding:4px;overflow:hidden}
 canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair}
 #status{font-size:12px;margin-top:8px;min-height:16px;color:#bbb}
 #status.ok{color:#8bc34a}
 #status.error{color:#ff8a65}
 #countdown{font-size:12px;color:#9cf;margin-bottom:8px}
+.toolbar{gap:6px;margin:0 0 8px}
+.toolbar button.active{background:#1e88e5;border-color:#64b5f6;color:#fff}
+#zoom-label{font-size:12px;color:#9cf;margin-left:auto}
 #import{display:none}
 .button-import{font-size:13px;padding:6px 10px;background:#262626;color:#eee;border:1px solid #444;
 border-radius:6px;cursor:pointer}
@@ -359,9 +392,24 @@ _SCRIPT = r"""
     var sending = false;
     var sent = false;
     var expired = false;
+    var CONNECTED = String(D.state || "pending") !== "pending";
     var deadline = Date.now() + num(D.remaining, 0) * 1000;
     var resizeSeq = 0;
     var resizeTimer = null;
+
+    // ── Vue : mode d'entrée (dessin / déplacement-zoom) ──────────────────
+    // Le canvas reste À LA RÉSOLUTION CIBLE ; seul son AFFICHAGE est zoomé
+    // (transform CSS). Le mode « Déplacer/Zoom » sert à pincer pour zoomer et
+    // glisser pour se déplacer afin de dessiner plus finement une fois zoomé.
+    var ZOOM_MIN = 1;
+    var ZOOM_MAX = 8;
+    var viewMode = "draw";
+    var zoom = 1;
+    var panX = 0;
+    var panY = 0;
+    var pointers = {};
+    var pinch = null;
+    var panning = null;
 
     // ── Rendu : le calque de dessin par-dessus le fond choisi ────────────
     function paint() {
@@ -406,6 +454,8 @@ _SCRIPT = r"""
         paint();
         var label = byId("size");
         if (label) label.textContent = t("page.size", { width: W, height: H });
+        // Nouvelle cible = nouveau canvas : on repart d'une vue non zoomée.
+        resetView();
         if (resized) setStatus(t("page.resized", { width: W, height: H }));
     }
 
@@ -493,31 +543,136 @@ _SCRIPT = r"""
     }
     function canDraw() { return !expired && !sent && !sending; }
 
+    function clampZoom(value) {
+        return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
+    }
+    function clampPan() {
+        var w = view.clientWidth || view.width || 1;
+        var h = view.clientHeight || view.height || 1;
+        panX = Math.min(0, Math.max(-(zoom - 1) * w, panX));
+        panY = Math.min(0, Math.max(-(zoom - 1) * h, panY));
+    }
+    function applyView() {
+        clampPan();
+        view.style.transformOrigin = "0 0";
+        view.style.transform = "translate(" + panX + "px," + panY + "px) scale(" + zoom + ")";
+        var label = byId("zoom-label");
+        if (label) label.textContent = t("page.zoomLabel", { zoom: zoom.toFixed(1) });
+    }
+    function resetView() {
+        zoom = 1;
+        panX = 0;
+        panY = 0;
+        applyView();
+    }
+    function setViewMode(next) {
+        viewMode = next === "pan" ? "pan" : "draw";
+        var button = byId("mode-toggle");
+        button.setAttribute("aria-pressed", viewMode === "pan" ? "true" : "false");
+        button.classList.toggle("active", viewMode === "pan");
+        button.textContent = t("page.modeLabel", {
+            mode: t(viewMode === "pan" ? "page.modePan" : "page.modeDraw")
+        });
+        byId("hint").textContent = t(viewMode === "pan" ? "page.hintPan" : "page.hint");
+        drawing = false;
+        lastPoint = null;
+        pointers = {};
+        pinch = null;
+        panning = null;
+    }
+    function pointerCount() {
+        return Object.keys(pointers).length;
+    }
+    function twoPointers() {
+        var ids = Object.keys(pointers);
+        if (ids.length < 2) return null;
+        var a = pointers[ids[0]];
+        var b = pointers[ids[1]];
+        var dx = a.x - b.x;
+        var dy = a.y - b.y;
+        return {
+            distance: Math.sqrt(dx * dx + dy * dy) || 1,
+            midX: (a.x + b.x) / 2,
+            midY: (a.y + b.y) / 2
+        };
+    }
+    function applyPinch(pair) {
+        if (!pinch) return;
+        var next = clampZoom(pinch.zoom * (pair.distance / pinch.distance));
+        var ratio = next / zoom;
+        var rect = view.getBoundingClientRect();
+        panX -= (pair.midX - rect.left) * (ratio - 1);
+        panY -= (pair.midY - rect.top) * (ratio - 1);
+        zoom = next;
+        applyView();
+    }
+
     view.addEventListener("pointerdown", function (event) {
         if (!canDraw()) return;
         if (event.pointerType === "mouse" && event.button !== 0) return;
         event.preventDefault();
         try { view.setPointerCapture(event.pointerId); } catch (err) { /* ignoré */ }
+        pointers[event.pointerId] = { x: event.clientX, y: event.clientY };
+        if (viewMode === "pan") {
+            var pair = twoPointers();
+            if (pair) {
+                pinch = {
+                    distance: pair.distance,
+                    zoom: zoom
+                };
+                panning = null;
+            } else {
+                panning = { x: event.clientX, y: event.clientY, panX: panX, panY: panY };
+                pinch = null;
+            }
+            return;
+        }
+        // Mode dessin : UN doigt (un second doigt est ignoré).
+        if (pointerCount() > 1) return;
         drawing = true;
         pushHistory();
         lastPoint = pointOf(event);
         dotAt(lastPoint);
     });
     view.addEventListener("pointermove", function (event) {
+        if (!pointers[event.pointerId]) return;
+        pointers[event.pointerId] = { x: event.clientX, y: event.clientY };
+        if (viewMode === "pan") {
+            event.preventDefault();
+            var pair = twoPointers();
+            if (pair && pinch) {
+                applyPinch(pair);
+                return;
+            }
+            if (panning) {
+                panX = panning.panX + (event.clientX - panning.x);
+                panY = panning.panY + (event.clientY - panning.y);
+                applyView();
+            }
+            return;
+        }
         if (!drawing) return;
         event.preventDefault();
         var point = pointOf(event);
         strokeTo(lastPoint, point);
         lastPoint = point;
     });
-    function endStroke(event) {
+    function endPointer(event) {
+        var tracked = !!pointers[event.pointerId];
+        delete pointers[event.pointerId];
+        try { view.releasePointerCapture(event.pointerId); } catch (err) { /* ignoré */ }
+        if (!tracked) return;
+        if (viewMode === "pan") {
+            if (pointerCount() < 2) pinch = null;
+            if (pointerCount() === 0) panning = null;
+            return;
+        }
         if (!drawing) return;
         drawing = false;
         lastPoint = null;
-        try { view.releasePointerCapture(event.pointerId); } catch (err) { /* ignoré */ }
     }
-    view.addEventListener("pointerup", endStroke);
-    view.addEventListener("pointercancel", endStroke);
+    view.addEventListener("pointerup", endPointer);
+    view.addEventListener("pointercancel", endPointer);
 
     // ── Import d'une image du téléphone ─────────────────────────────────
     byId("import").addEventListener("change", function () {
@@ -607,6 +762,32 @@ _SCRIPT = r"""
         paint();
     });
 
+    // ── Panneaux pliables + mode d'entrée ──────────────────────────────
+    function toggleSection(sectionId, button) {
+        var section = byId(sectionId);
+        if (!section) return;
+        var collapsed = !section.classList.contains("collapsed");
+        section.classList.toggle("collapsed", collapsed);
+        button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        button.classList.toggle("active", !collapsed);
+    }
+    function bindToggle(buttonId, sectionId) {
+        var button = byId(buttonId);
+        if (!button) return;
+        button.setAttribute("aria-expanded", "true");
+        button.addEventListener("click", function () {
+            toggleSection(sectionId, button);
+        });
+    }
+    bindToggle("toggle-resolution", "section-resolution");
+    bindToggle("toggle-tools", "section-tools");
+    byId("mode-toggle").addEventListener("click", function () {
+        setViewMode(viewMode === "pan" ? "draw" : "pan");
+    });
+    byId("fit-view").addEventListener("click", function () {
+        resetView();
+    });
+
     // ── Résolution (source unique = le serveur) ─────────────────────────
     function control(id) { return byId(id); }
     function currentSettings() {
@@ -616,7 +797,8 @@ _SCRIPT = r"""
             megapixels: String(control("megapixels").value),
             multiple_of: String(control("multiple_of").value),
             aspect_ratio: control("aspect_ratio").value,
-            orientation: control("orientation").checked ? "true" : "false"
+            orientation: control("orientation").checked ? "true" : "false",
+            resize_mode: control("resize_mode").value
         };
     }
     function updateResolutionUi() {
@@ -660,7 +842,7 @@ _SCRIPT = r"""
             applyResolution();
         }, 150);
     }
-    ["model_type", "multiple_of", "aspect_ratio"].forEach(function (id) {
+    ["model_type", "multiple_of", "aspect_ratio", "resize_mode"].forEach(function (id) {
         control(id).addEventListener("change", scheduleResolution);
     });
     ["use_hd", "orientation"].forEach(function (id) {
@@ -687,7 +869,9 @@ _SCRIPT = r"""
         setStatus(message || t("page.expired"), "error");
     }
     function tickCountdown() {
-        if (expired) return;
+        // Session CONNECTÉE (page ouverte) : plus aucune limite de temps,
+        // donc aucun compte à rebours.
+        if (expired || CONNECTED) return;
         var remaining = (deadline - Date.now()) / 1000;
         if (remaining <= 0) {
             setExpired(t("page.expired"));
@@ -695,8 +879,15 @@ _SCRIPT = r"""
         }
         byId("countdown").textContent = t("page.countdown", { time: formatTime(remaining) });
     }
-    setInterval(tickCountdown, 1000);
-    tickCountdown();
+    if (CONNECTED) {
+        // La ligne « Connexion possible encore … » n'a de sens que pendant la
+        // fenêtre de connexion : une fois connecté, elle DISPARAÎT.
+        byId("countdown").hidden = true;
+        byId("countdown").textContent = "";
+    } else {
+        setInterval(tickCountdown, 1000);
+        tickCountdown();
+    }
 
     // ── Envoi du PNG ────────────────────────────────────────────────────
     function composeExport() {
@@ -778,9 +969,11 @@ _SCRIPT = r"""
     // ── Démarrage ───────────────────────────────────────────────────────
     document.documentElement.setAttribute("lang", LANG);
     selectTool("pen");
+    setViewMode("draw");
     setTarget(num(D.width, 0), num(D.height, 0));
+    applyView();
     updateHistoryButtons();
-    if (!(num(D.remaining, 0) > 0)) {
+    if (!CONNECTED && !(num(D.remaining, 0) > 0)) {
         setExpired(t("page.expired"));
     }
 })();
@@ -797,9 +990,16 @@ _PAGE_TEMPLATE = """<!doctype html>
 </head>
 <body>
 <h1>__HEADING__</h1>
-<p class="hint">__HINT__</p>
+<p class="hint" id="hint">__HINT__</p>
 <div id="countdown"></div>
-<fieldset>
+<div class="row toolbar">
+<button type="button" id="mode-toggle" aria-pressed="false">__LABEL_MODE_TOGGLE__</button>
+<button type="button" id="fit-view">__LABEL_FIT__</button>
+<span id="zoom-label"></span>
+<button type="button" id="toggle-resolution" aria-expanded="true">__LEGEND_RESOLUTION__</button>
+<button type="button" id="toggle-tools" aria-expanded="true">__LEGEND_TOOLS__</button>
+</div>
+<fieldset id="section-resolution">
 <legend>__LEGEND_RESOLUTION__</legend>
 <div class="row">
 <label for="model_type">__LABEL_MODEL__</label>
@@ -813,9 +1013,13 @@ _PAGE_TEMPLATE = """<!doctype html>
 <select id="aspect_ratio">__OPTIONS_ASPECT__</select>
 <label for="orientation">__LABEL_LANDSCAPE__<input type="checkbox" id="orientation"__CHECKED_LANDSCAPE__></label>
 </div>
+<div class="row">
+<label for="resize_mode">__LABEL_RESIZE_MODE__</label>
+<select id="resize_mode">__OPTIONS_RESIZE_MODE__</select>
+</div>
 <div class="row"><span id="size">__SIZE__</span></div>
 </fieldset>
-<fieldset>
+<fieldset id="section-tools">
 <legend>__LEGEND_TOOLS__</legend>
 <div class="row">
 <button type="button" id="tool-pen" class="active">__LABEL_PEN__</button>
@@ -909,6 +1113,18 @@ def _options_html(options, current):
     return "".join(parts)
 
 
+def _options_labelled_html(options, labels, current):
+    """``<option>`` dont le TEXTE affiché diffère de la valeur (``resize_mode``)."""
+    parts = []
+    current = str(current)
+    for option in options:
+        value = str(option)
+        selected = " selected" if value == current else ""
+        label = str(labels.get(value, value))
+        parts.append(f'<option value="{_esc(value)}"{selected}>{_esc(label)}</option>')
+    return "".join(parts)
+
+
 def _palette_html():
     return "".join(
         '<button type="button" class="swatch" data-palette="%s" aria-label="%s"></button>'
@@ -928,6 +1144,11 @@ def page_data(session, lang="fr"):
     return {
         "token": session["token"],
         "lang": lang,
+        # État de la session AU MOMENT où la page est rendue. La route la sert
+        # en phase ``connected`` (page ouverte = connexion faite) : il n'y a
+        # donc AUCUN compte à rebours. Le défaut ``pending`` couvre un rendu
+        # direct (tests) : la fenêtre de connexion s'y applique.
+        "state": str(session.get("state") or "pending"),
         "width": int(session["width"]),
         "height": int(session["height"]),
         "remaining": int(session.get("remaining") or 0),
@@ -951,6 +1172,10 @@ def render_draw_page(session, lang="fr"):
         "__STYLE__": _STYLE,
         "__HEADING__": _text(labels["page.heading"]),
         "__HINT__": _text(labels["page.hint"]),
+        "__LABEL_MODE_TOGGLE__": _text(
+            labels["page.modeLabel"].replace("{mode}", labels["page.modeDraw"])
+        ),
+        "__LABEL_FIT__": _text(labels["page.fit"]),
         "__LEGEND_RESOLUTION__": _text(labels["page.resolution"]),
         "__LABEL_MODEL__": _text(labels["page.model"]),
         "__OPTIONS_MODEL__": _options_html(form["model_type"]["options"], form["model_type"]["value"]),
@@ -971,6 +1196,12 @@ def render_draw_page(session, lang="fr"):
         ),
         "__LABEL_LANDSCAPE__": _text(labels["page.landscape"]),
         "__CHECKED_LANDSCAPE__": " checked" if form["orientation"]["value"] else "",
+        "__LABEL_RESIZE_MODE__": _text(labels["page.resizeMode"]),
+        "__OPTIONS_RESIZE_MODE__": _options_labelled_html(
+            form["resize_mode"]["options"],
+            RESIZE_MODE_LABELS,
+            form["resize_mode"]["value"],
+        ),
         "__SIZE__": _text(
             labels["page.size"].format(width=int(session["width"]), height=int(session["height"]))
         ),

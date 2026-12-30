@@ -613,7 +613,8 @@ import "./aih_i18n.js";
         "ma.serverUnavailable": "Serveur AIH injoignable : liste des presets indisponible.",
         "ma.noPresets": "Aucun preset IA sur le serveur (Paramètres ▸ Provider LLM).",
 
-        /* Image Canvas — node autonome d'édition (holaf_image_canvas.js) */
+        /* Image Canvas — node autonome d'édition + dessin téléphone
+           (holaf_image_canvas.js) */
         "ic.editImage": "Éditer l'image",
         "ic.reset": "Réinitialiser",
         "ic.resetDone": "Image réinitialisée.",
@@ -640,7 +641,8 @@ import "./aih_i18n.js";
         "ic.resizeMode": "Mode de conversion vers la résolution cible",
         "ic.sizeError": "Résolution indisponible : {message}",
 
-        /* Phone Canvas — dessin sur smartphone (holaf_phone_canvas.js) */
+        /* Dessin sur smartphone — panneau « Dessiner sur le téléphone »
+           de la node AIHImageCanvas (holaf_image_canvas.js) */
         "pc.drawOnPhone": "Dessiner sur le téléphone",
         "pc.sessionStarting": "Préparation de la session de dessin…",
         "pc.sessionReady": "Scannez le QR code avec le téléphone (code {code}).",
@@ -648,9 +650,10 @@ import "./aih_i18n.js";
         "pc.qrAlt": "QR code du lien de dessin",
         "pc.qrUnavailable": "Brique QR indisponible (vendor/holaf).",
         "pc.shortCode": "Code : {code}",
-        "pc.expiresIn": "Lien valide encore {time}",
-        "pc.expiredShort": "Lien expiré",
+        "pc.expiresIn": "Connexion possible encore {time}",
+        "pc.expiredShort": "Connexion impossible",
         "pc.expired": "Session expirée : relancez « Dessiner sur le téléphone ».",
+        "pc.phoneConnected": "Téléphone connecté : dessinez puis envoyez le dessin.",
         "pc.sessionGone": "Session de dessin introuvable : relancez le QR code.",
         "pc.saved": "Dessin reçu ({width}×{height}).",
         "pc.copyLink": "Copier le lien",
@@ -2419,7 +2422,8 @@ import "./aih_i18n.js";
         "ma.serverUnavailable": "AIH server unreachable: preset list unavailable.",
         "ma.noPresets": "No AI preset on the server (Settings ▸ LLM Provider).",
 
-        /* Image Canvas — standalone editing node (holaf_image_canvas.js) */
+        /* Image Canvas — standalone editing node + phone drawing panel
+           (holaf_image_canvas.js) */
         "ic.editImage": "Edit image",
         "ic.reset": "Reset",
         "ic.resetDone": "Image reset.",
@@ -2446,7 +2450,8 @@ import "./aih_i18n.js";
         "ic.resizeMode": "Conversion mode to the target resolution",
         "ic.sizeError": "Resolution unavailable: {message}",
 
-        /* Phone Canvas — smartphone drawing (holaf_phone_canvas.js) */
+        /* Smartphone drawing — "Draw on phone" panel of the AIHImageCanvas
+           node (holaf_image_canvas.js) */
         "pc.drawOnPhone": "Draw on phone",
         "pc.sessionStarting": "Preparing the drawing session...",
         "pc.sessionReady": "Scan the QR code with your phone (code {code}).",
@@ -2454,9 +2459,10 @@ import "./aih_i18n.js";
         "pc.qrAlt": "QR code of the drawing link",
         "pc.qrUnavailable": "QR brick unavailable (vendor/holaf).",
         "pc.shortCode": "Code: {code}",
-        "pc.expiresIn": "Link valid for {time}",
-        "pc.expiredShort": "Link expired",
+        "pc.expiresIn": "Connection possible for {time}",
+        "pc.expiredShort": "Connection closed",
         "pc.expired": "Session expired: click \"Draw on phone\" again.",
+        "pc.phoneConnected": "Phone connected: draw then send the drawing.",
         "pc.sessionGone": "Drawing session not found: scan the QR code again.",
         "pc.saved": "Drawing received ({width}×{height}).",
         "pc.copyLink": "Copy link",

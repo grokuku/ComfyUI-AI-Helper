@@ -5,12 +5,20 @@
 # the terms of the GNU General Public License, version 3 or any later
 # version. <https://www.gnu.org/licenses/>
 
-"""AIH Image Canvas — « Resolution Preset v2 + Load Image + éditeur miniPaint ».
+"""AIH Image Canvas — « Resolution Preset v2 + Load Image + 2 façons de dessiner ».
 
 Node AUTONOME (aucun lien avec la galerie du site web AI-Helper) : elle possède
-SON image, l'ouvre dans l'éditeur miniPaint servi same-origin par le pack
-(``/minipaint/``, cf. ``aih/minipaint_routes.py``) et rend cette image en
-sortie. Usage visé : « dessiner, puis améliorer le dessin avec un workflow ».
+SON image et la rend en sortie. Usage visé : « dessiner, puis améliorer le
+dessin avec un workflow ». L'image se dessine de DEUX façons, dans la même node :
+
+  * « Éditer l'image » — l'éditeur miniPaint servi same-origin par le pack
+    (``/minipaint/``, cf. ``aih/minipaint_routes.py``) ;
+  * « Dessiner sur le téléphone » — une session éphémère à jeton usage unique
+    (``POST /aih/draw-session``) affichée en QR code dans la node ; le téléphone
+    ouvre ``GET /aih/draw/{token}`` (page de dessin) puis envoie son PNG par
+    ``POST /aih/draw/{token}``. Registre : ``aih/phone_draw.py`` ; page :
+    ``aih/phone_draw_page.py`` ; relais du QR : ``aih/draw_relay.py``. Le NOM du
+    fichier vient de la session, jamais du client.
 
 Cycle de vie :
 
@@ -26,9 +34,11 @@ Cycle de vie :
      ``revision`` (entier incrémenté par le front à chaque sauvegarde) portent
      la PERSISTANCE dans le workflow : ce sont eux qui forcent la ré-exécution
      et désignent le fichier stocké dans ``<user_root>/data/node_images/`` ;
-  4. l'éditeur est ouvert par le FRONT (``js/holaf_image_canvas.js``) ; à la
-     sauvegarde, ``POST /aih/node-image`` écrit l'image À LA RÉSOLUTION CIBLE
-     (l'ancienne n'est pas conservée) et met à jour ``image_file``/``revision``.
+  4. le front (``js/holaf_image_canvas.js``) ouvre l'éditeur miniPaint OU la
+     session de dessin du téléphone ; à la sauvegarde (miniPaint) comme à
+     l'envoi du téléphone, l'image est écrite À LA RÉSOLUTION CIBLE
+     (l'ancienne n'est pas conservée) et ``image_file``/``revision`` sont mis à
+     jour.
 
 Ce que ``execute()`` fait (et NE fait PAS) :
 
@@ -37,7 +47,8 @@ Ce que ``execute()`` fait (et NE fait PAS) :
     résolution), et rend ``IMAGE`` (``[1,H,W,3]``, float 0-1) + ``MASK``
     (``1 - alpha``, ou des zéros sans canal alpha) ;
   * il n'ÉCRIT JAMAIS sur le disque (l'écriture n'a lieu qu'à la sauvegarde de
-    l'éditeur, via la route POST) ;
+    l'éditeur, via ``POST /aih/node-image``, ou à l'envoi du téléphone, via
+    ``POST /aih/draw/{token}``) ;
   * image absente → ``ValueError`` au message explicite (aucun masque vide
     silencieux : l'utilisateur doit savoir qu'il faut dessiner puis enregistrer).
 
@@ -68,12 +79,13 @@ from aih import node_image  # noqa: E402
 
 #: Message (ANGLAIS, côté Python) quand la node n'a encore aucune image.
 NO_IMAGE_MESSAGE = (
-    "AIH Image Canvas: no image yet — click 'Edit image' then save in the editor."
+    "AIH Image Canvas: no image yet — click 'Edit image' or 'Draw on phone' then "
+    "save the drawing."
 )
 
 
 class AIHImageCanvas:
-    """Node d'édition autonome : dessine dans miniPaint, rend l'image éditée."""
+    """Node d'édition autonome : miniPaint OU téléphone, rend l'image éditée."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -100,8 +112,8 @@ class AIHImageCanvas:
                 ),
                 # Nom de BASE seul (ex. img_ab12cd34.png) : jamais un chemin.
                 "image_file": ("STRING", {"default": "", "multiline": False}),
-                # Incrémenté par le front à chaque sauvegarde → force la
-                # ré-exécution de la node (cf. IS_CHANGED).
+                # Incrémenté par le front à chaque sauvegarde (miniPaint ou
+                # dessin reçu du téléphone) → force la ré-exécution (cf. IS_CHANGED).
                 "revision": ("INT", {"default": 0, "min": 0, "max": 2147483647, "step": 1}),
             },
         }
@@ -115,9 +127,12 @@ class AIHImageCanvas:
     DESCRIPTION = (
         "AIH Image Canvas : noeud d'édition autonome (aucun lien avec la galerie). "
         "Choisissez une résolution cible (mêmes réglages que Resolution Preset v2), "
-        "cliquez sur « Edit image » pour dessiner dans l'éditeur miniPaint intégré, "
-        "puis enregistrez : l'image est stockée à la résolution cible et renvoyée en "
-        "sortie (IMAGE + MASK issu du canal alpha). Si l'image stockée n'a pas la "
+        "puis dessinez de deux façons : « Éditer l'image » ouvre l'éditeur miniPaint "
+        "intégré, « Dessiner sur le téléphone » affiche un QR code à scanner pour "
+        "dessiner depuis votre smartphone (pinceau, gomme, couleurs, épaisseur, import "
+        "d'image, réglages de résolution). À l'enregistrement, l'image est stockée à la "
+        "résolution cible et renvoyée en sortie (IMAGE + MASK issu du canal alpha : un "
+        "fond transparent laisse le masque visible). Si l'image stockée n'a pas la "
         "résolution cible, elle est convertie selon resize_mode (letterbox, crop ou scale)."
     )
 
@@ -139,9 +154,9 @@ class AIHImageCanvas:
     ):
         """Empreinte BON MARCHÉ de l'état de la node (clé de cache ComfyUI).
 
-        Le calcul vit dans ``node_image.state_fingerprint`` : il est PARTAGÉ avec
-        ``AIHPhoneCanvas`` (mêmes entrées, même contrat de cache — parité
-        mécanique, verrouillée par un test).
+        Le calcul vit dans ``node_image.state_fingerprint`` (source unique :
+        les deux façons de dessiner — miniPaint et téléphone — partagent la
+        MÊME image, les MÊMES widgets et donc le même contrat de cache).
         """
         return node_image.state_fingerprint(
             model_type,
@@ -171,8 +186,9 @@ class AIHImageCanvas:
     ):
         """Lit l'image stockée, la convertit si besoin, rend ``(IMAGE, MASK)``.
 
-        N'ÉCRIT JAMAIS : la seule écriture est la sauvegarde de l'éditeur
-        (``POST /aih/node-image``).
+        N'ÉCRIT JAMAIS : les seules écritures sont la sauvegarde de l'éditeur
+        (``POST /aih/node-image``) et l'envoi du téléphone
+        (``POST /aih/draw/{token}``).
         """
         path = self._existing_path(image_file)
         width, height = node_image.target_size(
@@ -205,7 +221,9 @@ class AIHImageCanvas:
         """``MASK`` = ``1 - alpha`` si l'image porte un alpha, sinon des zéros.
 
         ``image`` est déjà normalisée par ``node_image.load_image`` (``RGB`` ou
-        ``RGBA``) : toute autre forme est traitée comme opaque.
+        ``RGBA``) : toute autre forme est traitée comme opaque. Un dessin du
+        téléphone à fond TRANSPARENT (défaut de la page de dessin) produit donc
+        un masque qui couvre tout ce qui n'a pas été peint.
         """
         if image.mode == "RGBA":
             alpha = np.asarray(image.getchannel("A"), dtype=np.float32)
