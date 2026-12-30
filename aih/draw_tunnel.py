@@ -134,21 +134,26 @@ TOKEN_PATTERN = r"[A-Za-z0-9_-]{22}"
 SIZE_PARAMS = (
     "model_type", "use_hd", "megapixels", "multiple_of", "aspect_ratio", "orientation",
 )
-#: Langues acceptées par la page de dessin (``?l=``).
+#: Langues acceptées par le relais du QR (``?l=`` dans l'URL du QR).
 LANGS = ("fr", "en")
 
 #: ``(méthode, motif de chemin, clés de query autorisées)``.
 #:
-#: * ``GET  /aih/draw/<jeton>``          → la page de dessin (``?l=fr|en``) ;
-#: * ``POST /aih/draw/<jeton>``          → le PNG du téléphone (multipart) ;
+#: * ``POST /aih/draw/<jeton>``          → le PNG de l'app (multipart) ;
+#: * ``POST /aih/draw/<jeton>/connect``  → la CONNEXION de l'app (QR retiré) ;
+#: * ``GET  /aih/draw/<jeton>/image``    → l'image courante de la session (PNG) ;
 #: * ``GET  /aih/node-image/size``       → la résolution cible (query bornée) ;
 #: * ``GET  /aih/monitor``               → l'instantané du monitoring ;
 #: * ``GET  /aih/monitor/preview``       → la dernière trame de prévisualisation ;
 #: * ``GET  /aih/draw-session/<jeton>``  → la SONDE du mode direct (lecture
 #:   seule, aucun effet de bord : ``SessionRegistry.get`` n'écrit rien).
+#:
+#: ⚠️ Le pack ne sert AUCUNE page web de dessin (l'app native de dessin est le
+#: seul client) : il n'y a donc AUCUNE route ``GET /aih/draw/<jeton>``.
 WHITELIST = (
-    ("GET", re.compile(r"\A/aih/draw/%s\Z" % TOKEN_PATTERN), frozenset(("l",))),
     ("POST", re.compile(r"\A/aih/draw/%s\Z" % TOKEN_PATTERN), frozenset()),
+    ("POST", re.compile(r"\A/aih/draw/%s/connect\Z" % TOKEN_PATTERN), frozenset()),
+    ("GET", re.compile(r"\A/aih/draw/%s/image\Z" % TOKEN_PATTERN), frozenset()),
     ("GET", re.compile(r"\A/aih/node-image/size\Z"), frozenset(SIZE_PARAMS)),
     ("GET", re.compile(r"\A/aih/monitor\Z"), frozenset()),
     ("GET", re.compile(r"\A/aih/monitor/preview\Z"), frozenset()),

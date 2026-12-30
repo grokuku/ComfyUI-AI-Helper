@@ -13,12 +13,14 @@ dessin avec un workflow ». L'image se dessine de DEUX façons, dans la même no
 
   * « Éditer l'image » — l'éditeur miniPaint servi same-origin par le pack
     (``/minipaint/``, cf. ``aih/minipaint_routes.py``) ;
-  * « Dessiner sur le téléphone » — une session éphémère à jeton usage unique
-    (``POST /aih/draw-session``) affichée en QR code dans la node ; le téléphone
-    ouvre ``GET /aih/draw/{token}`` (page de dessin) puis envoie son PNG par
-    ``POST /aih/draw/{token}``. Registre : ``aih/phone_draw.py`` ; page :
-    ``aih/phone_draw_page.py`` ; relais du QR : ``aih/draw_relay.py``. Le NOM du
-    fichier vient de la session, jamais du client.
+  * « Dessiner sur le téléphone » — une session éphémère à jeton
+    (``POST /aih/draw-session``) affichée en QR code dans la node ;
+    l'APPLICATION native de dessin se connecte (``POST
+    /aih/draw/{token}/connect`` ou ``GET /aih/draw/{token}/image`` — l'image
+    courante de la node, à retoucher) puis renvoie son PNG par
+    ``POST /aih/draw/{token}``, autant de fois que nécessaire (multi-envoi).
+    Registre : ``aih/phone_draw.py`` ; relais du QR : ``aih/draw_relay.py``.
+    Le NOM du fichier vient de la session, jamais du client.
 
 Cycle de vie :
 

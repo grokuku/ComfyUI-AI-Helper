@@ -3,26 +3,28 @@
 #
 # Panneau « Dessiner sur le téléphone » de la node « AIH Image Canvas »
 # (nodes/holaf_image_canvas.py + js/holaf_image_canvas.js) : le CÔTÉ SERVEUR du
-# dessin smartphone (registre des sessions, page de dessin, routes, relais).
+# dessin smartphone (registre des sessions, routes, relais). Le pack ne sert
+# AUCUNE page web de dessin : l'APPLICATION native est le seul client.
 # La node AIHPhoneCanvas a été SUPPRIMÉE (fusionnée dans AIHImageCanvas) : ce
 # fichier ne teste plus de node, seulement le service qui l'accompagne.
 #
 # Ce que ce fichier verrouille :
 #   1. REGISTRE DE SESSIONS (aih/phone_draw.py) : jeton imprévisible, TTL borné,
-#      usage unique, expiration paresseuse + grâce, borne de 64 entrées ;
-#   2. ROUTES (/aih/draw-session, /aih/draw/{token}) : création, polling,
-#      suppression, page HTML sous CSP, envoi multipart — nom IMPOSÉ par la
-#      session, magie PNG, plafond d'octets, conversion à la cible, 2e envoi
-#      = 410, session expirée = 410, jeton inconnu = 404 ;
-#   3. RÉSOLUTION côté téléphone : la page expose les listes d'options de
-#      ``node_image.resolution_input_specs()`` / ``ratio_options()`` (aucune
-#      valeur recopiée) et la cible vient de ``node_image.target_size`` ;
+#      MULTI-ENVOI (compteur ``uploads``), expiration paresseuse + grâce, borne
+#      de 64 entrées ;
+#   2. ROUTES (/aih/draw-session, /aih/draw/{token}[/connect|/image]) :
+#      création (image courante associée → ``seed``), polling, suppression,
+#      connexion de l'app, image de la session, envoi multipart — nom IMPOSÉ
+#      par la session, magie PNG, plafond d'octets, conversion à la cible,
+#      second envoi ACCEPTÉ (multi-envoi), session expirée = 410, jeton inconnu
+#      = 404, aucune page HTML ;
+#   3. RÉSOLUTION : la cible vient de ``node_image.target_size`` (source unique)
+#      et l'image de la session est convertie avec le ``resize_mode`` de celle-ci ;
 #   4. RELAIS AI-Helper (aih/draw_relay.py) : enregistrement/retrait du jeton,
 #      best-effort, logs sans jeton ni clé API ;
 #   5. CONTRAT : aucun mot interdit de ``tests/test_no_password.py`` dans les
 #      fichiers du dispositif, aucune garde d'auth ;
-#   6. i18n : clés ``pc.*`` FR/EN à parité STRICTE (aih_strings.js) + libellés
-#      de la page FR/EN à parité stricte, aucun emoji ;
+#   6. i18n : clés ``pc.*`` FR/EN à parité STRICTE (aih_strings.js), aucun emoji ;
 #   7. RÉPARATION DE WORKFLOW & FRONT : un seul DOM widget
 #      ``aih_image_canvas_ui`` (celui de la node fusionnée), aucun résidu
 #      ``aih_phone_canvas_ui``, et le front ne recopie aucune formule.
@@ -151,7 +153,6 @@ def _load_pack_modules():
             "node_image": importlib.import_module("aih.node_image"),
             "routes": importlib.import_module("aih.routes"),
             "phone_draw": importlib.import_module("aih.phone_draw"),
-            "phone_draw_page": importlib.import_module("aih.phone_draw_page"),
             "draw_relay": importlib.import_module("aih.draw_relay"),
             "draw_tunnel": importlib.import_module("aih.draw_tunnel"),
             "preset_v2": importlib.import_module("nodes.holaf_resolution_preset_v2"),
@@ -201,7 +202,6 @@ from aih import repair_workflow as RW  # noqa: E402
 NI = None
 V2 = None
 PD = None
-PAGE = None
 aih_routes = None
 DRAW_RELAY = None
 DRAW_TUNNEL = None
@@ -210,12 +210,11 @@ DRAW_TUNNEL = None
 @pytest.fixture(scope="module", autouse=True)
 def _pack_modules():
     """Charge les modules du pack une seule fois (stubs retirés aussitôt)."""
-    global NI, V2, PD, PAGE, aih_routes, DRAW_RELAY, DRAW_TUNNEL
+    global NI, V2, PD, aih_routes, DRAW_RELAY, DRAW_TUNNEL
     modules = _load_pack_modules()
     NI = modules["node_image"]
     aih_routes = modules["routes"]
     PD = modules["phone_draw"]
-    PAGE = modules["phone_draw_page"]
     DRAW_RELAY = modules["draw_relay"]
     DRAW_TUNNEL = modules["draw_tunnel"]
     V2 = modules["preset_v2"]
@@ -350,7 +349,7 @@ class TestSessionRegistry:
         record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
         assert record["state"] == PD.STATE_PENDING
         assert record["remaining"] == PD.DEFAULT_TTL, "compte à rebours de connexion"
-        # Le téléphone OUVRE la page : la session passe « connected ».
+        # L'app se CONNECTE : la session passe « connected ».
         connected = PD.REGISTRY.mark_connected(record["token"])
         assert connected["state"] == PD.STATE_CONNECTED
         assert connected["remaining"] == 0, "plus aucun compte à rebours une fois connecté"
@@ -359,7 +358,7 @@ class TestSessionRegistry:
         living = PD.REGISTRY.get(record["token"])
         assert living is not None and living["state"] == PD.STATE_CONNECTED
         # ... et l'envoi du dessin fonctionne toujours.
-        assert PD.REGISTRY.mark_done(record["token"], 3, 64, 64) is not None
+        assert PD.REGISTRY.record_upload(record["token"], 3, 64, 64) is not None
 
     def test_pending_session_expires_at_the_end_of_the_connection_window(self):
         now = [6000.0]
@@ -369,19 +368,20 @@ class TestSessionRegistry:
         assert PD.REGISTRY.get(record["token"])["state"] == PD.STATE_PENDING
         now[0] += 2
         assert PD.REGISTRY.get(record["token"])["state"] == PD.STATE_EXPIRED
-        # Une session expirée ne peut plus être connectée ni consommée.
+        # Une session expirée ne peut plus être connectée ni alimentée.
         assert PD.REGISTRY.mark_connected(record["token"]) is None
-        assert PD.REGISTRY.mark_done(record["token"], 1, 64, 64) is None
+        assert PD.REGISTRY.record_upload(record["token"], 1, 64, 64) is None
 
     def test_mark_connected_is_idempotent(self):
-        """Rechargement de la page : une session déjà connectée le reste."""
+        """Reconnexion de l'app : une session déjà connectée le reste."""
         record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
         first = PD.REGISTRY.mark_connected(record["token"])
         second = PD.REGISTRY.mark_connected(record["token"])
         assert first["state"] == second["state"] == PD.STATE_CONNECTED
-        # Une session consommée ne redevient pas connectée.
-        PD.REGISTRY.mark_done(record["token"], 1, 64, 64)
-        assert PD.REGISTRY.mark_connected(record["token"]) is None
+        # Un envoi ne consomme PAS la session : elle reste connectée.
+        PD.REGISTRY.record_upload(record["token"], 1, 64, 64)
+        assert PD.REGISTRY.mark_connected(record["token"])["state"] == PD.STATE_CONNECTED
+        assert PD.REGISTRY.record_upload(record["token"], 2, 64, 64) is not None
 
     def test_expiry_is_lazy_then_purged_after_grace(self):
         now = [1000.0]
@@ -398,19 +398,23 @@ class TestSessionRegistry:
         now[0] += PD.EXPIRED_GRACE
         assert PD.REGISTRY.get(record["token"]) is None
 
-    def test_single_use(self):
+    def test_multi_upload_keeps_the_session_alive(self):
+        """MULTI-ENVOI : la session n'est jamais consommée, ``uploads`` monte."""
         record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
-        assert PD.REGISTRY.mark_done(record["token"], 5, 64, 64) is not None
-        assert PD.REGISTRY.get(record["token"])["state"] == PD.STATE_DONE
-        assert PD.REGISTRY.mark_done(record["token"], 6, 64, 64) is None, "usage unique"
-        assert PD.REGISTRY.get(record["token"])["rev"] == 5
+        assert record["uploads"] == 0
+        first = PD.REGISTRY.record_upload(record["token"], 5, 64, 64)
+        assert first["uploads"] == 1
+        assert first["state"] == PD.STATE_CONNECTED, "un envoi PROUVE la connexion"
+        second = PD.REGISTRY.record_upload(record["token"], 6, 64, 64)
+        assert second["uploads"] == 2, "un second envoi est accepté"
+        assert PD.REGISTRY.get(record["token"])["rev"] == 6, "la révision suit le dernier"
 
     def test_expired_session_cannot_be_consumed(self):
         now = [2000.0]
         PD.REGISTRY.clock = lambda: now[0]
         record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT, ttl=30)
         now[0] += 31
-        assert PD.REGISTRY.mark_done(record["token"], 1, 64, 64) is None
+        assert PD.REGISTRY.record_upload(record["token"], 1, 64, 64) is None
 
     def test_registry_is_bounded(self):
         for index in range(PD.MAX_SESSIONS + 10):
@@ -425,18 +429,27 @@ class TestSessionRegistry:
         assert PD.REGISTRY.get("") is None
         assert PD.REGISTRY.get("jeton-inconnu") is None
 
-    def test_mark_done_records_the_phone_resize_mode(self):
-        """Le ``resize_mode`` employé SUR LE TÉLÉPHONE fait foi au « done »."""
+    def test_record_upload_records_the_app_resize_mode(self):
+        """Le ``resize_mode`` employé DANS L'APP fait foi après l'envoi."""
         record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
-        done = PD.REGISTRY.mark_done(
+        done = PD.REGISTRY.record_upload(
             record["token"], 5, 120, 90, settings=SETTINGS_DEFAULT, mode="crop"
         )
         assert done["mode"] == "crop"
         assert PD.REGISTRY.get(record["token"])["mode"] == "crop", (
-            "la session consommée porte le mode réellement utilisé")
+            "la session porte le mode réellement utilisé")
+        assert (done["width"], done["height"]) == (120, 90)
         # Sans mode fourni : celui de la session est conservé (aucun écrasement).
         second = PD.REGISTRY.create("img_b.png", 64, 64, "scale", SETTINGS_DEFAULT)
-        assert PD.REGISTRY.mark_done(second["token"], 1, 64, 64)["mode"] == "scale"
+        assert PD.REGISTRY.record_upload(second["token"], 1, 64, 64)["mode"] == "scale"
+
+    def test_create_keeps_the_seed_image_name(self):
+        """L'image courante de la node est associée à la session (``seed``)."""
+        record = PD.REGISTRY.create("img_a.png", 64, 64, "letterbox", SETTINGS_DEFAULT,
+                                    seed="img_a.png")
+        assert record["seed"] == "img_a.png"
+        blank = PD.REGISTRY.create("img_b.png", 64, 64, "letterbox", SETTINGS_DEFAULT)
+        assert blank["seed"] == "", "aucune image dans la node : canvas vierge"
 
 
 # ══════════════════ 2. Routes HTTP ══════════════════════════════════════
@@ -464,7 +477,7 @@ class _Recorder:
 def _build_app():
     routes = web.RouteTableDef()
     total = aih_routes._register_phone_draw_group(_Recorder(routes, []))
-    assert total == 5
+    assert total == 6
     application = web.Application()
     application.add_routes(routes)
     return application
@@ -507,18 +520,33 @@ def _post_draw(client, token, data, **fields):
 
 
 class TestRoutes:
-    def test_group_registers_five_routes(self):
+    def test_group_registers_six_routes(self):
+        """Six routes, TOUTES JSON/PNG : le pack ne sert plus de page web."""
         routes = web.RouteTableDef()
         journal = []
         total = aih_routes._register_phone_draw_group(_Recorder(routes, journal))
-        assert total == 5
+        assert total == 6
         assert journal == [
             ("POST", "/aih/draw-session"),
             ("GET", "/aih/draw-session/{token}"),
             ("DELETE", "/aih/draw-session/{token}"),
-            ("GET", "/aih/draw/{token}"),
+            ("POST", "/aih/draw/{token}/connect"),
+            ("GET", "/aih/draw/{token}/image"),
             ("POST", "/aih/draw/{token}"),
         ]
+
+    def test_the_page_module_is_gone(self):
+        """La page web de dessin est SUPPRIMÉE (l'app native est le seul client)."""
+        assert not (PACKAGE_DIR / "aih" / "phone_draw_page.py").exists()
+        assert not (PACKAGE_DIR / "js" / "test_helpers"
+                    / "phone_draw_page_runtime.mjs").exists()
+        for path in ("aih/routes.py", "aih/phone_draw.py", "aih/draw_tunnel.py",
+                     "js/holaf_image_canvas.js", "nodes/holaf_image_canvas.py"):
+            text = (PACKAGE_DIR / path).read_text(encoding="utf-8")
+            assert "phone_draw_page" not in text, f"{path} importe encore la page"
+        source = (PACKAGE_DIR / "aih" / "routes.py").read_text(encoding="utf-8")
+        assert "render_draw_page" not in source
+        assert "PAGE_CSP" not in source
 
     def test_register_wires_the_group(self):
         tree = ast.parse((PACKAGE_DIR / "aih" / "routes.py").read_text(encoding="utf-8"))
@@ -554,9 +582,9 @@ class TestRoutes:
         first, second = _run(phone_app, scenario)
         assert first["state"] == PD.STATE_PENDING == second["state"]
         for key in ("token", "name", "width", "height", "mode", "rev", "created",
-                    "expires", "connect_by", "settings"):
+                    "expires", "connect_by", "uploads", "seed", "settings"):
             assert first[key] == second[key], f"la sonde ne doit pas modifier {key}"
-        # La session reste intacte : la page de dessin s'ouvre encore.
+        # La session reste intacte : l'app peut encore se connecter.
         assert PD.REGISTRY.get(first["token"])["state"] == PD.STATE_PENDING
 
     # ── Base du QR : relais AI-Helper (GET /aih/draw-config) ────────────
@@ -706,7 +734,7 @@ class TestRoutes:
 
         token_one, token_two, state_one, state_two = _run(phone_app, scenario)
         assert token_one != token_two
-        assert state_one == PD.STATE_DONE
+        assert state_one == PD.STATE_CONNECTED, "un envoi laisse la session connectée"
         assert state_two == PD.STATE_PENDING
 
     # ── Polling de l'état ─────────────────────────────────────────────
@@ -764,101 +792,69 @@ class TestRoutes:
         assert second_deleted is False
         assert state_status == 404
 
-    # ── La page de dessin ─────────────────────────────────────────────
-    def test_page_is_served_with_hardened_headers(self, phone_app):
+    # ── Connexion de l'app native (le pack ne sert plus de page web) ────
+    def test_the_group_serves_no_html_page(self, phone_app):
+        """Le pack ne sert AUCUNE page web de dessin : tout est JSON ou PNG."""
         async def scenario(client):
             _response, created = await _create_session(client)
             response = await client.get("/aih/draw/" + created["token"] + "?l=fr")
-            body = await response.text()
-            return response.status, dict(response.headers), body, created
+            return response.status, response.headers.get("Content-Type", "")
 
-        status, headers, body, created = _run(phone_app, scenario)
-        assert status == 200
-        assert headers.get("Content-Type", "").startswith("text/html")
-        assert headers.get("Cache-Control") == "no-store"
-        assert headers.get("X-Robots-Tag") == "noindex"
-        assert headers.get("Referrer-Policy") == "no-referrer"
-        assert headers.get("X-Content-Type-Options") == "nosniff"
-        csp = headers.get("Content-Security-Policy", "")
-        for directive in ("default-src 'none'", "img-src data: blob:",
-                          "style-src 'unsafe-inline'", "script-src 'unsafe-inline'",
-                          "connect-src 'self'"):
-            assert directive in csp, f"CSP incomplète : {directive} manquant ({csp})"
-        assert created["token"] in body, "le jeton est injecté dans la page"
+        status, content_type = _run(phone_app, scenario)
+        assert status in (404, 405), f"aucune page HTML attendue (vu {status})"
+        assert "text/html" not in content_type
 
-    def test_page_contains_the_drawing_tools(self, phone_app):
-        async def scenario(client):
-            _response, created = await _create_session(client)
-            response = await client.get("/aih/draw/" + created["token"])
-            return await response.text()
-
-        body = _run(phone_app, scenario)
-        for needle in ('id="canvas"', 'id="tool-pen"', 'id="tool-eraser"',
-                       'id="stroke-color"', 'id="stroke-width"', 'id="bg-color"',
-                       'id="bg-transparent"', 'id="import"', 'accept="image/*"',
-                       'id="undo"', 'id="redo"', 'id="clear"', 'id="send"',
-                       'id="retry"', "setPointerCapture", "pointerdown",
-                       "destination-out", "toBlob"):
-            assert needle in body, f"la page doit contenir {needle}"
-        # Fond TRANSPARENT par défaut (checkbox cochée).
-        assert re.search(r'id="bg-transparent"[^>]*checked', body)
-        # Le quota d'octets du PNG est envoyé en multipart sous le champ "data".
-        assert 'form.append("data"' in body
-
-    def test_page_drawing_surface_is_visible_and_above_the_forms(self, phone_app):
-        """BUG A — la zone de dessin est VISIBLE (papier clair) et en tête.
-
-        Le calque EXPORTÉ garde sa transparence (l'alpha du PNG devient le MASK
-        de la node), mais la SURFACE AFFICHÉE ne doit jamais être un canvas
-        transparent sur un damier sombre dans une page sombre : l'utilisateur
-        ne voit alors aucune zone où dessiner. Et le canvas doit précéder les
-        deux sections pliables (Résolution / Outils), sinon il tombe sous la
-        ligne de flottaison d'un téléphone.
-        """
-        async def scenario(client):
-            _response, created = await _create_session(client)
-            response = await client.get("/aih/draw/" + created["token"])
-            return await response.text()
-
-        body = _run(phone_app, scenario)
-        # 1. La surface affichée est une feuille claire (jamais un damier sombre).
-        assert re.search(r"canvas\{[^}]*background:#fff", body), \
-            "le canvas doit porter un fond clair (surface visible)"
-        assert "repeating-conic-gradient" not in body, "damier sombre retiré"
-        # 2. Canvas et ligne d'état AVANT les sections pliables (au-dessus de la
-        #    ligne de flottaison d'un téléphone).
-        assert body.index('id="canvas"') < body.index('id="section-resolution"'), \
-            "le canvas doit précéder la section Résolution"
-        assert body.index('id="status"') < body.index('id="section-tools"'), \
-            "la ligne d'état doit rester visible sous le canvas"
-        # 3. Contrat MASK inchangé : fond TRANSPARENT toujours coché par défaut.
-        assert re.search(r'id="bg-transparent"[^>]*checked', body)
-        # 4. Les deux sections restent OUVERTES au départ (rien de replié).
-        assert 'id="section-resolution"' in body and 'id="section-tools"' in body
-
-    def test_opening_the_page_marks_the_session_connected(self, phone_app):
-        """Deux phases : OUVRIR la page = connexion (la session n'expire plus)."""
+    def test_connect_marks_the_session_connected(self, phone_app):
+        """``POST /aih/draw/{token}/connect`` = l'app se connecte (QR masqué)."""
         async def scenario(client):
             _response, created = await _create_session(client)
             before = await (await client.get("/aih/draw-session/" + created["token"])).json()
-            page = await client.get("/aih/draw/" + created["token"] + "?l=fr")
-            body = await page.text()
+            response = await client.post("/aih/draw/" + created["token"] + "/connect")
+            body = await response.json()
             after = await (await client.get("/aih/draw-session/" + created["token"])).json()
-            return before, page.status, body, after
+            return before, response.status, body, after, dict(response.headers)
 
-        before, status, body, after = _run(phone_app, scenario)
+        before, status, body, after, headers = _run(phone_app, scenario)
         assert before["state"] == PD.STATE_PENDING
         assert before["remaining"] > 0, "compte à rebours de connexion en attente"
         assert status == 200
-        assert after["state"] == PD.STATE_CONNECTED, "la page ouverte = connexion faite"
+        assert body["state"] == PD.STATE_CONNECTED, "l'app connectée = connexion faite"
+        assert after["state"] == PD.STATE_CONNECTED
         assert after["remaining"] == 0, "plus aucun compte à rebours une fois connecté"
-        # La page sait qu'elle est connectée : elle n'affiche pas de compte à rebours.
-        assert '"state":"connected"' in body
-        assert "if (CONNECTED)" in body
+        assert headers.get("Cache-Control") == "no-store"
+
+    def test_connect_is_idempotent(self, phone_app):
+        """Deux appels de connexion : la session reste ``connected``."""
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            first = await client.post("/aih/draw/" + created["token"] + "/connect")
+            second = await client.post("/aih/draw/" + created["token"] + "/connect")
+            return first.status, second.status, await second.json()
+
+        first, second, body = _run(phone_app, scenario)
+        assert (first, second) == (200, 200)
+        assert body["state"] == PD.STATE_CONNECTED
+        assert body["token"]
+
+    def test_connect_unknown_and_expired(self, phone_app):
+        now = [8000.0]
+        PD.REGISTRY.clock = lambda: now[0]
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            now[0] += PD.ttl_seconds() + 1
+            expired = await client.post("/aih/draw/" + created["token"] + "/connect")
+            unknown = await client.post("/aih/draw/inconnu/connect")
+            return expired.status, await expired.json(), unknown.status
+
+        status, body, unknown_status = _run(phone_app, scenario)
+        assert status == 410
+        assert body["state"] == PD.STATE_EXPIRED
+        assert unknown_status == 404
 
     def test_unopened_session_expires_after_the_connection_window(self, phone_app,
                                                                   monkeypatch):
-        """Sans ouverture de la page dans la fenêtre (2 min), le lien est mort."""
+        """Sans connexion de l'app dans la fenêtre (2 min), le lien est mort."""
         monkeypatch.setenv(PD.ENV_TTL, "30")
 
         PD.REGISTRY.clock = time.time
@@ -867,9 +863,9 @@ class TestRoutes:
             _response, created = await _create_session(client)
             assert created["ttl"] == 30, "fenêtre de connexion = AIH_PHONE_DRAW_TTL"
             PD.REGISTRY.clock = lambda: time.time() + 200
-            response = await client.get("/aih/draw/" + created["token"] + "?l=fr")
+            response = await client.post("/aih/draw/" + created["token"] + "/connect")
             state = await (await client.get("/aih/draw-session/" + created["token"])).json()
-            return response.status, await response.text(), state
+            return response.status, await response.json(), state
 
         try:
             status, body, state = _run(phone_app, scenario)
@@ -877,7 +873,7 @@ class TestRoutes:
             PD.REGISTRY.clock = time.time
         assert state["state"] == PD.STATE_EXPIRED
         assert status == 410
-        assert PAGE.STRINGS["fr"]["page.expiredBody"] in body
+        assert body["state"] == PD.STATE_EXPIRED
 
     def test_connected_session_can_still_be_posted_hours_later(self, phone_app):
         """Session connectée : valable des heures, l'envoi aboutit toujours."""
@@ -885,7 +881,7 @@ class TestRoutes:
 
         async def scenario(client):
             _response, created = await _create_session(client)
-            await client.get("/aih/draw/" + created["token"] + "?l=fr")  # connexion
+            await client.post("/aih/draw/" + created["token"] + "/connect")
             PD.REGISTRY.clock = lambda: time.time() + 5 * 3600
             response = await _post_draw(
                 client, created["token"], _png_bytes(64, 64),
@@ -899,348 +895,106 @@ class TestRoutes:
         finally:
             PD.REGISTRY.clock = time.time
         assert status == 200, "une session connectée n'expire pas"
-        assert state["state"] == PD.STATE_DONE
+        assert state["state"] == PD.STATE_CONNECTED
+        assert state["uploads"] == 1
 
-    def test_page_csp_allows_its_own_inline_script(self, phone_app):
-        """BUG 1 — la CSP servie AVEC la page autorise son script inline.
+    # ── Image courante de la session (retouche) ───────────────────────
+    def test_image_route_returns_the_node_current_image(self, phone_app):
+        """L'image de la node est associée à la session et servie à l'app."""
+        width, height = NI.target_size(**SETTINGS_DEFAULT)
 
-        Une CSP stricte sans ``'unsafe-inline'`` sur ``script-src``/``style-src``
-        donnerait une page VIDE (fond blanc, texte clair, canvas mort) dans la
-        WebView du téléphone : ce contrat est donc verrouillé ici, des deux
-        côtés (le relais relaie cette CSP, cf. tests AI-Helper
-        ``test_comfy_relay.py::test_get_relaie_la_page_et_ses_entetes``).
-        """
+        async def scenario(client):
+            os.makedirs(NI.node_images_dir(), exist_ok=True)
+            node_image_data = _png_bytes(width, height, (200, 30, 40))
+            Path(NI.path_for("img_courante.png")).write_bytes(node_image_data)
+            _response, created = await _create_session(client, name="img_courante.png")
+            response = await client.get("/aih/draw/" + created["token"] + "/image")
+            body = await response.read()
+            state = await (await client.get("/aih/draw-session/" + created["token"])).json()
+            return created, response.status, dict(response.headers), body, state
+
+        created, status, headers, body, state = _run(phone_app, scenario)
+        assert created["seed"] == "img_courante.png", "image courante associée à la session"
+        assert created["has_image"] is True
+        assert status == 200
+        assert headers.get("Content-Type", "").startswith("image/png")
+        assert headers.get("Cache-Control") == "no-store"
+        image = _decode(body)
+        assert image.size == (width, height)
+        assert image.convert("RGB").getpixel((width // 2, height // 2)) == (200, 30, 40)
+        # La récupération de l'image CONNECTE la session (QR masqué).
+        assert state["state"] == PD.STATE_CONNECTED
+        assert state["has_image"] is True
+
+    def test_image_route_converts_with_the_session_mode(self, phone_app):
+        """L'image est ramenée à la cible de la session (mode ``crop``)."""
+        settings = dict(SETTINGS_DEFAULT)
+        settings.update({"aspect_ratio": "1:1", "model_type": "Megapixels",
+                         "megapixels": 0.25, "multiple_of": 64})
+        expected = NI.target_size(**settings)
+
+        async def scenario(client):
+            os.makedirs(NI.node_images_dir(), exist_ok=True)
+            Path(NI.path_for("img_large.png")).write_bytes(_png_bytes(400, 200, (7, 8, 9)))
+            _response, created = await _create_session(
+                client, name="img_large.png", mode="crop", settings=settings)
+            response = await client.get("/aih/draw/" + created["token"] + "/image")
+            return expected, created, response.status, await response.read()
+
+        expected, created, status, body = _run(phone_app, scenario)
+        assert created["seed"] == "img_large.png"
+        assert status == 200
+        assert _decode(body).size == expected
+
+    def test_image_route_is_204_without_any_image(self, phone_app):
+        """Aucune image dans la node : ``204`` (canvas vierge), pas une erreur."""
+        async def scenario(client):
+            _response, created = await _create_session(client, name="img_absent.png")
+            response = await client.get("/aih/draw/" + created["token"] + "/image")
+            state = await (await client.get("/aih/draw-session/" + created["token"])).json()
+            return created, response.status, await response.read(), state
+
+        created, status, body, state = _run(phone_app, scenario)
+        assert created["seed"] == ""
+        assert created["has_image"] is False
+        assert status == 204
+        assert body == b""
+        assert state["state"] == PD.STATE_CONNECTED, "l'appel connecte quand même"
+        assert state["has_image"] is False
+
+    def test_image_route_serves_the_last_upload(self, phone_app):
+        """Après un envoi, la route rend le DERNIER dessin reçu."""
+        width, height = NI.target_size(**SETTINGS_DEFAULT)
+
         async def scenario(client):
             _response, created = await _create_session(client)
-            response = await client.get("/aih/draw/" + created["token"] + "?l=fr")
-            return dict(response.headers), await response.text()
+            first = await client.get("/aih/draw/" + created["token"] + "/image")
+            first_status = first.status
+            await _post_draw(client, created["token"], _png_bytes(width, height, (11, 22, 33)))
+            after = await client.get("/aih/draw/" + created["token"] + "/image")
+            return first_status, after.status, await after.read()
 
-        headers, body = _run(phone_app, scenario)
-        csp = headers.get("Content-Security-Policy", "")
-        assert "script-src 'unsafe-inline'" in csp, f"script inline bloqué par la CSP ({csp})"
-        assert "style-src 'unsafe-inline'" in csp, f"styles inline bloqués par la CSP ({csp})"
-        # La page est AUTONOME : aucun script externe, tout est inline.
-        assert "<script>" in body
-        assert "<script src" not in body
-        # ... et le script inline est bien celui qui câble le dessin.
-        assert "pointerdown" in body and "toBlob" in body
+        first_status, status, body = _run(phone_app, scenario)
+        assert first_status == 204
+        assert status == 200
+        assert _decode(body).convert("RGB").getpixel((width // 2, height // 2)) == (11, 22, 33)
 
-    def test_page_options_come_from_node_image(self, phone_app):
-        """MUTANT : un formulaire de ratio recopié en dur doit rougir."""
-        async def scenario(client):
-            settings = dict(SETTINGS_DEFAULT)
-            settings.update({"model_type": "Megapixels", "aspect_ratio": "9:16",
-                             "multiple_of": 32, "orientation": True})
-            _response, created = await _create_session(client, settings=settings)
-            response = await client.get("/aih/draw/" + created["token"] + "?l=fr")
-            return await response.text(), created
-
-        body, created = _run(phone_app, scenario)
-        specs = NI.resolution_input_specs()
-        expected_model = [str(v) for v in specs["model_type"][0]]
-        assert expected_model == [str(v) for v in
-                                  V2.HolafResolutionPresetV2.INPUT_TYPES()["required"]
-                                  ["model_type"][0]]
-        model_select = body.split('id="model_type">', 1)[1].split("</select>", 1)[0]
-        assert [m for m in re.findall(r'value="([^"]+)"', model_select)] == expected_model
-        aspect_select = body.split('id="aspect_ratio">', 1)[1].split("</select>", 1)[0]
-        assert re.findall(r'value="([^"]+)"', aspect_select) == list(NI.ratio_options())
-        multiple_select = body.split('id="multiple_of">', 1)[1].split("</select>", 1)[0]
-        assert re.findall(r'value="([^"]+)"', multiple_select) == [
-            str(v) for v in specs["multiple_of"][0]]
-        # Les valeurs courantes de la session sont sélectionnées.
-        assert re.search(r'<option value="9:16" selected>', aspect_select)
-        assert re.search(r'id="orientation"[^>]*checked', body)
-        # La cible affichée est celle de target_size (source unique).
-        width, height = NI.target_size(**created["settings"])
-        assert f"{width}×{height}" in body
-
-    def test_page_offers_the_node_resize_mode(self, phone_app):
-        """Section Résolution : Crop / Scale / Letterbox (mêmes valeurs/libellés que la node)."""
-        async def scenario(client):
-            _response, created = await _create_session(client, mode="crop")
-            response = await client.get("/aih/draw/" + created["token"] + "?l=fr")
-            return await response.text()
-
-        body = _run(phone_app, scenario)
-        select = body.split('id="resize_mode">', 1)[1].split("</select>", 1)[0]
-        assert re.findall(r'value="([^"]+)"', select) == list(NI.RESIZE_MODES)
-        assert re.findall(r'<option value="([^"]+)"[^>]*>([^<]+)</option>', select) == [
-            ("letterbox", "Letterbox"), ("crop", "Crop"), ("scale", "Scale")], (
-            "libellés de la node (Letterbox / Crop / Scale), sans parenthèses")
-        assert re.search(r'<option value="crop" selected>', select), (
-            "la valeur courante de la node est présélectionnée")
-        # Le mode part avec le dessin (aucun envoi avant le POST final).
-        assert 'form.append(name, settings[name])' in body
-        assert "resize_mode: control(\"resize_mode\").value" in body
-
-    def test_page_source_hardcodes_no_ratio_list(self):
-        source = (PACKAGE_DIR / "aih" / "phone_draw_page.py").read_text(encoding="utf-8")
-        for forbidden in ('"9:16"', '"4:5"', "[8, 16, 32, 64]", "1048576",
-                          "MASTER_RESOLUTIONS"):
-            assert forbidden not in source, f"{forbidden} recopié en dur dans la page"
-
-    def test_every_script_id_exists_in_the_page(self, phone_app):
-        """Chaque élément piloté par le script existe (aucun bouton mort)."""
-        async def scenario(client):
-            _response, created = await _create_session(client)
-            response = await client.get("/aih/draw/" + created["token"])
-            return await response.text()
-
-        body = _run(phone_app, scenario)
-        ids = set(re.findall(r'id="([^"]+)"', body))
-        used = set(re.findall(r'byId\("([^"]+)"\)', body))
-        used |= set(re.findall(r'control\("([^"]+)"\)', body))
-        assert used, "le script doit piloter des éléments par id"
-        assert used <= ids, f"ids absents du HTML : {sorted(used - ids)}"
-        # Chaque outil a un gestionnaire d'événement (bouton câblé).
-        for control in ('byId("tool-pen").addEventListener',
-                        'byId("tool-eraser").addEventListener',
-                        'byId("undo").addEventListener',
-                        'byId("redo").addEventListener',
-                        'byId("clear").addEventListener',
-                        'byId("send").addEventListener',
-                        'byId("retry").addEventListener',
-                        'byId("import").addEventListener'):
-            assert control in body, f"gestionnaire manquant : {control}"
-        # Les 6 réglages de résolution sont relus par le script (envoi + /size).
-        for name in ("model_type", "use_hd", "megapixels", "multiple_of",
-                     "aspect_ratio", "orientation"):
-            assert name in body
-
-    def test_page_script_runs_in_jsdom(self, tmp_path):
-        """Exécute le SCRIPT RÉEL de la page (harnais jsdom hors pack).
-
-        Le HTML est construit par Python : un harnais Node (jsdom + canvas
-        simulé) reçoit les pages rendues et vérifie le CÂBLAGE RÉEL des
-        outils (pinceau, gomme, couleur, épaisseur, fond, palette, import,
-        annuler/rétablir, résolution, envoi, page expirée).
-
-        SKIP explicite si ``node`` ou ``jsdom`` manque (comme la suite JS).
-        """
-        node = shutil.which("node")
-        if not node:
-            pytest.skip("node absent : le script de la page n'est pas exécuté")
-        session = {"token": "jeton-page-test", "width": 100, "height": 50,
-                   "remaining": 300, "settings": SETTINGS_DEFAULT}
-        draw_page = tmp_path / "page.html"
-        draw_page.write_text(PAGE.render_draw_page(session, "fr"), encoding="utf-8")
-        expired_session = dict(session, remaining=0)
-        expired_page = tmp_path / "expiree.html"
-        expired_page.write_text(PAGE.render_draw_page(expired_session, "fr"), encoding="utf-8")
-        # Page CONNECTÉE (le téléphone a ouvert la page) : plus de compte à rebours.
-        connected_session = dict(session, state=PD.STATE_CONNECTED, remaining=0)
-        connected_page = tmp_path / "connectee.html"
-        connected_page.write_text(
-            PAGE.render_draw_page(connected_session, "fr"), encoding="utf-8")
-        harness = PACKAGE_DIR / "js" / "test_helpers" / "phone_draw_page_runtime.mjs"
-        proc = subprocess.run(
-            [node, str(harness), str(draw_page), str(expired_page), str(connected_page)],
-            cwd=str(PACKAGE_DIR / "js"),
-            capture_output=True, text=True, timeout=180,
-        )
-        if proc.returncode == 2:
-            pytest.skip("jsdom absent : le script de la page n'est pas exécuté")
-        assert proc.returncode == 0, (
-            "le script de la page a échoué :\n" + (proc.stdout or "")[-3000:]
-            + (proc.stderr or "")[-1500:]
-        )
-        assert "/aih/node-image/size" in (proc.stdout or ""), (
-            "la cible doit être demandée à /aih/node-image/size (page servie par le pack)")
-
-    def test_page_script_runs_behind_the_ai_helper_relay(self, tmp_path):
-        """MÊME page, servie cette fois par le relais AI-Helper.
-
-        Derrière le relais, la page est à ``/api/comfy/draw/<jeton>`` : son
-        envoi doit viser CE chemin (pas ``/aih/draw/<jeton>``, qui n'existe
-        pas côté AI-Helper) et la résolution cible
-        ``/api/comfy/draw/<jeton>/node-image/size`` (le jeton reste dans le
-        chemin). Le harnais est paramétré par ``AIH_DRAW_PAGE_BASE`` : le
-        script de la page est le MÊME.
-        """
-        node = shutil.which("node")
-        if not node:
-            pytest.skip("node absent : le script de la page n'est pas exécuté")
-        session = {"token": "jeton-relais-test", "width": 100, "height": 50,
-                   "remaining": 300, "settings": SETTINGS_DEFAULT}
-        draw_page = tmp_path / "page.html"
-        draw_page.write_text(PAGE.render_draw_page(session, "fr"), encoding="utf-8")
-        harness = PACKAGE_DIR / "js" / "test_helpers" / "phone_draw_page_runtime.mjs"
-        env = dict(os.environ, AIH_DRAW_PAGE_BASE="http://localhost/api/comfy/draw/")
-        proc = subprocess.run(
-            [node, str(harness), str(draw_page)],
-            cwd=str(PACKAGE_DIR / "js"),
-            capture_output=True, text=True, timeout=180, env=env,
-        )
-        if proc.returncode == 2:
-            pytest.skip("jsdom absent : le script de la page n'est pas exécuté")
-        assert proc.returncode == 0, (
-            "la page ne fonctionne pas derrière le relais :\n"
-            + (proc.stdout or "")[-3000:] + (proc.stderr or "")[-1500:]
-        )
-        assert "/api/comfy/draw/" in proc.stdout
-        assert "/api/comfy/draw/jeton-relais-test/node-image/size" in (proc.stdout or ""), (
-            "la résolution doit viser la sous-route PAR JETON derrière le relais")
-
-    def test_page_script_stays_readable_by_old_android_webviews(self):
-        """Le script inline reste du JS que lit une WebView Android ancienne.
-
-        minSdk 24 → la WebView d'un téléphone non mis à jour est un vieux
-        Chromium : `?.`, `??`, `.at(`, `replaceAll`, `structuredClone`,
-        `Object.hasOwn`, les champs de classe, `async`/`await` ou une balise
-        `type="module"` y sont soit une ERREUR DE SYNTAXE (le script entier ne
-        s'exécute pas), soit une API absente. Le script est donc verrouillé en
-        ES5 : toute introduction de ces motifs casse ce test.
-        """
-        script = PAGE._SCRIPT
-        # Retire les COMMENTAIRES (les seuls accents graves du fichier sont dans
-        # des commentaires) avant de chercher les motifs.
-        code_lines = []
-        in_block = False
-        for line in script.splitlines():
-            stripped = line.strip()
-            if in_block:
-                if "*/" in stripped:
-                    in_block = False
-                continue
-            if stripped.startswith("/*"):
-                in_block = "*/" not in stripped
-                continue
-            if stripped.startswith("//"):
-                continue
-            code_lines.append(line)
-        code = "\n".join(code_lines)
-        for pattern, why in (
-            ("?.", "optional chaining (?.)"),
-            ("??", "nullish coalescing (??)"),
-            (".at(", "Array.prototype.at"),
-            ("replaceAll", "String.prototype.replaceAll"),
-            ("structuredClone", "structuredClone"),
-            ("Object.hasOwn", "Object.hasOwn"),
-            ("=>", "fonction fléchée"),
-            ("`", "gabarit de chaîne (template literal)"),
-            ("const ", "const"),
-            ("let ", "let"),
-            ("async ", "async"),
-            ("await ", "await"),
-            ("...", "étalement (...)"),
-        ):
-            assert pattern not in code, (
-                f"motif JS trop récent pour la WebView du téléphone : {why}"
-            )
-
-    def test_page_inline_scripts_are_classic_scripts(self, phone_app):
-        """Ni `type="module"` ni attribut exotique : scripts CLASSIQUES inline."""
-        async def scenario(client):
-            _response, created = await _create_session(client)
-            response = await client.get("/aih/draw/" + created["token"])
-            return await response.text()
-
-        body = _run(phone_app, scenario)
-        tags = re.findall(r"<script[^>]*>", body)
-        assert len(tags) == 2, f"deux scripts inline attendus, vu : {tags}"
-        for tag in tags:
-            assert "type=" not in tag, f"attribut type interdit (module) : {tag}"
-            assert "src=" not in tag, f"aucun script externe (CSP 'self' absente) : {tag}"
-            assert "nonce" not in tag, f"aucun nonce (CSP sans nonce) : {tag}"
-
-    def test_page_content_is_visible_without_javascript(self, phone_app):
-        """La page n'est JAMAIS vide si le JS ne s'exécute pas (ou plante).
-
-        Tout ce qui porte l'écran (titre, barre d'outils, canvas, ligne d'état,
-        les deux sections) est du HTML STATIQUE, présent AVANT le premier
-        `<script>`. Seuls `#import` (input file caché) et `fieldset.collapsed`
-        (repli demandé par l'utilisateur) sont masqués en CSS, et le seul
-        attribut `hidden` du document est sur le bouton « Réessayer ».
-        """
-        async def scenario(client):
-            _response, created = await _create_session(client)
-            response = await client.get("/aih/draw/" + created["token"])
-            return await response.text()
-
-        body = _run(phone_app, scenario)
-        markup = body.split("<script", 1)[0]
-        for needle in ('id="hint"', 'id="canvas"', 'id="status"',
-                       'id="tool-pen"', 'id="send"',
-                       'id="section-resolution"', 'id="section-tools"'):
-            assert needle in markup, (
-                f"{needle} doit exister dans le HTML, avant tout script"
-            )
-        # Le seul élément masqué au départ est le bouton « Réessayer ».
-        hidden_ids = re.findall(r'id="([a-z-]+)"[^>]*\bhidden\b', markup)
-        assert hidden_ids == ["retry"], f"éléments cachés au départ : {hidden_ids}"
-        # En CSS, `display:none` ne vise que l'input file et les sections
-        # repliées À LA DEMANDE — jamais un bloc de contenu affiché au départ.
-        css_none = re.findall(r"([^{}]+)\{[^}]*display\s*:\s*none", body)
-        assert sorted(sel.strip() for sel in css_none) == ["#import", "fieldset.collapsed"], (
-            f"règle display:none inattendue : {css_none}"
-        )
-        for opaque in ("visibility:hidden", "visibility: hidden", "opacity:0",
-                       "opacity: 0"):
-            assert opaque not in body, f"contenu masqué par {opaque} : {body.count(opaque)}"
-
-    def test_page_paths_are_relative_to_the_serving_route(self):
-        """Aucun chemin ABSOLU en dur dans le script de la page."""
-        script = PAGE._SCRIPT
-        # L'envoi vise le chemin de la PAGE (même route, méthode POST) et la
-        # résolution cible le préfixe du groupe qui la sert : la même page
-        # marche donc servie par le pack (/aih/) comme par le relais
-        # (/api/comfy/).
-        assert 'fetch(UPLOAD_URL,' in script
-        assert 'fetch(SIZE_URL + params.toString(),' in script
-        assert 'var SIZE_URL' in script
-        assert 'window.location' in script
-        assert 'fetch("/aih/draw/' not in script
-        assert 'fetch("/aih/node-image/size' not in script
-        # La base relayée porte le JETON dans le chemin de la sous-route.
-        assert 'PAGE_PATH + "/node-image/size?"' in script
-        assert 'ROUTE_BASE + "node-image/size?"' in script
-
-    def test_page_is_in_english_with_l_en(self, phone_app):
-        async def scenario(client):
-            _response, created = await _create_session(client)
-            response = await client.get("/aih/draw/" + created["token"] + "?l=en")
-            return await response.text()
-
-        body = _run(phone_app, scenario)
-        assert 'lang="en"' in body
-        assert PAGE.STRINGS["en"]["page.heading"] in body
-
-    def test_page_unknown_token_is_404_html(self, phone_app):
-        async def scenario(client):
-            response = await client.get("/aih/draw/inconnu")
-            return response.status, dict(response.headers), await response.text()
-
-        status, headers, body = _run(phone_app, scenario)
-        assert status == 404
-        assert headers.get("Content-Type", "").startswith("text/html")
-        assert headers.get("Content-Security-Policy") == PAGE.PAGE_CSP
-        assert PAGE.STRINGS["fr"]["page.invalid"] in body
-
-    def test_page_expired_token_is_410_html(self, phone_app):
-        now = [9000.0]
+    def test_image_route_unknown_and_expired(self, phone_app):
+        now = [8100.0]
         PD.REGISTRY.clock = lambda: now[0]
 
         async def scenario(client):
             _response, created = await _create_session(client)
             now[0] += PD.ttl_seconds() + 1
-            response = await client.get("/aih/draw/" + created["token"])
-            return response.status, await response.text()
+            expired = await client.get("/aih/draw/" + created["token"] + "/image")
+            unknown = await client.get("/aih/draw/inconnu/image")
+            return expired.status, await expired.json(), unknown.status
 
-        status, body = _run(phone_app, scenario)
+        status, body, unknown_status = _run(phone_app, scenario)
         assert status == 410
-        assert PAGE.STRINGS["fr"]["page.expiredBody"] in body
+        assert body["state"] == PD.STATE_EXPIRED
+        assert unknown_status == 404
 
-    def test_page_used_token_is_410_html(self, phone_app):
-        async def scenario(client):
-            _response, created = await _create_session(client)
-            await _post_draw(client, created["token"], _png_bytes(32, 32))
-            response = await client.get("/aih/draw/" + created["token"])
-            return response.status, await response.text()
-
-        status, body = _run(phone_app, scenario)
-        assert status == 410
-        assert PAGE.STRINGS["fr"]["page.usedBody"] in body
 
     # ── Envoi du dessin ───────────────────────────────────────────────
     def test_post_saves_under_the_session_name(self, phone_app, user_root):
@@ -1289,26 +1043,33 @@ class TestRoutes:
         assert stored.size == expected
         # La session porte le dessin ET les réglages retenus (pour la node).
         state, settings = _run(phone_app, lambda client: _state_of(client, created["token"]))
-        assert state == PD.STATE_DONE
+        assert state == PD.STATE_CONNECTED, "la session reste utilisable (multi-envoi)"
         assert settings["aspect_ratio"] == "1:1"
         assert settings["megapixels"] == 0.25
 
-    def test_post_second_time_is_410(self, phone_app):
-        """MUTANT : un jeton réutilisable (2e envoi accepté) doit rougir."""
+    def test_post_twice_is_accepted_and_counts_uploads(self, phone_app):
+        """MULTI-ENVOI : dessiner → envoyer → redessiner → renvoyer, sans QR."""
+        width, height = NI.target_size(**SETTINGS_DEFAULT)
+
         async def scenario(client):
             _response, created = await _create_session(client)
             first = await _post_draw(client, created["token"], _png_bytes(32, 32, (1, 2, 3)))
+            first_body = await first.json()
             second = await _post_draw(client, created["token"], _png_bytes(32, 32, (9, 9, 9)))
-            return (first.status, second.status, await second.json(),
+            state = await (await client.get("/aih/draw-session/" + created["token"])).json()
+            return (first.status, first_body, second.status, await second.json(), state,
                     _decode(Path(NI.path_for("img_dessin.png")).read_bytes()))
 
-        first, second, body, stored = _run(phone_app, scenario)
+        first, first_body, second, second_body, state, stored = _run(phone_app, scenario)
         width, height = NI.target_size(**SETTINGS_DEFAULT)
-        assert first == 200
-        assert second == 410
-        assert body["state"] == PD.STATE_DONE
-        assert stored.getpixel((width // 2, height // 2)) == (1, 2, 3), (
-            "le 2e envoi ne doit RIEN écraser")
+        assert first == 200 and first_body["uploads"] == 1
+        assert second == 200, "le SECOND envoi doit être accepté (aucun re-scan)"
+        assert second_body["uploads"] == 2
+        assert state["state"] == PD.STATE_CONNECTED, "la session reste vivante"
+        assert state["uploads"] == 2, "la node lit le compteur pour APPLIQUER le dessin"
+        assert state["rev"] == second_body["rev"]
+        assert stored.getpixel((width // 2, height // 2)) == (9, 9, 9), (
+            "le 2e envoi REMPLACE le premier (chaque envoi = nouvelle révision)")
 
     def test_post_after_expiry_is_410(self, phone_app):
         now = [7000.0]
@@ -1410,8 +1171,9 @@ class TestRoutes:
         # La session (lue par le polling de la node) porte le mode du téléphone :
         # la node met alors son widget ``resize_mode`` à jour au « done ».
         assert payload["mode"] == "crop"
-        assert session["state"] == PD.STATE_DONE
-        assert session["mode"] == "crop", "le mode du téléphone remonte dans la session"
+        assert session["state"] == PD.STATE_CONNECTED
+        assert session["uploads"] == 1, "l'envoi est signalé à la node (compteur)"
+        assert session["mode"] == "crop", "le mode de l'app remonte dans la session"
         assert created["mode"] == "letterbox", "la création n'a pas bougé"
 
     def test_post_accepts_a_missing_resolution_form(self, phone_app):
@@ -1819,15 +1581,15 @@ class TestSessionRelayRegistration:
 
         async def scenario(client):
             response, created = await _create_session(client)
-            page = await client.get("/aih/draw/" + created["token"])
-            return response.status, created, page.status
+            connected = await client.post("/aih/draw/" + created["token"] + "/connect")
+            return response.status, created, connected.status
 
-        code, created, page_status = _run(phone_app, scenario)
+        code, created, connect_status = _run(phone_app, scenario)
         assert code == 200
         assert created["relay_registered"] is False
         assert created["relay_error"]["code"] == "relay_unreachable"
         assert created["relay_error"]["status"] == 0
-        assert page_status == 200, "la page de dessin reste servie par le pack"
+        assert connect_status == 200, "la session reste utilisable sans relais"
 
     def test_missing_credentials_are_reported_as_the_reason(self, user_root, phone_app):
         """Sans clé API dans le pack, l'UI apprend que C'EST la cause (aucun appel)."""
@@ -1971,7 +1733,6 @@ AUTH_TOKENS = (
 
 NEW_FILES = (
     "aih/phone_draw.py",
-    "aih/phone_draw_page.py",
     "aih/draw_relay.py",
     "aih/draw_tunnel.py",
     # Node FUSIONNÉE : AIHImageCanvas porte le panneau « Dessiner sur le
@@ -2058,25 +1819,21 @@ class TestI18n:
         assert used, "le front doit utiliser les clés pc.*"
         assert used <= set(PC_KEYS), f"clés pc.* utilisées hors liste : {used - set(PC_KEYS)}"
 
-    def test_page_strings_have_fr_en_parity(self):
-        fr = PAGE.STRINGS["fr"]
-        en = PAGE.STRINGS["en"]
-        assert set(fr) == set(en), "parité stricte des clés de la page"
-        for key in fr:
-            assert fr[key] and en[key], f"libellé vide pour {key}"
-            assert not EMOJI.search(fr[key]), f"emoji en FR pour {key}"
-            assert not EMOJI.search(en[key]), f"emoji en EN pour {key}"
-            placeholders = lambda text: sorted(re.findall(r"\{[a-z]+\}", text))
-            assert placeholders(fr[key]) == placeholders(en[key]), (
-                f"placeholders divergents ({key})")
-        assert fr["page.send"] != en["page.send"], "vraie traduction attendue"
 
-    def test_page_renders_no_emoji(self):
-        session = {"token": "jeton-test", "width": 64, "height": 48,
-                   "remaining": 120, "settings": SETTINGS_DEFAULT}
-        for lang in PAGE.LANGS:
-            html_body = PAGE.render_draw_page(session, lang)
-            assert not EMOJI.search(html_body), f"emoji dans la page ({lang})"
+
+# ══════════════════ 5 bis. Page web SUPPRIMÉE ════════════════════════════
+
+class TestPageIsGone:
+    def test_no_page_strings_left_in_the_strings_file(self):
+        """Aucun libellé ``page.*`` ne traîne dans le dictionnaire du front."""
+        source = (PACKAGE_DIR / "js" / "aih_strings.js").read_text(encoding="utf-8")
+        assert '"page.' not in source, "libellés de la page web supprimée"
+
+    def test_the_qr_url_shape_is_unchanged(self):
+        """Le QR garde sa forme d'URL : l'app n'en lit QUE le jeton."""
+        source = (PACKAGE_DIR / "js" / "holaf_image_canvas.js").read_text(encoding="utf-8")
+        assert 'const suffix = "draw/" + encodeURIComponent(token)' in source
+        assert 'drawRelayBase + "/api/comfy/" + suffix' in source
 
 
 # ══════════════════ 6. Réparation de workflow & front ═══════════════════

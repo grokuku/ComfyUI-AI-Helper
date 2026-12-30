@@ -74,13 +74,14 @@ Groupes (ordre historique des commits du chantier C) :
      autonome « AIH Image Canvas » (aucun lien avec la galerie), logique dans
      ``aih/node_image.py``.
   8. ``phone-draw``  : POST /aih/draw-session, GET/DELETE
-     /aih/draw-session/{token}, GET /aih/draw/{token} (page de dessin),
-     POST /aih/draw/{token} (envoi du PNG) — panneau « Dessiner sur le
-     téléphone » de la node ``AIHImageCanvas`` (session éphémère à jeton usage
-     unique, registre dans ``aih/phone_draw.py``, page dans
-     ``aih/phone_draw_page.py``). La création de session DÉMARRE le TUNNEL
-     INVERSE (``aih/draw_tunnel.py`` : long-poll sortant vers AI-Helper, le
-     dessin marche même quand AI-Helper ne peut pas joindre le pack) et sa
+     /aih/draw-session/{token}, POST /aih/draw/{token} (envoi du PNG),
+     POST /aih/draw/{token}/connect, GET /aih/draw/{token}/image — panneau
+     « Dessiner sur le téléphone » de la node ``AIHImageCanvas`` (session
+     éphémère à jeton, registre dans ``aih/phone_draw.py``, consommée par
+     l'APPLICATION native de dessin : il n'y a AUCUNE page web de dessin dans
+     le pack). La création de session DÉMARRE le TUNNEL INVERSE
+     (``aih/draw_tunnel.py`` : long-poll sortant vers AI-Helper, le dessin
+     marche même quand AI-Helper ne peut pas joindre le pack) et sa
      suppression le libère ; GET /aih/draw-session/{token} reste une SONDE
      sans effet de bord.
   9. ``draw-config`` : GET /aih/draw-config → ``{base_url}`` — base du QR de la
@@ -3270,38 +3271,44 @@ def _register_node_image_group(r):
 
 def _register_phone_draw_group(r):
     """Dessin sur smartphone (panneau de la node AIHImageCanvas) : session
-    éphémère, page, envoi.
+    éphémère, connexion, image courante, envoi.
 
-    Le panneau « Dessiner sur le téléphone » de ``AIHImageCanvas`` appaire un
-    téléphone par QR code. Cinq routes,
-    toutes SAME-ORIGIN (le pack n'a AUCUNE authentification applicative —
-    contrat ``tests/test_no_password.py`` : le jeton à usage unique EST la clé,
-    et le CSRF same-host du middleware global reste actif) :
+    Le panneau « Dessiner sur le téléphone » de ``AIHImageCanvas`` appaire
+    l'APPLICATION native de dessin (``AI-Helper-Companion``) par QR code. Le
+    pack ne sert AUCUNE page web de dessin : toutes les réponses de ce groupe
+    sont du JSON ou du PNG. Six routes, toutes SAME-ORIGIN et sans
+    authentification applicative (contrat ``tests/test_no_password.py``) : le
+    jeton EST la clé, et le CSRF same-host du middleware global reste actif :
 
       * ``POST   /aih/draw-session``        → crée la session éphémère
         (``{name?, mode?, settings?, w?, h?}`` → ``{token, ttl, relay_registered,
-        relay_base, relay_error, ...}``), ENREGISTRE le jeton auprès du relais
-        AI-Helper (``aih/draw_relay.py``, best-effort : ``relay_registered`` dit
-        si le QR peut pointer sur ``{relay_base}/api/comfy/draw/{jeton}``,
-        ``relay_error`` dit POURQUOI sinon : ``{code, status, reason}``) et
-        DÉMARRE le TUNNEL INVERSE (``aih/draw_tunnel.py`` : long-poll sortant
-        vers AI-Helper, best-effort, jamais bloquant) ;
+        relay_base, relay_error, seed, ...}``), ASSOCIE à la session l'image
+        courante de la node (``seed`` : le fichier ``image_file`` existe déjà →
+        l'app le retouchera au lieu de partir d'un canvas vierge), ENREGISTRE
+        le jeton auprès du relais AI-Helper (``aih/draw_relay.py``,
+        best-effort) et DÉMARRE le TUNNEL INVERSE (``aih/draw_tunnel.py`` :
+        long-poll sortant vers AI-Helper, best-effort, jamais bloquant) ;
       * ``GET    /aih/draw-session/{token}`` → état pour le polling de la node
-        (``pending`` / ``done`` / ``expired``) + la cible et les settings —
-        LECTURE SEULE, sans aucun effet de bord : c'est la SONDE du mode direct ;
+        (``pending`` / ``connected`` / ``expired``) + ``uploads`` (nombre
+        d'images déjà reçues) + la cible et les settings — LECTURE SEULE, sans
+        aucun effet de bord : c'est la SONDE du mode direct ;
       * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic), le
         retire du relais (best-effort) et LIBÈRE le tunnel ;
-      * ``GET    /aih/draw/{token}``        → la PAGE de dessin (HTML sous CSP
-        stricte, ``no-store``) ; ``?l=en`` pour l'anglais ;
-      * ``POST   /aih/draw/{token}``        → le PNG du téléphone (multipart
+      * ``POST   /aih/draw/{token}/connect`` → l'APP se CONNECTE (idempotent) ;
+        la session passe ``connected`` et le QR disparaît dans la node ;
+      * ``GET    /aih/draw/{token}/image``  → l'IMAGE COURANTE de la session
+        (``image/png`` ou ``204`` s'il n'y en a pas encore) ; l'appel CONNECTE
+        aussi la session (même chemin que ``/connect``) ;
+      * ``POST   /aih/draw/{token}``        → le PNG de l'app (multipart
         ``data``) : le NOM vient de la SESSION (jamais du client), magie PNG,
         plafond d'octets, conversion si les dimensions diffèrent de la cible,
-        écriture ATOMIQUE, session consommée (usage unique → 2e envoi = 410).
+        écriture ATOMIQUE, et la session RESTE VIVANTE (multi-envoi : dessiner
+        → envoyer → redessiner → renvoyer, sans nouveau QR code) ;
 
     Le registre (jetons, TTL borné, purge, borne mémoire) vit dans
-    ``aih/phone_draw.py`` ; la page dans ``aih/phone_draw_page.py``.
+    ``aih/phone_draw.py``.
     """
-    from aih import draw_relay, draw_tunnel, node_image, phone_draw, phone_draw_page
+    from aih import draw_relay, draw_tunnel, node_image, phone_draw
 
     #: Les 6 réglages de résolution (les 5 widgets repris de la v2 + le ratio).
     RESOLUTION_FIELDS = tuple(node_image.RESOLUTION_WIDGETS) + ("aspect_ratio",)
@@ -3313,20 +3320,29 @@ def _register_phone_draw_group(r):
             body.update(extra)
         return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
 
-    def _page(html_body, status):
-        """Réponse HTML (page OU page d'erreur) : toujours les en-têtes durcis."""
-        return web.Response(
-            text=html_body,
-            status=status,
-            content_type="text/html",
-            charset="utf-8",
-            headers=phone_draw_page.page_headers(),
-        )
+    def _session_json(record):
+        """Vue JSON de la session, enrichie de la présence de l'image courante.
+
+        ``has_image`` est calculé par une simple lecture de disque (aucun effet
+        de bord) : l'app sait ainsi s'il y a une image à récupérer
+        (``GET /aih/draw/{token}/image``) ou si elle part d'un canvas vierge.
+        """
+        payload = dict(record)
+        payload["has_image"] = _current_image_path(record["name"]) is not None
+        return payload
+
+    def _current_image_path(name):
+        """Chemin du fichier de l'image courante de la session, ou ``None``."""
+        try:
+            path = node_image.path_for(str(name or "").strip())
+        except node_image.NodeImageError:
+            return None
+        return path if os.path.isfile(path) else None
 
     # ── 1. Création de la session de dessin ─────────────────────────
     @r.post("/aih/draw-session")
     async def aih_draw_session_create_route(request):
-        """Ouvre une session éphémère pour la node (jeton à usage unique)."""
+        """Ouvre une session éphémère pour la node (jeton de session réutilisable)."""
         try:
             body = await request.json()
         except Exception:
@@ -3357,8 +3373,13 @@ def _register_phone_draw_group(r):
         else:
             name = phone_draw.new_name()
 
+        # IMAGE COURANTE de la node associée à la session : si le fichier existe
+        # déjà, l'app de dessin le RÉCUPÈRE (``GET /aih/draw/{token}/image``) et
+        # part de cette image à retoucher au lieu d'un canvas vierge.
+        seed = name if node_image.exists(name) else ""
         record = phone_draw.REGISTRY.create(
-            name=name, width=width, height=height, mode=mode, settings=settings
+            name=name, width=width, height=height, mode=mode, settings=settings,
+            seed=seed,
         )
         # Enregistrement auprès du RELAIS AI-Helper (config PAR UTILISATEUR) :
         # le jeton est associé au propriétaire du pack, ce qui permet au relais
@@ -3404,6 +3425,10 @@ def _register_phone_draw_group(r):
                 "height": record["height"],
                 "mode": record["mode"],
                 "settings": record["settings"],
+                # Image DÉJÀ présente dans la node (nom de base) : l'app la
+                # récupère pour la retoucher ; ``""`` = canvas vierge.
+                "seed": record["seed"],
+                "has_image": bool(record["seed"]),
                 # ``relay_registered`` pilote le CHOIX du QR côté front :
                 # vrai = ``{relay_base}/api/comfy/draw/{jeton}``, faux = repli
                 # sur l'origine courante (``{origine}/aih/draw/{jeton}``).
@@ -3419,17 +3444,19 @@ def _register_phone_draw_group(r):
     # ── 2. État de la session (polling de la node) ────────────────────
     @r.get("/aih/draw-session/{token}")
     async def aih_draw_session_get_route(request):
-        """État de la session : ``pending`` / ``done`` / ``expired`` (+ cible).
+        """État de la session : ``pending`` / ``connected`` / ``expired`` (+ cible).
 
         LECTURE SEULE, sans AUCUN effet de bord : c'est la SONDE du mode direct
         (l'app compagnon interroge cette route pour savoir si le pack est
-        joignable). ``SessionRegistry.get`` ne fait que calculer l'état
-        paresseusement et purger les entrées mortes depuis plus que la grâce.
+        joignable) et le POLLING de la node. ``SessionRegistry.get`` ne fait que
+        calculer l'état paresseusement et purger les entrées mortes depuis plus
+        que la grâce. ``uploads`` compte les images DÉJÀ reçues : la node
+        l'applique dès qu'il augmente (multi-envoi).
         """
         record = phone_draw.REGISTRY.get(request.match_info.get("token", ""))
         if record is None:
             return _json_error("session de dessin introuvable", 404)
-        return web.json_response(record, headers={"Cache-Control": "no-store"})
+        return web.json_response(_session_json(record), headers={"Cache-Control": "no-store"})
 
     # ── 3. Abandon de la session (re-clic sur la node) ─────────────────
     @r.delete("/aih/draw-session/{token}")
@@ -3452,64 +3479,93 @@ def _register_phone_draw_group(r):
             logging.info("[AIH-PhoneDraw] libération du tunnel ignorée")
         return web.json_response({"deleted": deleted}, headers={"Cache-Control": "no-store"})
 
-    # ── 4. La page de dessin (téléphone) ─────────────────────────────
-    @r.get("/aih/draw/{token}")
-    async def aih_draw_page_route(request):
-        """Page de dessin du téléphone (HTML autonome, CSP stricte, no-store).
+    # ── 4. Connexion de l'app (le QR disparaît dans la node) ──────────
+    @r.post("/aih/draw/{token}/connect")
+    async def aih_draw_connect_route(request):
+        """L'app de dessin se CONNECTE : la session passe ``connected``.
 
-        ⚠️ Ouvrir la page = **CONNEXION** : la session passe ``connected`` et
-        n'expire plus (plus de compte à rebours). C'est ce que la node attend
-        pour retirer le QR de son panneau.
+        C'est le seul moyen de connecter la session (le pack ne sert plus de
+        page web de dessin) — mais ``GET /aih/draw/{token}/image`` connecte
+        AUSSI la session (l'app récupère l'image courante dès l'ouverture : un
+        seul aller-retour suffit).
+
+        Idempotent : reconnecter une session déjà connectée rend la même vue.
         """
-        lang = phone_draw_page.normalize_lang(request.query.get("l"))
-        labels = phone_draw_page.strings(lang)
-        token = request.match_info.get("token", "")
-        record = phone_draw.REGISTRY.get(token)
-        if record is None:
-            return _page(
-                phone_draw_page.render_message_page(
-                    labels["page.invalidTitle"], labels["page.invalid"], lang
-                ),
-                404,
-            )
-        if record["state"] == phone_draw.STATE_DONE:
-            return _page(
-                phone_draw_page.render_message_page(
-                    labels["page.usedTitle"], labels["page.usedBody"], lang
-                ),
-                410,
-            )
-        if record["state"] not in (phone_draw.STATE_PENDING, phone_draw.STATE_CONNECTED):
-            return _page(
-                phone_draw_page.render_message_page(
-                    labels["page.expiredTitle"], labels["page.expiredBody"], lang
-                ),
-                410,
-            )
-        # Connexion : la session devient ``connected`` (idempotent sur un
-        # rechargement de page) — plus aucune limite de temps d'usage.
-        connected = phone_draw.REGISTRY.mark_connected(token)
-        if connected is None:
-            return _page(
-                phone_draw_page.render_message_page(
-                    labels["page.expiredTitle"], labels["page.expiredBody"], lang
-                ),
-                410,
-            )
-        return _page(phone_draw_page.render_draw_page(connected, lang), 200)
-
-    # ── 5. Envoi du dessin (multipart, usage unique) ──────────────────
-    @r.post("/aih/draw/{token}")
-    async def aih_draw_post_route(request):
-        """Reçoit le PNG du téléphone et l'écrit sous le nom DE LA SESSION."""
         token = request.match_info.get("token", "")
         record = phone_draw.REGISTRY.get(token)
         if record is None:
             return _json_error("session de dessin introuvable", 404, {"state": "missing"})
-        if record["state"] == phone_draw.STATE_DONE:
+        if record["state"] == phone_draw.STATE_EXPIRED:
             return _json_error(
-                "ce lien de dessin a déjà été utilisé", 410, {"state": phone_draw.STATE_DONE}
+                "cette session de dessin a expiré", 410, {"state": phone_draw.STATE_EXPIRED}
             )
+        connected = phone_draw.REGISTRY.mark_connected(token)
+        if connected is None:
+            return _json_error(
+                "cette session de dessin a expiré", 410, {"state": phone_draw.STATE_EXPIRED}
+            )
+        return web.json_response(_session_json(connected), headers={"Cache-Control": "no-store"})
+
+    # ── 5. Image courante de la session (retouche) + connexion ────────
+    @r.get("/aih/draw/{token}/image")
+    async def aih_draw_image_route(request):
+        """Image courante de la session (``image/png``) + CONNEXION de la session.
+
+        L'app de dessin appelle cette route dès qu'elle a scanné le QR :
+
+          * elle CONNECTE la session (``mark_connected``, idempotent) → le QR
+            disparaît dans la node, la session n'expire plus ;
+          * elle rend l'image associée à la session (le fichier ``image_file``
+            de la node, ou le dernier dessin reçu), CONVERTIE à la cible et au
+            ``resize_mode`` de la session — l'app la retouche au lieu de partir
+            d'un canvas vierge.
+
+        Returns:
+            ``200`` + PNG (``no-store``) ; ``204`` s'il n'y a encore aucune
+            image (canvas vierge) ; ``404`` jeton inconnu ; ``410`` expirée.
+        """
+        token = request.match_info.get("token", "")
+        record = phone_draw.REGISTRY.get(token)
+        if record is None:
+            return _json_error("session de dessin introuvable", 404, {"state": "missing"})
+        if record["state"] == phone_draw.STATE_EXPIRED:
+            return _json_error(
+                "cette session de dessin a expiré", 410, {"state": phone_draw.STATE_EXPIRED}
+            )
+        # Connexion : MÊME effet que ``POST …/connect`` (idempotent).
+        connected = phone_draw.REGISTRY.mark_connected(token)
+        if connected is None:
+            return _json_error(
+                "cette session de dessin a expiré", 410, {"state": phone_draw.STATE_EXPIRED}
+            )
+        path = _current_image_path(connected["name"])
+        if path is None:
+            return web.Response(status=204, headers={"Cache-Control": "no-store"})
+        try:
+            image = node_image.load_image(path)
+            width, height = int(connected["width"]), int(connected["height"])
+            if image.size != (width, height):
+                image = node_image.convert(image, width, height, connected["mode"])
+            body = node_image.png_bytes(image)
+        except node_image.NodeImageError as exc:
+            return _json_error(str(exc), exc.code)
+        except Exception as exc:
+            logging.exception("[AIH-PhoneDraw] image de session illisible")
+            return _json_error(f"image de session illisible : {exc}", 500)
+        return web.Response(
+            body=body,
+            content_type="image/png",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    # ── 6. Envoi du dessin (multipart, MULTI-ENVOI) ────────────────────
+    @r.post("/aih/draw/{token}")
+    async def aih_draw_post_route(request):
+        """Reçoit le PNG de l'app et l'écrit sous le nom DE LA SESSION."""
+        token = request.match_info.get("token", "")
+        record = phone_draw.REGISTRY.get(token)
+        if record is None:
+            return _json_error("session de dessin introuvable", 404, {"state": "missing"})
         if record["state"] not in (phone_draw.STATE_PENDING, phone_draw.STATE_CONNECTED):
             return _json_error(
                 "cette session de dessin a expiré", 410, {"state": phone_draw.STATE_EXPIRED}
@@ -3593,7 +3649,7 @@ def _register_phone_draw_group(r):
             logging.exception("[AIH-PhoneDraw] écriture impossible : %s", name)
             return _json_error(f"écriture impossible : {exc}", 500)
 
-        done = phone_draw.REGISTRY.mark_done(
+        done = phone_draw.REGISTRY.record_upload(
             token,
             rev=info["rev"],
             width=info["width"],
@@ -3601,14 +3657,16 @@ def _register_phone_draw_group(r):
             settings=settings,
             mode=mode,
         )
-        if done is None:  # course : une autre requête a consommé la session
+        if done is None:  # course : la session a expiré entre-temps
             return _json_error(
-                "ce lien de dessin a déjà été utilisé", 410, {"state": phone_draw.STATE_DONE}
+                "cette session de dessin a expiré", 410,
+                {"state": phone_draw.STATE_EXPIRED},
             )
         return web.json_response(
             {
                 "name": name,
                 "rev": info["rev"],
+                "uploads": done["uploads"],
                 "width": info["width"],
                 "height": info["height"],
                 "mtime": info["mtime"],
@@ -3618,7 +3676,7 @@ def _register_phone_draw_group(r):
             headers={"Cache-Control": "no-store"},
         )
 
-    return 5
+    return 6
 
 
 def _register_draw_config_group(r):
@@ -3627,7 +3685,7 @@ def _register_draw_config_group(r):
     La page de dessin (``GET /aih/draw/{jeton}``) est servie par le pack, donc
     sur l'origine de ComfyUI — derrière Authentik, injoignable d'un téléphone en
     4G. Un RELAIS AI-Helper existe (``GET {AI-Helper}/api/comfy/draw/{jeton}``) :
-    il ne demande aucun compte, le jeton à usage unique est la capacité.
+    il ne demande aucun compte, le jeton de session est la capacité.
 
     La base du QR est donc l'URL du serveur AI-Helper **déjà configurée** pour la
     source « Serveur » de la galerie (``credentials.json``, clé ``server_url``) :

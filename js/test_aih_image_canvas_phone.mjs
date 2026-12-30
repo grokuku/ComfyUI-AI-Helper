@@ -96,6 +96,9 @@ let sessionError = 0;
 let sessionPollStatus = 0;
 //: Mode de conversion renvoyé par la session (widget ``resize_mode`` du node).
 let sessionMode = "letterbox";
+//: Nombre d'images DÉJÀ reçues par la session (MULTI-ENVOI) : la node applique
+//: le dessin dès que ce compteur dépasse celui qu'elle a déjà appliqué.
+let sessionUploads = 0;
 let sessionSettings = {
     model_type: "SDXL", use_hd: false, megapixels: 2.5,
     multiple_of: 16, aspect_ratio: "3:4", orientation: false,
@@ -147,6 +150,8 @@ globalThis.fetch = async (url, init = {}) => {
     if (target === "/aih/draw-session" && method === "POST") {
         if (sessionError) return jsonResponse(sessionError, { error: "boom session" });
         const payload = JSON.parse(init.body || "{}");
+        // Nouvelle session : aucune image reçue (multi-envoi, compteur à zéro).
+        sessionUploads = 0;
         return jsonResponse(200, {
             token: nextToken,
             ttl: sessionTtl,
@@ -155,6 +160,8 @@ globalThis.fetch = async (url, init = {}) => {
             width: TARGET.width,
             height: TARGET.height,
             mode: payload.mode || "letterbox",
+            seed: "",
+            has_image: false,
             settings: sessionSettings,
             relay_registered: relayRegistered,
             relay_base: relayBaseField,
@@ -167,7 +174,8 @@ globalThis.fetch = async (url, init = {}) => {
         return jsonResponse(200, {
             state: sessionState,
             name: "img_dessin.png",
-            rev: 1700000000000,
+            uploads: sessionUploads,
+            rev: 1700000000000 + sessionUploads,
             width: TARGET.width,
             height: TARGET.height,
             mode: sessionMode,
@@ -367,15 +375,23 @@ assert.strictEqual(q(node, "status").textContent, window.AIH.I18n.t("pc.linkCopi
     "confirmation affichée");
 ok("le bouton « Copier le lien » écrit l'URL de dessin dans le presse-papiers");
 
-console.log("7. Polling 2 s → état « done » : widgets, aperçu, QR retiré");
+console.log("7. Polling 2 s → app connectée, puis dessin reçu (MULTI-ENVOI)");
 assert.ok(liveIntervals(2000).length >= 1, "un intervalle de polling à 2000 ms est armé");
 const poll = liveIntervals(2000)[liveIntervals(2000).length - 1];
 sessionState = "pending";
+sessionUploads = 0;
 await poll.cb();  // un tour « pending » : rien ne bouge
 await tick(10);
 assert.strictEqual(nativeOf(node, "image_file").value, "", "en attente : image_file inchangé");
 
-sessionState = "done";
+// L'app native se connecte (POST …/connect ou GET …/image) : QR retiré.
+sessionState = "connected";
+await poll.cb();
+await tick(20);
+assert.strictEqual(q(node, "qr-box").style.display, "none", "QR retiré dès la connexion");
+
+// Premier envoi : le compteur ``uploads`` passe à 1.
+sessionUploads = 1;
 sessionSettings = {
     model_type: "Megapixels", use_hd: false, megapixels: 4.0,
     multiple_of: 32, aspect_ratio: "1:1", orientation: true,
@@ -388,7 +404,7 @@ assert.strictEqual(nativeOf(node, "image_file").value, "img_dessin.png",
     "image_file = nom IMPOSÉ par la session");
 assert.strictEqual(nativeOf(node, "revision").value, revBefore + 1, "revision incrémenté");
 assert.strictEqual(nativeOf(node, "model_type").value, "Megapixels",
-    "widget model_type mis à jour depuis le téléphone");
+    "widget model_type mis à jour depuis l'app");
 assert.strictEqual(nativeOf(node, "megapixels").value, 4, "widget megapixels mis à jour");
 assert.strictEqual(nativeOf(node, "multiple_of").value, 32, "widget multiple_of mis à jour");
 assert.strictEqual(nativeOf(node, "aspect_ratio").value, "1:1", "widget aspect_ratio mis à jour");
@@ -401,10 +417,70 @@ assert.ok(preview.src.includes("/aih/node-image/img_dessin.png"),
 assert.ok(preview.src.includes("rev=" + (revBefore + 1)),
     "le rev incrémenté est dans l'URL de l'aperçu");
 assert.strictEqual(q(node, "qr-box").style.display, "none", "QR retiré après le dessin");
-assert.strictEqual(liveIntervals(2000).length, 0, "le polling est arrêté");
+assert.strictEqual(liveIntervals(2000).length, 1,
+    "le polling CONTINUE : la session n'est PAS consommée (multi-envoi)");
 assert.ok(fakeGraph.changes >= 1, "le graphe est marqué modifié");
 assert.ok(q(node, "status").textContent.includes("64×48"), "statut de réception affiché");
 ok("dessin reçu : image_file + revision + aperçu + widgets de résolution + QR retiré");
+
+console.log("7 bis. MULTI-ENVOI : un 2e envoi est appliqué sans nouveau QR");
+{
+    const revSecond = nativeOf(node, "revision").value;
+    const statusBefore = q(node, "status").textContent;
+    // Un tour SANS nouvel envoi : rien ne change (aucun bruit).
+    await poll.cb();
+    await tick(20);
+    assert.strictEqual(nativeOf(node, "revision").value, revSecond,
+        "compteur inchangé : aucune réécriture des widgets");
+    assert.strictEqual(q(node, "status").textContent, statusBefore, "statut inchangé");
+    // Deuxième envoi de l'app (l'utilisateur a redessiné) : ``uploads`` → 2.
+    sessionUploads = 2;
+    await poll.cb();
+    await tick(20);
+    assert.strictEqual(nativeOf(node, "revision").value, revSecond + 1,
+        "chaque envoi incrémente revision (ComfyUI ré-exécute la node)");
+    assert.ok(q(node, "preview").src.includes("rev=" + (revSecond + 1)),
+        `l'aperçu est redemandé avec le nouveau rev (${q(node, "preview").src})`);
+    assert.strictEqual(liveIntervals(2000).length, 1, "le polling continue");
+    assert.ok(fakeGraph.changes >= 2, "le graphe est re-marqué modifié");
+    ok("redessiner → renvoyer : le 2e dessin met à jour la node, session toujours vivante");
+    // La node est retirée du graphe : sa session (et son polling) s'arrêtent.
+    node.onRemoved();
+    await tick(20);
+    assert.strictEqual(liveIntervals(2000).length, 0, "retrait de la node : polling arrêté");
+}
+
+console.log("7 ter. Un callback de widget qui lève n'empêche PAS la mise à jour");
+{
+    // Le callback de ``image_file`` explose (widget masqué, frontend réactif) :
+    // ``revision`` doit quand même être incrémenté et l'aperçu rechargé.
+    nextToken = "jetonRobust01234567890";
+    sessionState = "pending";
+    sessionUploads = 0;
+    const nodeRobust = await attachFor("AIHImageCanvas");
+    await tick(30);
+    q(nodeRobust, "draw").dispatchEvent(new window.Event("click"));
+    await tick(40);
+    const pollRobust = liveIntervals(2000)[liveIntervals(2000).length - 1];
+    const fileWidget = nativeOf(nodeRobust, "image_file");
+    fileWidget.callback = () => { throw new Error("callback cassé"); };
+    const revisionWidget = nativeOf(nodeRobust, "revision");
+    const before = revisionWidget.value;
+    sessionState = "connected";
+    sessionUploads = 1;
+    imageExists = true;
+    await pollRobust.cb();
+    await tick(20);
+    assert.strictEqual(fileWidget.value, "img_dessin.png", "image_file écrit malgré tout");
+    assert.strictEqual(revisionWidget.value, before + 1,
+        "revision incrémenté malgré le callback fautif (ComfyUI ré-exécutera)");
+    assert.ok(q(nodeRobust, "preview").src.includes("rev=" + (before + 1)),
+        "aperçu rechargé malgré le callback fautif");
+    ok("applyDone : un callback de widget fautif ne bloque plus la mise à jour");
+    nodeRobust.onRemoved();
+    await tick(20);
+    assert.strictEqual(liveIntervals(2000).length, 0, "polling arrêté après le retrait");
+}
 
 console.log("8. État « expired » → message clair, QR retiré, polling arrêté");
 nextToken = "jetonExpire0123456789";
@@ -856,7 +932,7 @@ console.log("21. Polling en 410 → QR retiré et session terminée");
     ok("410 au polling : QR retiré, polling arrêté");
 }
 
-console.log("22. Mode de conversion (resize_mode) du téléphone appliqué au « done »");
+console.log("22. Mode de conversion (resize_mode) de l'app appliqué à l'envoi");
 {
     nextToken = "jetonMode012345678901";
     const nodeMode = await attachFor("AIHImageCanvas");
@@ -865,6 +941,7 @@ console.log("22. Mode de conversion (resize_mode) du téléphone appliqué au «
         "valeur initiale du widget resize_mode");
     sessionState = "pending";
     sessionMode = "letterbox";
+    sessionUploads = 0;
     q(nodeMode, "draw").dispatchEvent(new window.Event("click"));
     await tick(40);
     const pollMode = liveIntervals(2000)[liveIntervals(2000).length - 1];
@@ -874,9 +951,12 @@ console.log("22. Mode de conversion (resize_mode) du téléphone appliqué au «
     await tick(10);
     assert.strictEqual(nativeOf(nodeMode, "resize_mode").value, "letterbox",
         "pending : aucun écrasement des widgets du node");
-    // Le téléphone choisit « crop » : c'est au « done » que la node suit.
+    // L'app se connecte (QR retiré), puis envoie avec le mode « crop ».
+    sessionState = "connected";
+    await pollMode.cb();
+    await tick(10);
     sessionMode = "crop";
-    sessionState = "done";
+    sessionUploads = 1;
     imageExists = true;
     const beforeDone = calls.length;
     await pollMode.cb();
@@ -886,18 +966,21 @@ console.log("22. Mode de conversion (resize_mode) du téléphone appliqué au «
     assert.strictEqual(q(nodeMode, "resize-mode").value, "crop",
         "le <select> DOM suit le widget resize_mode");
     assert.ok(q(nodeMode, "preview").src.includes("mode=crop"),
-        `l'aperçu est redemandé avec le mode du téléphone (${q(nodeMode, "preview").src})`);
-    assert.strictEqual(liveIntervals(2000).length, 0, "polling arrêté après le done");
+        `l'aperçu est redemandé avec le mode de l'app (${q(nodeMode, "preview").src})`);
+    assert.strictEqual(liveIntervals(2000).length, 1,
+        "le polling CONTINUE : la session n'est pas consommée (multi-envoi)");
     assert.strictEqual(q(nodeMode, "qr-box").style.display, "none", "QR retiré");
+    nodeMode.onRemoved();
+    await tick(20);
     // Aucun POST de réglages n'est envoyé par la node (la résolution ne remonte
     // JAMAIS du node vers la session : pas de boucle).
     assert.ok(!calls.slice(beforeDone).some((c) => c.method === "POST"),
         "aucun POST déclenché par la synchro finale");
     sessionMode = "letterbox";
-    ok("resize_mode du téléphone appliqué aux widgets du node au « done »");
+    ok("resize_mode de l'app appliqué aux widgets du node à l'envoi");
 }
 
-console.log("23. État « connected » (page ouverte) → QR retiré, session SANS limite de temps");
+console.log("23. État « connected » (app connectée) → QR retiré, session SANS limite de temps");
 {
     // Deux phases : le QR disparaît dès que le téléphone a OUVERT la page, et
     // la session reste valable (le polling continue, aucun compte à rebours).
@@ -941,15 +1024,19 @@ console.log("23. État « connected » (page ouverte) → QR retiré, session SA
     assert.strictEqual(liveIntervals(2000).length, 1, "aucune expiration d'une session connectée");
     assert.notStrictEqual(q(nodeConn, "status").textContent, window.AIH.I18n.t("pc.expired"),
         "message d'expiration jamais affiché une fois connecté");
-    // Le dessin arrive enfin : synchro finale + arrêt propre.
-    sessionState = "done";
+    // Le dessin arrive enfin : mise à jour de la node, session TOUJOURS vivante.
+    sessionUploads = 1;
     imageExists = true;
     await pollConn.cb();
     await tick(20);
-    assert.strictEqual(q(nodeConn, "qr-box").style.display, "none", "bloc session retiré au done");
-    assert.strictEqual(liveIntervals(2000).length, 0, "polling arrêté au done");
+    assert.strictEqual(q(nodeConn, "qr-box").style.display, "none", "bloc session retiré");
+    assert.strictEqual(liveIntervals(2000).length, 1,
+        "le polling continue : l'app peut renvoyer (multi-envoi)");
     assert.strictEqual(nativeOf(nodeConn, "image_file").value, "img_dessin.png", "image reçue");
-    ok("connexion : QR retiré, session sans limite de temps, done normal");
+    nodeConn.onRemoved();
+    await tick(20);
+    sessionUploads = 0;
+    ok("connexion : QR retiré, session sans limite de temps, envoi appliqué");
 }
 
 console.log("24. Retrait de la node → la session est RETIRÉE côté pack (DELETE)");

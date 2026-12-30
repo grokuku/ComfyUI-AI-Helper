@@ -11,10 +11,13 @@
  *      same-origin par le pack, ouvert par ``window.open`` (repli en overlay
  *      iframe sandboxé si le navigateur bloque la fenêtre) ;
  *   2. « Dessiner sur le téléphone » — une SESSION ÉPHÉMÈRE de dessin
- *      (``POST /aih/draw-session``) affichée en QR CODE dans la node ; le
- *      téléphone ouvre la page de dessin et envoie son PNG
- *      (``POST /aih/draw/{token}``), la node interroge la session toutes les
- *      2 s jusqu'à ``done`` / ``expired``.
+ *      (``POST /aih/draw-session``) affichée en QR CODE dans la node ;
+ *      l'APPLICATION native de dessin ouvre le lien (``POST
+ *      /aih/draw/{token}/connect`` ou ``GET /aih/draw/{token}/image`` → la
+ *      session passe ``connected``) puis renvoie son PNG
+ *      (``POST /aih/draw/{token}``). La session est MULTI-ENVOI : la node
+ *      interroge la session toutes les 2 s et applique chaque dessin reçu
+ *      (compteur ``uploads``) jusqu'à expiration ou retrait.
  *
  * Les deux panneaux COHABITENT dans le même DOM widget : les 9 widgets NATIFS
  * restent dans ``node.widgets`` et portent la sérialisation du workflow (ils
@@ -52,11 +55,14 @@
  *     {jeton}`` — un message sous le QR dit alors POURQUOI le lien pointe sur
  *     le pack, plutôt qu'un QR silencieusement inutilisable ;
  *   - polling ``GET /aih/draw-session/{token}`` toutes les 2 s : ``pending``
- *     (QR + compte à rebours), ``connected`` (page OUVERTE : QR retiré, plus
- *     aucune limite de temps), ``done`` (``image_file`` = le nom imposé par la
- *     session, ``revision`` incrémenté, aperçu rechargé, QR retiré, widgets de
- *     RÉSOLUTION et ``resize_mode`` mis à jour avec les choix du téléphone),
- *     ``expired`` / 404 / 410 (message clair, QR retiré, minuteurs arrêtés) ;
+ *     (QR + compte à rebours), ``connected`` (app CONNECTÉE : QR retiré, plus
+ *     aucune limite de temps), ``uploads`` qui augmente (chaque dessin reçu :
+ *     ``image_file`` = le nom imposé par la session, ``revision`` incrémenté,
+ *     aperçu rechargé avec le nouveau ``rev``, node marquée modifiée, widgets
+ *     de RÉSOLUTION et ``resize_mode`` mis à jour avec les choix de l'app — la
+ *     session RESTE vivante : redessiner/renvoyer marche autant de fois que
+ *     voulu), ``expired`` / 404 / 410 (message clair, QR retiré, minuteurs
+ *     arrêtés) ;
  *   - re-clic → ``DELETE`` de l'ancien jeton puis nouvelle session ; retrait de
  *     la node, reconfiguration du workflow et fermeture de l'onglet
  *     (``keepalive``) → ``DELETE`` des jetons vivants.
@@ -184,7 +190,8 @@ const t = (key, params) => {
                 pollTimer: null,   // intervalle de polling de la session
                 ticker: null,      // intervalle du compte à rebours
                 drawLoading: false,
-                connected: false,  // le téléphone a OUVERT la page (plus de TTL)
+                connected: false,  // l'app s'est CONNECTÉE (plus de TTL)
+                uploads: 0,        // nombre d'images DÉJÀ appliquées (multi-envoi)
                 localNote: "",     // clé i18n du message si le QR pointe sur le pack
                 localNoteParams: null, // paramètres ({detail}) de ce message
                 // ── commun ──
@@ -621,17 +628,14 @@ const t = (key, params) => {
             const stored = (data && data.name && NAME_RX.test(String(data.name)))
                 ? String(data.name) : name;
 
-            // Widgets NATIFS = persistance du workflow.
-            const fileWidget = widgetOf(node, "image_file");
-            if (fileWidget) {
-                fileWidget.value = stored;
-                if (typeof fileWidget.callback === "function") fileWidget.callback(stored);
-            }
+            // Widgets NATIFS = persistance du workflow. Setters GARDÉS : un
+            // callback de widget qui lève ne doit pas empêcher l'incrément de
+            // ``revision`` ni le rechargement de l'aperçu.
+            setNativeWidget(node, "image_file", stored);
             const revisionWidget = widgetOf(node, "revision");
             if (revisionWidget) {
-                const next = (parseInt(revisionWidget.value, 10) || 0) + 1;
-                revisionWidget.value = next;
-                if (typeof revisionWidget.callback === "function") revisionWidget.callback(next);
+                setNativeWidget(node, "revision",
+                    (parseInt(revisionWidget.value, 10) || 0) + 1);
             }
             s.name = stored;
 
@@ -914,16 +918,18 @@ const t = (key, params) => {
         s.token = "";
         s.link = "";
         s.deadline = 0;
+        s.uploads = 0;
         s.localNote = "";
         s.localNoteParams = null;
         s.connected = false;
         activeNodes.delete(node);
     }
 
-    /** Le téléphone a OUVERT la page : le QR disparaît, le polling continue.
+    /** L'app s'est CONNECTÉE (QR scanné) : le QR disparaît, le polling continue.
      *
      * La session est alors CONNECTÉE : plus aucune limite de temps (elle reste
-     * valable jusqu'à l'envoi) — le compte à rebours de connexion disparaît.
+     * valable jusqu'à son retrait, et accepte autant d'envois que nécessaire) —
+     * le compte à rebours de connexion disparaît.
      */
     function applyConnected(node) {
         const s = session(node);
@@ -934,6 +940,7 @@ const t = (key, params) => {
         // reste vivant pour le polling, mais plus rien de la phase « scanner
         // le QR » ne doit rester affiché dans la node.
         hideQr(node);
+        if (s.uploads > 0) return; // un dessin est déjà arrivé : son statut prime
         setStatus(node, t("pc.phoneConnected"));
     }
 
@@ -963,7 +970,13 @@ const t = (key, params) => {
         if (s.ticker && typeof s.ticker.unref === "function") s.ticker.unref();
     }
 
-    /** Un champ de widget : n'écrit QUE si la valeur diffère (aucun bruit). */
+    /** Un champ de widget : n'écrit QUE si la valeur diffère (aucun bruit).
+     *
+     * Le ``callback`` du widget est TOUJOURS enveloppé : un callback qui lève
+     * (widget masqué, frontend réactif) ne doit JAMAIS faire avorter la suite
+     * de la mise à jour (sinon ``revision`` resterait inchangé et ComfyUI ne
+     * ré-exécuterait pas la node).
+     */
     function setNativeWidget(node, name, value) {
         const widget = widgetOf(node, name);
         if (!widget) return false;
@@ -1039,31 +1052,42 @@ const t = (key, params) => {
         scheduleTargetRefresh(node);
     }
 
-    /** Le dessin est arrivé : widgets natifs, aperçu, QR retiré. */
+    /** Un dessin est arrivé de l'app : widgets natifs, aperçu, node marqué.
+     *
+     * MULTI-ENVOI : la session n'est PAS consommée (le téléphone peut
+     * redessiner et renvoyer, chaque envoi incrémente ``uploads``) — le polling
+     * CONTINUE jusqu'à expiration ou retrait de la node.
+     *
+     * ORDRE CRITIQUE : ``image_file`` ET ``revision`` sont posés en PREMIER
+     * (avec le setter gardé, dont le callback est enveloppé), puis les réglages
+     * de l'app (mode + cible + réglages de résolution, chacun sous ``try``), puis
+     * l'aperçu est rechargé et le graphe marqué modifié : c'est ``revision`` qui
+     * force ComfyUI à ré-exécuter la node et le ``rev`` de l'URL qui casse le
+     * cache de l'aperçu — rien ne doit pouvoir les sauter.
+     */
     function applyDone(node, data) {
         const s = session(node);
         const name = String((data && data.name) || "").trim();
-        stopDrawSession(node);
         if (NAME_RX.test(name)) {
-            const fileWidget = widgetOf(node, "image_file");
-            if (fileWidget) {
-                fileWidget.value = name;
-                if (typeof fileWidget.callback === "function") fileWidget.callback(name);
-            }
+            setNativeWidget(node, "image_file", name);
             s.name = name;
         }
         const revisionWidget = widgetOf(node, "revision");
         if (revisionWidget) {
             const next = (parseInt(revisionWidget.value, 10) || 0) + 1;
-            revisionWidget.value = next;
-            if (typeof revisionWidget.callback === "function") revisionWidget.callback(next);
+            setNativeWidget(node, "revision", next);
         }
-        // Synchro FINALE (au « done ») : les réglages et le mode du téléphone
-        // font foi — la cible d'abord (elle sert à l'URL de l'aperçu).
-        applyPhoneTarget(node, data);
-        if (data && data.settings) applySettings(node, data.settings);
-        markDirty(node);
+        // La cible et le mode de conversion de l'app font foi : appliqués AVANT
+        // l'aperçu (qui porte ``mode`` et ``w``/``h`` dans son URL). Chaque
+        // étape est isolée : aucune ne peut empêcher les suivantes.
+        try { applyPhoneTarget(node, data); } catch (err) { /* ignoré */ }
+        try {
+            if (data && data.settings) applySettings(node, data.settings);
+        } catch (err) { /* ignoré */ }
+        // Aperçu : l'URL porte ``rev`` (le widget vient d'être incrémenté) →
+        // l'image est TOUJOURS redemandée, jamais servie par le cache.
         refreshPreview(node);
+        markDirty(node);
         const width = Number(data && data.width) || (s.target ? s.target.width : 0);
         const height = Number(data && data.height) || (s.target ? s.target.height : 0);
         setStatus(node, t("pc.saved", { width: width, height: height }));
@@ -1110,20 +1134,29 @@ const t = (key, params) => {
         }
         if (s.token !== token) return; // session remplacée entre-temps
         const state = String((data && data.state) || "");
-        if (state === "done") {
-            applyDone(node, data);
-            return;
-        }
-        if (state === "connected") {
-            // Le téléphone a ouvert la page : QR retiré, session SANS limite de
-            // temps (le polling continue jusqu'au dessin).
-            applyConnected(node);
-            return;
-        }
         if (state === "expired") {
             finishDrawExpired(node, t("pc.expired"));
             return;
         }
+        // MULTI-ENVOI : chaque envoi de l'app incrémente ``uploads``. Un dessin
+        // est APPLIQUÉ dès que le compteur dépasse celui déjà appliqué — la
+        // session reste vivante et le polling CONTINUE (dessiner → envoyer →
+        // redessiner → renvoyer).
+        const uploads = Number(data && data.uploads) || 0;
+        const received = (state === "done") ? true : uploads > s.uploads;
+        if (state === "connected") {
+            // Session connectée (l'app a appelé ``…/connect`` ou ``…/image``,
+            // ou elle vient d'envoyer un dessin) : QR retiré, session SANS
+            // limite de temps. Appelé AVANT ``applyDone`` pour que le QR
+            // disparaisse même si le premier envoi précède la connexion.
+            applyConnected(node);
+        }
+        if (received) {
+            s.uploads = Math.max(s.uploads, uploads);
+            applyDone(node, data);
+            return;
+        }
+        if (state === "connected") return;
         if (data && data.remaining !== undefined) {
             s.deadline = Date.now() + (Number(data.remaining) || 0) * 1000;
         }
@@ -1192,6 +1225,7 @@ const t = (key, params) => {
             s.link = drawUrl(token);
             s.deadline = Date.now() + ttl * 1000;
             s.connected = false;
+            s.uploads = 0;
             activeNodes.add(node);
             showQr(node, token, ttl);
             setStatus(node, t("pc.sessionReady", { code: token.slice(0, 8) }));

@@ -8,29 +8,33 @@
 """phone_draw.py — registre des sessions de dessin ÉPHÉMÈRES (AIHImageCanvas).
 
 Le panneau « Dessiner sur le téléphone » de la node ``AIHImageCanvas``
-(``nodes/holaf_image_canvas.py``, UI ``js/holaf_image_canvas.js``) appaire un
-téléphone par QR code. Le canal d'appairage est un JETON ALÉATOIRE à USAGE
-UNIQUE, gardé EN MÉMOIRE du process — rien n'est écrit sur le disque, rien ne
-survit à un redémarrage de ComfyUI :
+(``nodes/holaf_image_canvas.py``, UI ``js/holaf_image_canvas.js``) appaire une
+application de dessin (Android, ``AI-Helper-Companion``) par QR code. Le canal
+d'appairage est un JETON ALÉATOIRE, gardé EN MÉMOIRE du process — rien n'est
+écrit sur le disque, rien ne survit à un redémarrage de ComfyUI :
 
-  * ``POST   /aih/draw-session``        → crée une session (``{token, ttl}``) ;
-  * ``GET    /aih/draw-session/{token}`` → état (``pending`` / ``connected`` /
-    ``done`` / ``expired``) pour le polling de la node ;
-  * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic sur la node) ;
-  * ``GET    /aih/draw/{token}``        → la page de dessin (téléphone) ;
-  * ``POST   /aih/draw/{token}``        → le PNG du téléphone (usage unique).
+  * ``POST   /aih/draw-session``          → crée une session (``{token, ttl}``) ;
+  * ``GET    /aih/draw-session/{token}``  → état (``pending`` / ``connected`` /
+    ``expired``) + ``uploads`` pour le polling de la node (LECTURE SEULE) ;
+  * ``DELETE /aih/draw-session/{token}``  → jette le jeton (re-clic sur la node) ;
+  * ``POST   /aih/draw/{token}/connect``  → l'app se CONNECTE (idempotent) ;
+  * ``GET    /aih/draw/{token}/image``    → l'image courante de la session
+    (connecte aussi la session) ;
+  * ``POST   /aih/draw/{token}``          → le PNG de l'app (MULTI-ENVOI).
 
 Règles du registre (verrouillées par ``tests/test_phone_draw.py``) :
 
   1. **jeton** = ``secrets.token_urlsafe(16)`` (imprévisible, ~22 caractères) ;
   2. **deux phases** : la FENÊTRE DE CONNEXION (``pending``) dure 120 s par
      défaut, surchargeable par ``AIH_PHONE_DRAW_TTL`` et BORNÉE (``MIN_TTL`` …
-     ``MAX_TTL``) ; dès que le téléphone OUVRE la page (``GET /aih/draw/{token}``)
-     la session passe ``connected`` et n'expire PLUS (aucune limite de durée
-     d'usage : elle reste valable jusqu'à l'envoi, au retrait par la node ou à
-     la borne de sécurité ``SESSION_MAX_S``) ;
-  3. **usage unique** : le premier ``POST /aih/draw/{token}`` consommé passe la
-     session à ``done`` ; un second envoi reçoit 410 (jamais un second fichier) ;
+     ``MAX_TTL``) ; dès que l'app se connecte (``POST …/connect`` ou
+     ``GET …/image``) la session passe ``connected`` et n'expire PLUS (aucune
+     limite de durée d'usage : elle reste valable jusqu'au retrait par la node
+     ou à la borne de sécurité ``SESSION_MAX_S``) ;
+  3. **multi-envoi** : chaque ``POST /aih/draw/{token}`` incrémente le compteur
+     ``uploads`` (la node le lit par polling pour appliquer le dessin) ; la
+     session RESTE ``connected`` : l'app peut redessiner et renvoyer autant de
+     fois que voulu, sans nouveau QR ;
   4. **expiration** : l'état est calculé PARESSEUSEMENT à chaque lecture
      (comparaison d'horodatage) — aucun minuteur à gérer ; une session expirée
      répond ``expired`` puis est purgée après un DÉLAI DE GRÂCE (le temps que
@@ -56,10 +60,10 @@ logger = logging.getLogger("Holaf.PhoneDraw")
 #:   1. ``pending`` : le QR est affiché, le téléphone ne s'est pas encore
 #:      connecté. Cette fenêtre est COURTE (:data:`DEFAULT_TTL`) — si personne
 #:      n'ouvre le lien, le jeton meurt et il faut relancer le QR ;
-#:   2. ``connected`` : la page de dessin a été OUVERTE (``GET /aih/draw/{token}``).
-#:      La session n'expire PLUS : elle reste valable jusqu'à l'envoi du dessin
-#:      (``done``), à son retrait par la node (``DELETE``) ou à la borne de
-#:      sécurité :data:`SESSION_MAX_S`.
+#:   2. ``connected`` : l'app de dessin s'est CONNECTÉE (``POST
+#:      /aih/draw/{token}/connect`` ou ``GET /aih/draw/{token}/image``). La
+#:      session n'expire PLUS : elle reste valable jusqu'à son retrait par la
+#:      node (``DELETE``) ou à la borne de sécurité :data:`SESSION_MAX_S`.
 DEFAULT_TTL = 120
 
 #: Variable d'environnement qui surcharge la fenêtre de connexion (secondes).
@@ -83,9 +87,8 @@ MAX_SESSIONS = 64
 EXPIRED_GRACE = 300
 
 #: États possibles d'une session.
-STATE_PENDING = "pending"          # QR affiché, en attente du téléphone
-STATE_CONNECTED = "connected"      # page ouverte : plus de limite de temps
-STATE_DONE = "done"
+STATE_PENDING = "pending"          # QR affiché, en attente de l'app
+STATE_CONNECTED = "connected"      # app connectée : plus de limite de temps
 STATE_EXPIRED = "expired"
 
 
@@ -135,7 +138,7 @@ class SessionRegistry:
         """Instant où la session meurt (borne de purge, avec la grâce ensuite).
 
         * ``pending`` / ``expired`` : la FIN de la fenêtre de connexion ;
-        * ``connected`` / ``done`` : la borne de sécurité (:data:`SESSION_MAX_S`).
+        * ``connected`` : la borne de sécurité (:data:`SESSION_MAX_S`).
         """
         if record["state"] in (STATE_PENDING, STATE_EXPIRED):
             return float(record.get("connect_by") or record["expires"])
@@ -199,16 +202,26 @@ class SessionRegistry:
             "mode": record["mode"],
             "state": state,
             "rev": int(record["rev"]),
+            # Nombre d'images DÉJÀ reçues sur cette session : la node le compare
+            # d'un tour de polling à l'autre pour appliquer chaque nouveau
+            # dessin (le téléphone peut redessiner et renvoyer autant de fois
+            # que nécessaire, sans nouveau QR code).
+            "uploads": int(record.get("uploads") or 0),
             "created": float(record["created"]),
             "expires": float(record["expires"]),
             "connect_by": float(record.get("connect_by") or record["expires"]),
             "remaining": remaining,
+            # Image DÉJÀ associée à la session à sa création (nom de base du
+            # fichier ``node_images`` ; ``""`` si la node n'avait pas d'image) :
+            # c'est l'image que l'app charge pour RETOUCHER au lieu d'un canvas
+            # vierge (``GET /aih/draw/{token}/image``).
+            "seed": str(record.get("seed") or ""),
             "settings": dict(record["settings"]),
         }
 
     # ── API ─────────────────────────────────────────────────────────────
 
-    def create(self, name, width, height, mode, settings, ttl=None):
+    def create(self, name, width, height, mode, settings, ttl=None, seed=None):
         """Crée une session et rend sa vue publique (``token`` inclus).
 
         Args:
@@ -219,8 +232,10 @@ class SessionRegistry:
             mode: mode de conversion (``letterbox``/``crop``/``scale``).
             settings: les 6 réglages de résolution normalisés (dict).
             ttl: durée de la FENÊTRE DE CONNEXION en secondes (défaut :
-                :func:`ttl_seconds`). Une fois la page ouverte par le
-                téléphone, la session n'expire plus (borne :data:`SESSION_MAX_S`).
+                :func:`ttl_seconds`). Une fois l'app connectée, la session
+                n'expire plus (borne :data:`SESSION_MAX_S`).
+            seed: nom de l'image DÉJÀ présente dans la node (``""`` si la node
+                n'a pas d'image) — l'app la récupère pour la retoucher.
         """
         now = self.clock()
         lifetime = ttl_seconds() if ttl is None else max(MIN_TTL, min(MAX_TTL, int(ttl)))
@@ -232,6 +247,8 @@ class SessionRegistry:
             "mode": str(mode),
             "state": STATE_PENDING,
             "rev": 0,
+            "uploads": 0,
+            "seed": str(seed or ""),
             "created": now,
             # Fenêtre de CONNEXION (courte) puis borne de sécurité (longue).
             "connect_by": now + lifetime,
@@ -265,18 +282,22 @@ class SessionRegistry:
             return self._items.pop(token, None) is not None
 
     def mark_connected(self, token):
-        """Le téléphone a OUVERT la page de dessin : fin de la fenêtre de connexion.
+        """L'app de dessin s'est CONNECTÉE : fin de la fenêtre de connexion.
+
+        Appelée par ``POST /aih/draw/{token}/connect`` et par
+        ``GET /aih/draw/{token}/image`` (l'app récupère l'image courante de la
+        node dès l'ouverture : la connexion est un effet de bord de CET appel).
 
         La session passe ``connected`` et n'expire PLUS (aucune limite de durée
-        d'usage) : elle reste valable jusqu'à l'envoi du dessin, son retrait par
-        la node (``DELETE``) ou la borne de sécurité :data:`SESSION_MAX_S`.
+        d'usage) : elle reste valable jusqu'à son retrait par la node
+        (``DELETE``) ou la borne de sécurité :data:`SESSION_MAX_S`.
 
-        Idempotent : recharger la page d'une session déjà connectée rend la vue
-        sans rien changer.
+        Idempotent : reconnecter une session déjà connectée rend la vue sans
+        rien changer.
 
         Returns:
             dict|None: la vue publique, ou ``None`` si la session est inconnue,
-            encore ``pending`` mais TROP TARDIVE, déjà consommée ou expirée.
+            encore ``pending`` mais TROP TARDIVE, ou expirée.
         """
         token = str(token or "")
         if not token:
@@ -294,23 +315,25 @@ class SessionRegistry:
                 return None
             return self._view(record, now)
 
-    def mark_done(self, token, rev, width, height, settings=None, mode=None):
-        """Consomme la session après un envoi réussi (USAGE UNIQUE).
+    def record_upload(self, token, rev, width, height, settings=None, mode=None):
+        """Enregistre un ENVOI de l'app (MULTI-ENVOI : la session reste vivante).
+
+        Le jeton n'est PAS consommé : après un envoi réussi la session redevient
+        ``connected`` et accepte l'envoi suivant (chaque envoi incrémente
+        ``uploads``, ce que la node lit par polling pour appliquer le dessin).
 
         Args:
             token: jeton de la session.
-            rev: révision de l'image écrite.
-            width: largeur RÉELLE de l'image reçue (cible choisie sur le
-                téléphone).
+            rev: révision de l'image écrite (``st_mtime_ns`` du fichier).
+            width: largeur RÉELLE de l'image reçue.
             height: hauteur RÉELLE de l'image reçue.
-            settings: les réglages utilisés sur le téléphone (ils font foi).
-            mode: mode de conversion réellement utilisé sur le téléphone, ou
-                ``None`` pour conserver celui de la session.
+            settings: les réglages utilisés par l'app (ils font foi).
+            mode: mode de conversion réellement utilisé, ou ``None`` pour
+                conserver celui de la session.
 
         Returns:
-            dict|None: la vue publique de la session consommée, ou ``None`` si
-            la session est inconnue, DÉJÀ CONSOMMÉE ou expirée (l'appelant
-            répond alors 410 — jamais d'écrasement).
+            dict|None: la vue publique de la session, ou ``None`` si la session
+            est inconnue ou expirée (l'appelant répond alors 410).
         """
         token = str(token or "")
         if not token:
@@ -322,10 +345,16 @@ class SessionRegistry:
                 return None
             if self._state_of(record, now) not in (STATE_PENDING, STATE_CONNECTED):
                 return None
-            record["state"] = STATE_DONE
+            # Un envoi PROUVE la connexion : la session passe (ou reste)
+            # ``connected`` — jamais consommée.
+            if record["state"] != STATE_CONNECTED:
+                record["state"] = STATE_CONNECTED
+                record["connected_at"] = record.get("connected_at") or now
             record["rev"] = int(rev)
+            record["uploads"] = int(record.get("uploads") or 0) + 1
             record["width"] = int(width)
             record["height"] = int(height)
+            record["updated"] = now
             if settings:
                 record["settings"] = dict(settings)
             if mode:

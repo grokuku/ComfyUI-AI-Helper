@@ -106,9 +106,16 @@ def _write_credentials(server_url="", api_key="clef-test"):
 
 def _frame(method="GET", path=None, query=None, headers=None, body=None,
            deadline_ms=None, frame_id="11111111-2222-3333-4444-555555555555", v=1):
-    """Construit une frame de requête telle qu'AI-Helper l'enverrait."""
-    frame = {"v": v, "id": frame_id, "method": method,
-             "path": path if path is not None else "/aih/draw/" + TOKEN}
+    """Construit une frame de requête telle qu'AI-Helper l'enverrait.
+
+    Chemin par défaut : ``GET /aih/draw/<jeton>/image`` (l'image courante de la
+    session, l'appel de l'app native) ou ``POST /aih/draw/<jeton>`` (l'envoi).
+    Le pack ne sert AUCUNE page web de dessin.
+    """
+    if path is None:
+        path = ("/aih/draw/" + TOKEN + "/image" if str(method).upper() == "GET"
+                else "/aih/draw/" + TOKEN)
+    frame = {"v": v, "id": frame_id, "method": method, "path": path}
     if query is not None:
         frame["query"] = query
     if headers is not None:
@@ -133,16 +140,21 @@ async def _wait_for(predicate, timeout=4.0, interval=0.02):
 
 
 class TestWhitelist:
-    def test_the_draw_page_is_allowed_with_a_language(self):
-        verdict = DT.check_frame(_frame("GET", query={"l": "en"}))
-        assert verdict.error is None
-        assert verdict.request["path"] == "/aih/draw/" + TOKEN
-        assert verdict.request["query"] == {"l": "en"}
+    def test_the_session_image_and_the_connect_call_are_allowed(self):
+        image = DT.check_frame(_frame("GET", query={}))
+        assert image.error is None
+        assert image.request["path"] == "/aih/draw/" + TOKEN + "/image"
+        assert image.request["query"] == {}
+        connect = DT.check_frame(
+            _frame("POST", path="/aih/draw/" + TOKEN + "/connect", query={}))
+        assert connect.error is None
+        assert connect.request["path"] == "/aih/draw/" + TOKEN + "/connect"
 
     def test_every_whitelisted_route_is_accepted(self):
         cases = (
-            ("GET", "/aih/draw/" + TOKEN, {"l": "fr"}),
             ("POST", "/aih/draw/" + TOKEN, {}),
+            ("POST", "/aih/draw/" + TOKEN + "/connect", {}),
+            ("GET", "/aih/draw/" + TOKEN + "/image", {}),
             ("GET", "/aih/node-image/size", {name: "" for name in DT.SIZE_PARAMS}),
             ("GET", "/aih/monitor", {}),
             ("GET", "/aih/monitor/preview", {}),
@@ -164,7 +176,9 @@ class TestWhitelist:
         "/aih/draw/",                             # jeton vide
         "/aih/draw/abc",                          # jeton trop court
         "/aih/draw/" + "a" * 23,                  # jeton trop long
-        "/aih/draw/" + TOKEN + "/extra",          # sous-chemin
+        "/aih/draw/" + TOKEN + "/extra",          # sous-chemin hors liste
+        "/aih/draw/" + TOKEN + "/image/x",        # sous-chemin de l'image
+        "/aih/draw/" + TOKEN + "/connect",        # connect en GET : interdit
         "/aih/draw-session",                      # création de session à distance
         "/aih/draw-session/" + TOKEN + "/x",
         "/comfy/queue",                           # proxy générique
@@ -184,11 +198,10 @@ class TestWhitelist:
             assert verdict.error == DT.ERROR_DENIED
 
     def test_only_the_whitelisted_query_keys_pass(self):
-        # « l » hors langues connues.
+        # Aucune query sur l'image de la session ni sur l'envoi.
         assert DT.check_frame(_frame("GET", query={"l": "de"})).error == DT.ERROR_DENIED
-        # Clé inconnue sur la page de dessin.
-        assert DT.check_frame(
-            _frame("GET", query={"l": "fr", "x": "1"})).error == DT.ERROR_DENIED
+        assert DT.check_frame(_frame("GET", query={"x": "1"})).error == DT.ERROR_DENIED
+        assert DT.check_frame(_frame("POST", query={"l": "fr"})).error == DT.ERROR_DENIED
         # Clé inconnue sur /aih/node-image/size.
         assert DT.check_frame(
             _frame("GET", path="/aih/node-image/size",
@@ -267,14 +280,22 @@ def _pack_app(calls, huge=False, slow=False):
     """
     app = web.Application()
 
-    async def draw_page(request):
+    async def draw_image(request):
         calls.append({"method": request.method, "path": request.path,
                       "query": dict(request.query),
                       "auth": request.headers.get("Authorization"),
                       "cookie": request.headers.get("Cookie"),
                       "content_type": request.headers.get("Content-Type")})
-        return web.Response(text="<html>page</html>", content_type="text/html",
+        return web.Response(body=b"PNGDATA", content_type="image/png",
                             headers={"Cache-Control": "no-store", "X-Secret": "nope"})
+
+    async def draw_connect(request):
+        calls.append({"method": request.method, "path": request.path,
+                      "query": dict(request.query),
+                      "auth": request.headers.get("Authorization"),
+                      "cookie": request.headers.get("Cookie"),
+                      "content_type": request.headers.get("Content-Type")})
+        return web.json_response({"state": "connected"})
 
     async def draw_post(request):
         body = await request.read()
@@ -303,7 +324,8 @@ def _pack_app(calls, huge=False, slow=False):
         calls.append({"method": request.method, "path": request.path})
         return web.json_response({"state": "pending"})
 
-    app.router.add_get("/aih/draw/{token}", draw_page)
+    app.router.add_get("/aih/draw/{token}/image", draw_image)
+    app.router.add_post("/aih/draw/{token}/connect", draw_connect)
     app.router.add_post("/aih/draw/{token}", draw_post)
     app.router.add_get("/aih/node-image/size", size)
     app.router.add_get("/aih/monitor", monitor)
@@ -313,7 +335,7 @@ def _pack_app(calls, huge=False, slow=False):
 
 
 class TestExecuteFrame:
-    def test_a_get_draw_frame_runs_on_the_loopback(self):
+    def test_a_get_draw_image_frame_runs_on_the_loopback(self):
         calls = []
 
         async def scenario():
@@ -321,21 +343,21 @@ class TestExecuteFrame:
             await client.start_server()
             try:
                 base = str(client.make_url("/")).rstrip("/")
-                frame = _frame("GET", query={"l": "en"})
+                frame = _frame("GET", query={})
                 return await DT.execute_frame(frame, base)
             finally:
                 await client.close()
 
         result = asyncio.run(scenario())
-        assert calls == [{"method": "GET", "path": "/aih/draw/" + TOKEN,
-                          "query": {"l": "en"}, "auth": None, "cookie": None,
+        assert calls == [{"method": "GET", "path": "/aih/draw/" + TOKEN + "/image",
+                          "query": {}, "auth": None, "cookie": None,
                           "content_type": None}]
         assert result["id"] == "11111111-2222-3333-4444-555555555555"
         assert result["status"] == 200
         assert result["error"] is None
-        assert base64.b64decode(result["body_b64"]) == b"<html>page</html>"
+        assert base64.b64decode(result["body_b64"]) == b"PNGDATA"
         # Seul Content-Type est relayé (jamais X-Secret ni Cache-Control).
-        assert result["headers"] == {"Content-Type": "text/html; charset=utf-8"}
+        assert result["headers"] == {"Content-Type": "image/png"}
 
     def test_a_post_draw_frame_forwards_the_multipart_body(self):
         calls = []
@@ -548,7 +570,7 @@ class TestTunnelLoop:
             token = _new_session()
             relay_.responses = [
                 (204, None),   # rien à faire : la boucle repart aussitôt
-                (200, _frame("GET", path="/aih/draw/" + token, query={"l": "fr"})),
+                (200, _frame("GET", path="/aih/draw/" + token + "/image", query={})),
             ]
             tunnel.session_started(token)
             got = await _wait_for(lambda: len(relay_.result_frames) >= 1)
@@ -557,13 +579,13 @@ class TestTunnelLoop:
 
         got, token = _run_loop(relay, calls, scenario)
         assert got is True
-        assert calls == [{"method": "GET", "path": "/aih/draw/" + token,
-                          "query": {"l": "fr"}, "auth": None, "cookie": None,
+        assert calls == [{"method": "GET", "path": "/aih/draw/" + token + "/image",
+                          "query": {}, "auth": None, "cookie": None,
                           "content_type": None}]
         frame = relay.result_frames[0]
         assert frame["error"] is None and frame["status"] == 200
-        assert frame["headers"] == {"Content-Type": "text/html; charset=utf-8"}
-        assert base64.b64decode(frame["body_b64"]) == b"<html>page</html>"
+        assert frame["headers"] == {"Content-Type": "image/png"}
+        assert base64.b64decode(frame["body_b64"]) == b"PNGDATA"
         assert len(relay.polls) >= 2, "un 204 doit être suivi d'un NOUVEAU poll"
 
     def test_a_denied_frame_is_answered_denied_without_local_call(self):
@@ -700,7 +722,7 @@ class TestTunnelLoop:
             token = _new_session()
             relay_.responses = [
                 (204, None),
-                (200, _frame("GET", path="/aih/draw/" + token, query={"l": "fr"})),
+                (200, _frame("GET", path="/aih/draw/" + token + "/image", query={})),
                 (503, None),
             ]
             tunnel.session_started(token)
