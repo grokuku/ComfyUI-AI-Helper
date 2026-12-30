@@ -153,6 +153,7 @@ def _load_pack_modules():
             "phone_draw": importlib.import_module("aih.phone_draw"),
             "phone_draw_page": importlib.import_module("aih.phone_draw_page"),
             "draw_relay": importlib.import_module("aih.draw_relay"),
+            "draw_tunnel": importlib.import_module("aih.draw_tunnel"),
             "preset_v2": importlib.import_module("nodes.holaf_resolution_preset_v2"),
         }
     finally:
@@ -203,18 +204,20 @@ PD = None
 PAGE = None
 aih_routes = None
 DRAW_RELAY = None
+DRAW_TUNNEL = None
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _pack_modules():
     """Charge les modules du pack une seule fois (stubs retirés aussitôt)."""
-    global NI, V2, PD, PAGE, aih_routes, DRAW_RELAY
+    global NI, V2, PD, PAGE, aih_routes, DRAW_RELAY, DRAW_TUNNEL
     modules = _load_pack_modules()
     NI = modules["node_image"]
     aih_routes = modules["routes"]
     PD = modules["phone_draw"]
     PAGE = modules["phone_draw_page"]
     DRAW_RELAY = modules["draw_relay"]
+    DRAW_TUNNEL = modules["draw_tunnel"]
     V2 = modules["preset_v2"]
     try:
         yield modules
@@ -241,6 +244,21 @@ def clean_registry():
         yield
     finally:
         PD.reset()
+
+
+@pytest.fixture(autouse=True)
+def no_local_server_for_tunnel(monkeypatch):
+    """Hors runtime ComfyUI il n'y a AUCUN serveur local : le tunnel ne démarre pas.
+
+    ``loopback_base()`` rend déjà "" dans les tests (pas de ``PromptServer``) ;
+    on le verrouille ici pour que la création de session ne lance JAMAIS de
+    long-poll sortant vers un vrai AI-Helper pendant la suite. Le tunnel
+    lui-même est couvert par ``tests/test_draw_tunnel.py``.
+    """
+    monkeypatch.setattr(DRAW_TUNNEL, "loopback_base", lambda: "")
+    assert DRAW_TUNNEL.TUNNEL.is_running() is False
+    yield
+    assert DRAW_TUNNEL.TUNNEL.is_running() is False
 
 
 @pytest.fixture(autouse=True)
@@ -515,6 +533,31 @@ class TestRoutes:
                 calls.append(tuple(a.value for a in node.args if isinstance(a, ast.Constant)))
         assert ("phone-draw",) in calls
         assert ("draw-config",) in calls
+
+    def test_the_state_route_is_a_pure_probe_without_side_effect(self, phone_app,
+                                                                 user_root):
+        """``GET /aih/draw-session/<jeton>`` est la SONDE du mode direct.
+
+        L'app compagnon l'interroge pour savoir si le pack est joignable : la
+        route ne doit RIEN consommer ni RIEN changer (état, échéances et
+        fenêtre de connexion identiques avant/après), sans quoi une sonde
+        brûlerait la session ou la ferait passer « connected ».
+        """
+
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            token = created["token"]
+            first = await (await client.get("/aih/draw-session/" + token)).json()
+            second = await (await client.get("/aih/draw-session/" + token)).json()
+            return first, second
+
+        first, second = _run(phone_app, scenario)
+        assert first["state"] == PD.STATE_PENDING == second["state"]
+        for key in ("token", "name", "width", "height", "mode", "rev", "created",
+                    "expires", "connect_by", "settings"):
+            assert first[key] == second[key], f"la sonde ne doit pas modifier {key}"
+        # La session reste intacte : la page de dessin s'ouvre encore.
+        assert PD.REGISTRY.get(first["token"])["state"] == PD.STATE_PENDING
 
     # ── Base du QR : relais AI-Helper (GET /aih/draw-config) ────────────
 
@@ -1039,6 +1082,103 @@ class TestRoutes:
         assert "/api/comfy/draw/jeton-relais-test/node-image/size" in (proc.stdout or ""), (
             "la résolution doit viser la sous-route PAR JETON derrière le relais")
 
+    def test_page_script_stays_readable_by_old_android_webviews(self):
+        """Le script inline reste du JS que lit une WebView Android ancienne.
+
+        minSdk 24 → la WebView d'un téléphone non mis à jour est un vieux
+        Chromium : `?.`, `??`, `.at(`, `replaceAll`, `structuredClone`,
+        `Object.hasOwn`, les champs de classe, `async`/`await` ou une balise
+        `type="module"` y sont soit une ERREUR DE SYNTAXE (le script entier ne
+        s'exécute pas), soit une API absente. Le script est donc verrouillé en
+        ES5 : toute introduction de ces motifs casse ce test.
+        """
+        script = PAGE._SCRIPT
+        # Retire les COMMENTAIRES (les seuls accents graves du fichier sont dans
+        # des commentaires) avant de chercher les motifs.
+        code_lines = []
+        in_block = False
+        for line in script.splitlines():
+            stripped = line.strip()
+            if in_block:
+                if "*/" in stripped:
+                    in_block = False
+                continue
+            if stripped.startswith("/*"):
+                in_block = "*/" not in stripped
+                continue
+            if stripped.startswith("//"):
+                continue
+            code_lines.append(line)
+        code = "\n".join(code_lines)
+        for pattern, why in (
+            ("?.", "optional chaining (?.)"),
+            ("??", "nullish coalescing (??)"),
+            (".at(", "Array.prototype.at"),
+            ("replaceAll", "String.prototype.replaceAll"),
+            ("structuredClone", "structuredClone"),
+            ("Object.hasOwn", "Object.hasOwn"),
+            ("=>", "fonction fléchée"),
+            ("`", "gabarit de chaîne (template literal)"),
+            ("const ", "const"),
+            ("let ", "let"),
+            ("async ", "async"),
+            ("await ", "await"),
+            ("...", "étalement (...)"),
+        ):
+            assert pattern not in code, (
+                f"motif JS trop récent pour la WebView du téléphone : {why}"
+            )
+
+    def test_page_inline_scripts_are_classic_scripts(self, phone_app):
+        """Ni `type="module"` ni attribut exotique : scripts CLASSIQUES inline."""
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw/" + created["token"])
+            return await response.text()
+
+        body = _run(phone_app, scenario)
+        tags = re.findall(r"<script[^>]*>", body)
+        assert len(tags) == 2, f"deux scripts inline attendus, vu : {tags}"
+        for tag in tags:
+            assert "type=" not in tag, f"attribut type interdit (module) : {tag}"
+            assert "src=" not in tag, f"aucun script externe (CSP 'self' absente) : {tag}"
+            assert "nonce" not in tag, f"aucun nonce (CSP sans nonce) : {tag}"
+
+    def test_page_content_is_visible_without_javascript(self, phone_app):
+        """La page n'est JAMAIS vide si le JS ne s'exécute pas (ou plante).
+
+        Tout ce qui porte l'écran (titre, barre d'outils, canvas, ligne d'état,
+        les deux sections) est du HTML STATIQUE, présent AVANT le premier
+        `<script>`. Seuls `#import` (input file caché) et `fieldset.collapsed`
+        (repli demandé par l'utilisateur) sont masqués en CSS, et le seul
+        attribut `hidden` du document est sur le bouton « Réessayer ».
+        """
+        async def scenario(client):
+            _response, created = await _create_session(client)
+            response = await client.get("/aih/draw/" + created["token"])
+            return await response.text()
+
+        body = _run(phone_app, scenario)
+        markup = body.split("<script", 1)[0]
+        for needle in ('id="hint"', 'id="canvas"', 'id="status"',
+                       'id="tool-pen"', 'id="send"',
+                       'id="section-resolution"', 'id="section-tools"'):
+            assert needle in markup, (
+                f"{needle} doit exister dans le HTML, avant tout script"
+            )
+        # Le seul élément masqué au départ est le bouton « Réessayer ».
+        hidden_ids = re.findall(r'id="([a-z-]+)"[^>]*\bhidden\b', markup)
+        assert hidden_ids == ["retry"], f"éléments cachés au départ : {hidden_ids}"
+        # En CSS, `display:none` ne vise que l'input file et les sections
+        # repliées À LA DEMANDE — jamais un bloc de contenu affiché au départ.
+        css_none = re.findall(r"([^{}]+)\{[^}]*display\s*:\s*none", body)
+        assert sorted(sel.strip() for sel in css_none) == ["#import", "fieldset.collapsed"], (
+            f"règle display:none inattendue : {css_none}"
+        )
+        for opaque in ("visibility:hidden", "visibility: hidden", "opacity:0",
+                       "opacity: 0"):
+            assert opaque not in body, f"contenu masqué par {opaque} : {body.count(opaque)}"
+
     def test_page_paths_are_relative_to_the_serving_route(self):
         """Aucun chemin ABSOLU en dur dans le script de la page."""
         script = PAGE._SCRIPT
@@ -1321,7 +1461,12 @@ class TestDrawRelay:
         assert call["method"] == "POST"
         assert call["url"] == "https://aih.holaf.fr/api/comfy/draw-links"
         assert call["api_key"] == "clef-secrete-xyz"
-        assert call["payload"] == {"token": "jeton-abc", "expires": 1700000000}
+        # Le pack ANNONCE le tunnel inverse (``tunnel: true``) et s'identifie
+        # (``pack_id`` stable) : plus de 412 « user_not_configured » côté
+        # AI-Helper, et AUCUN ``lan_bases`` (découverte LAN abandonnée).
+        assert call["payload"] == {"token": "jeton-abc", "expires": 1700000000,
+                                   "tunnel": True, "pack_id": DRAW_RELAY.pack_id()}
+        assert "lan_bases" not in call["payload"]
 
     def test_register_without_credentials_is_false_and_silent(self, user_root, monkeypatch):
         journal = []
@@ -1350,6 +1495,144 @@ class TestDrawRelay:
 
         monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
         assert asyncio.run(DRAW_RELAY.register_draw_link("jeton-abc", 1700000000)) is False
+
+    # ── Motif exact de l'échec (``register_draw_link_report``) ───────────
+    # L'UI doit dire POURQUOI le QR reste sur l'adresse du pack : chaque
+    # cause a un CODE machine stable (traduit en FR/EN côté front).
+
+    def test_report_says_which_piece_is_missing(self, user_root, monkeypatch):
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 200))
+        # Tout vide : aucun appel réseau, c'est le SERVEUR qui manque.
+        _write_credentials(server_url="", api_key="")
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))
+        assert report == {"ok": False, "code": DRAW_RELAY.FAIL_NO_SERVER,
+                          "status": 0, "reason": ""}
+        # Serveur présent, clé absente (ou masquée) → cause DIFFÉRENTE.
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="")
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))
+        assert report["ok"] is False
+        assert report["code"] == DRAW_RELAY.FAIL_NO_API_KEY
+        _write_credentials(server_url="https://aih.holaf.fr",
+                           api_key="Clé masquée — clique sur Régénérer")
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))
+        assert report["code"] == DRAW_RELAY.FAIL_NO_API_KEY
+        assert journal == [], "aucun appel réseau sans serveur ni clé exploitable"
+        # Échéance illisible : rien n'est envoyé non plus.
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton", "pas-une-date"))
+        assert report["code"] == DRAW_RELAY.FAIL_BAD_EXPIRES
+        assert journal == []
+
+    @pytest.mark.parametrize("status,reason_value,code", [
+        (412, "user_not_configured", "relay_not_configured"),
+        (401, "", "relay_unauthorized"),
+        (403, "", "relay_unauthorized"),
+        (404, "", "relay_refused"),
+        (500, "boom", "relay_refused"),
+    ])
+    def test_report_carries_the_http_status_and_the_relay_reason(
+            self, user_root, monkeypatch, status, reason_value, code):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+
+        async def _send(method, url, api_key, payload=None, timeout=0):
+            return DRAW_RELAY.RelayResult(status, reason_value)
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _send)
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))
+        assert report["ok"] is False
+        assert report["code"] == code
+        assert report["status"] == status, "le code HTTP remonte tel quel"
+        assert report["reason"] == reason_value, "le motif du relais remonte tel quel"
+
+    def test_report_maps_a_bare_status_from_the_injection_point(self, user_root,
+                                                                 monkeypatch):
+        """Un ``_send`` qui ne rend qu'un code (tests existants) reste exploitable."""
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send([], 412))
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))
+        assert report["code"] == DRAW_RELAY.FAIL_NOT_CONFIGURED
+        assert report["status"] == 412
+        assert report["reason"] == ""
+
+    def test_report_success_has_no_error_code(self, user_root, monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send([], 200))
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))
+        assert report == {"ok": True, "code": "", "status": 200, "reason": ""}
+
+    def test_report_says_the_relay_is_unreachable(self, user_root, monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+
+        async def _boom(*args, **kwargs):
+            raise TimeoutError("lent")
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
+        report = asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))
+        assert report == {"ok": False, "code": DRAW_RELAY.FAIL_UNREACHABLE,
+                          "status": 0, "reason": ""}
+
+    def test_report_never_leaks_the_token_nor_the_api_key(self, user_root, monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-tres-secrete")
+
+        async def _send(method, url, api_key, payload=None, timeout=0):
+            return DRAW_RELAY.RelayResult(412, "user_not_configured")
+
+        monkeypatch.setattr(DRAW_RELAY, "_send", _send)
+        report = asyncio.run(
+            DRAW_RELAY.register_draw_link_report("jeton-secret-0123456789", 1700000000))
+        blob = json.dumps(report)
+        assert "jeton-secret" not in blob
+        assert "clef-tres-secrete" not in blob
+
+    def test_real_http_refusal_exposes_the_reason_from_the_body(self, user_root):
+        """Transport réel : le motif ``reason`` du JSON du relais est remonté."""
+        async def _refuse(request):
+            return web.json_response(
+                {"error": "Aucune configuration ComfyUI pour ce compte.",
+                 "reason": "user_not_configured"}, status=412)
+
+        async def scenario():
+            app = web.Application()
+            app.router.add_post("/api/comfy/draw-links", _refuse)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                base = str(client.make_url("/")).rstrip("/")
+                _write_credentials(server_url=base, api_key="clef-reelle")
+                return await DRAW_RELAY.register_draw_link_report("jeton-reseau",
+                                                                 1700000123)
+            finally:
+                await client.close()
+
+        report = asyncio.run(scenario())
+        assert report["ok"] is False
+        assert report["status"] == 412
+        assert report["reason"] == "user_not_configured"
+        assert report["code"] == DRAW_RELAY.FAIL_NOT_CONFIGURED
+
+    def test_real_http_refusal_exposes_the_reason_from_the_header(self, user_root):
+        """Le motif machine passe aussi par l'en-tête ``X-AIH-Reason``."""
+        async def _refuse(request):
+            return web.json_response(
+                {"error": "hôte refusé"}, status=403,
+                headers={"X-AIH-Reason": "host_forbidden"})
+
+        async def scenario():
+            app = web.Application()
+            app.router.add_post("/api/comfy/draw-links", _refuse)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                base = str(client.make_url("/")).rstrip("/")
+                _write_credentials(server_url=base, api_key="clef-reelle")
+                return await DRAW_RELAY.register_draw_link_report("jeton-reseau",
+                                                                 1700000123)
+            finally:
+                await client.close()
+
+        report = asyncio.run(scenario())
+        assert (report["status"], report["reason"]) == (403, "host_forbidden")
 
     def test_invalid_token_or_expiry_is_false(self, user_root, monkeypatch):
         _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
@@ -1401,6 +1684,17 @@ class TestDrawRelay:
         monkeypatch.setattr(DRAW_RELAY, "_send", _boom)
         assert asyncio.run(DRAW_RELAY.unregister_draw_link("jeton-abc")) is False
 
+    def test_a_server_url_ending_with_api_is_not_doubled(self, user_root, monkeypatch):
+        """``server_url`` saisi avec « /api » ne produit pas ``/api/api`` (404)."""
+        _write_credentials(server_url="https://aih.holaf.fr/api/", api_key="clef-test")
+        journal = []
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send(journal, 200))
+        assert asyncio.run(DRAW_RELAY.register_draw_link_report("jeton-abc", 1700000000))["ok"]
+        assert journal[0]["url"] == "https://aih.holaf.fr/api/comfy/draw-links"
+        assert DRAW_RELAY.relay_base() == "https://aih.holaf.fr", (
+            "la base du QR reste l'origine, sans /api"
+        )
+
     def test_relay_base_is_the_server_url_without_the_api_suffix(self, user_root):
         _write_credentials(server_url="https://aih.holaf.fr/", api_key="clef-test")
         assert DRAW_RELAY.relay_base() == "https://aih.holaf.fr"
@@ -1436,7 +1730,8 @@ class TestDrawRelay:
 
         assert asyncio.run(scenario()) is True
         assert seen == [{"auth": "Bearer clef-reelle",
-                         "body": {"token": "jeton-reseau", "expires": 1700000123},
+                         "body": {"token": "jeton-reseau", "expires": 1700000123,
+                                  "tunnel": True, "pack_id": DRAW_RELAY.pack_id()},
                          "method": "POST", "path": "/api/comfy/draw-links"}]
 
     def test_real_http_failure_is_false(self, user_root):
@@ -1478,7 +1773,9 @@ class TestSessionRelayRegistration:
         assert created["relay_base"] == "https://aih.holaf.fr"
         assert len(journal) == 1
         assert journal[0]["payload"] == {"token": created["token"],
-                                        "expires": int(created["expires"])}
+                                        "expires": int(created["expires"]),
+                                        "tunnel": True,
+                                        "pack_id": DRAW_RELAY.pack_id()}
         # La session n'a plus de limite de temps d'usage : l'échéance envoyée au
         # relais est LONGUE (l'enregistrement doit donc accepter des heures).
         assert created["expires"] - PD.REGISTRY.clock() >= 3600, (
@@ -1506,6 +1803,11 @@ class TestSessionRelayRegistration:
         assert created["relay_base"] == ""
         assert created["token"]
         assert state == PD.STATE_PENDING
+        # Le MOTIF remonte dans la réponse : l'UI dit pourquoi le lien reste local.
+        error = created["relay_error"]
+        assert error["status"] == status
+        assert error["code"] == ("relay_unauthorized" if status == 401
+                                 else "relay_refused")
 
     def test_network_failure_still_creates_the_session(self, user_root, phone_app, monkeypatch):
         _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
@@ -1523,14 +1825,13 @@ class TestSessionRelayRegistration:
         code, created, page_status = _run(phone_app, scenario)
         assert code == 200
         assert created["relay_registered"] is False
+        assert created["relay_error"]["code"] == "relay_unreachable"
+        assert created["relay_error"]["status"] == 0
         assert page_status == 200, "la page de dessin reste servie par le pack"
 
-    def test_an_unexpected_relay_crash_cannot_break_the_session(self, user_root, phone_app,
-                                                                monkeypatch):
-        async def _explode(*args, **kwargs):
-            raise RuntimeError("bug du relais")
-
-        monkeypatch.setattr(DRAW_RELAY, "register_draw_link", _explode)
+    def test_missing_credentials_are_reported_as_the_reason(self, user_root, phone_app):
+        """Sans clé API dans le pack, l'UI apprend que C'EST la cause (aucun appel)."""
+        _write_credentials(server_url="", api_key="")
 
         async def scenario(client):
             response, created = await _create_session(client)
@@ -1539,6 +1840,43 @@ class TestSessionRelayRegistration:
         code, created = _run(phone_app, scenario)
         assert code == 200
         assert created["relay_registered"] is False
+        assert created["relay_error"]["code"] == "no_server"
+        # Serveur configuré mais clé absente : cause distincte.
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="")
+
+        code, created = _run(phone_app, scenario)
+        assert code == 200
+        assert created["relay_error"]["code"] == "no_api_key"
+
+    def test_successful_registration_has_no_relay_error(self, user_root, phone_app,
+                                                        monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        monkeypatch.setattr(DRAW_RELAY, "_send", _recorder_send([], 200))
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            return response.status, created
+
+        code, created = _run(phone_app, scenario)
+        assert code == 200
+        assert created["relay_registered"] is True
+        assert created["relay_error"] is None
+
+    def test_an_unexpected_relay_crash_cannot_break_the_session(self, user_root, phone_app,
+                                                                monkeypatch):
+        async def _explode(*args, **kwargs):
+            raise RuntimeError("bug du relais")
+
+        monkeypatch.setattr(DRAW_RELAY, "register_draw_link_report", _explode)
+
+        async def scenario(client):
+            response, created = await _create_session(client)
+            return response.status, created
+
+        code, created = _run(phone_app, scenario)
+        assert code == 200
+        assert created["relay_registered"] is False
+        assert created["relay_error"]["code"] == "relay_refused"
         assert created["token"]
 
     def test_no_relay_configured_is_false_without_network(self, user_root, phone_app,
@@ -1635,6 +1973,7 @@ NEW_FILES = (
     "aih/phone_draw.py",
     "aih/phone_draw_page.py",
     "aih/draw_relay.py",
+    "aih/draw_tunnel.py",
     # Node FUSIONNÉE : AIHImageCanvas porte le panneau « Dessiner sur le
     # téléphone » (l'ancienne node AIHPhoneCanvas a été supprimée).
     "nodes/holaf_image_canvas.py",
@@ -1688,6 +2027,8 @@ PC_KEYS = (
     "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
     "pc.sessionCancelled", "pc.pollError", "pc.phoneConnected",
     "pc.localLinkRefused", "pc.localLinkNoRelay",
+    "pc.localLinkNoApiKey", "pc.localLinkNoServer", "pc.localLinkNotConfigured",
+    "pc.localLinkUnauthorized", "pc.localLinkUnreachable", "pc.localLinkRelayError",
 )
 
 

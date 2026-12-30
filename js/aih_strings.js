@@ -664,6 +664,12 @@ import "./aih_i18n.js";
         "pc.pollError": "Serveur injoignable : {message}",
         "pc.localLinkRefused": "Lien direct sur ce pack : l'enregistrement auprès du relais AI-Helper a échoué, le téléphone doit donc pouvoir joindre cette adresse.",
         "pc.localLinkNoRelay": "Lien direct sur ce pack : aucune adresse de relais AI-Helper exploitable n'est configurée, le téléphone doit donc pouvoir joindre cette adresse.",
+        "pc.localLinkNoApiKey": "Lien direct sur ce pack : aucune clé API AI-Helper n'est enregistrée dans le pack, l'enregistrement auprès du relais est donc impossible. Renseignez la clé dans Paramètres ▸ AIH · Compte, puis relancez le QR.",
+        "pc.localLinkNoServer": "Lien direct sur ce pack : l'URL du serveur AI-Helper n'est pas configurée dans le pack. Renseignez-la dans Paramètres ▸ AIH · Compte, puis relancez le QR.",
+        "pc.localLinkNotConfigured": "Lien direct sur ce pack : le relais AI-Helper refuse l'enregistrement ({detail}) — aucune URL ComfyUI n'est configurée pour votre compte. Renseignez-la dans Paramètres ▸ ComfyUI, puis relancez le QR.",
+        "pc.localLinkUnauthorized": "Lien direct sur ce pack : le relais AI-Helper refuse la clé API du pack ({detail}). Régénérez la clé dans Paramètres ▸ AIH · Compte, ressaisissez-la, puis relancez le QR.",
+        "pc.localLinkUnreachable": "Lien direct sur ce pack : le relais AI-Helper est injoignable depuis le pack (réseau ou délai dépassé). Vérifiez l'URL du serveur dans Paramètres ▸ AIH · Compte.",
+        "pc.localLinkRelayError": "Lien direct sur ce pack : l'enregistrement auprès du relais AI-Helper a échoué ({detail}).",
 
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "Terminal AIH",
@@ -2473,6 +2479,12 @@ import "./aih_i18n.js";
         "pc.pollError": "Server unreachable: {message}",
         "pc.localLinkRefused": "Direct link to this pack: registration with the AI-Helper relay failed, so the phone must be able to reach this address.",
         "pc.localLinkNoRelay": "Direct link to this pack: no usable AI-Helper relay address is configured, so the phone must be able to reach this address.",
+        "pc.localLinkNoApiKey": "Direct link to this pack: no AI-Helper API key is stored in the pack, so registration with the relay is impossible. Enter the key in Settings ▸ AIH · Account, then start the QR code again.",
+        "pc.localLinkNoServer": "Direct link to this pack: the AI-Helper server URL is not configured in the pack. Enter it in Settings ▸ AIH · Account, then start the QR code again.",
+        "pc.localLinkNotConfigured": "Direct link to this pack: the AI-Helper relay refused the registration ({detail}) — no ComfyUI URL is configured for your account. Enter it in Settings ▸ ComfyUI, then start the QR code again.",
+        "pc.localLinkUnauthorized": "Direct link to this pack: the AI-Helper relay rejected the pack's API key ({detail}). Regenerate the key in Settings ▸ AIH · Account, enter it again, then start the QR code again.",
+        "pc.localLinkUnreachable": "Direct link to this pack: the AI-Helper relay is unreachable from the pack (network or timeout). Check the server URL in Settings ▸ AIH · Account.",
+        "pc.localLinkRelayError": "Direct link to this pack: registration with the AI-Helper relay failed ({detail}).",
 
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "AIH Terminal",

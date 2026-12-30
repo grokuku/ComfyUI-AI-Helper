@@ -167,10 +167,18 @@ def get_api_url():
     credentials se renseignent dans Settings ▸ onglet « AIH · Compte »).
     Les données existantes (server_url déjà présent dans le fichier) restent
     bien sûr lues et retournées telles quelles.
+
+    Un ``server_url`` saisi AVEC le suffixe « /api » (copié d'une URL d'API)
+    n'est pas doublé : ``{base}/api`` et non ``{base}/api/api`` — sinon tous les
+    appels (uploads, relais de dessin) tomberaient sur un 404 incompréhensible.
     """
     creds = _load_aih_credentials()
-    base = (creds.get("server_url") or "").rstrip("/")
-    return base + "/api" if base else ""
+    base = (creds.get("server_url") or "").strip().rstrip("/")
+    if not base:
+        return ""
+    if base.lower().endswith("/api"):
+        return base
+    return base + "/api"
 
 
 def get_api_key():

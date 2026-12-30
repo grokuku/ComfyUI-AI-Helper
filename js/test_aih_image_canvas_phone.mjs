@@ -109,6 +109,9 @@ let drawConfigStatus = 200;
 // ``POST /aih/draw-session`` : c'est EUX qui décident du choix relais/origine.
 let relayRegistered = false;
 let relayBaseField = "";
+//: Motif de l'échec d'enregistrement (``relay_error`` de la réponse de session) :
+//: ``null`` = pack sans motif (comportement antérieur), sinon ``{code, status, reason}``.
+let relayErrorField = null;
 
 function jsonResponse(status, body) {
     return {
@@ -155,6 +158,7 @@ globalThis.fetch = async (url, init = {}) => {
             settings: sessionSettings,
             relay_registered: relayRegistered,
             relay_base: relayBaseField,
+            relay_error: relayErrorField,
         });
     }
     if (target.startsWith("/aih/draw-session/") && method === "GET") {
@@ -546,6 +550,8 @@ const KEYS = [
     "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
     "pc.sessionCancelled", "pc.pollError", "pc.phoneConnected",
     "pc.localLinkRefused", "pc.localLinkNoRelay",
+    "pc.localLinkNoApiKey", "pc.localLinkNoServer", "pc.localLinkNotConfigured",
+    "pc.localLinkUnauthorized", "pc.localLinkUnreachable", "pc.localLinkRelayError",
 ];
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2B00}-\u{2BFF}]/u;
 const strings = readFileSync(join(HERE, "aih_strings.js"), "utf8");
@@ -730,6 +736,63 @@ console.log("19. Enregistrement relais REFUSÉ → repli sur l'origine + message
         "message retiré avec la session");
     drawConfig = null;
     ok("enregistrement refusé : repli sur l'origine + message clair sous le QR");
+}
+
+console.log("19 bis. Motif de l'échec remonté par le pack (relay_error) → message ciblé sous le QR");
+{
+    // Le pack renvoie ``relay_error = {code, status, reason}`` quand
+    // l'enregistrement auprès du relais AI-Helper échoue : la note sous le QR
+    // doit dire POURQUOI (clé absente, relais sans config ComfyUI, clé refusée,
+    // relais injoignable…) ET quoi configurer.
+    drawConfig = { base_url: "https://aih.holaf.fr/" };
+    relayRegistered = false;
+    relayBaseField = "";
+    const CASES = [
+        [{ code: "no_api_key" }, "pc.localLinkNoApiKey", null],
+        [{ code: "no_server" }, "pc.localLinkNoServer", null],
+        [{ code: "relay_unreachable" }, "pc.localLinkUnreachable", null],
+        [{ code: "relay_not_configured", status: 412, reason: "user_not_configured" },
+            "pc.localLinkNotConfigured", { detail: "HTTP 412 · user_not_configured" }],
+        [{ code: "relay_unauthorized", status: 401, reason: "" },
+            "pc.localLinkUnauthorized", { detail: "HTTP 401" }],
+        [{ code: "relay_refused", status: 404, reason: "not_found" },
+            "pc.localLinkRelayError", { detail: "HTTP 404 · not_found" }],
+    ];
+    for (const [relayError, key, params] of CASES) {
+        relayErrorField = relayError;
+        nextToken = "jetonMotif012345678901";
+        const nodeCase = await attachFor("AIHImageCanvas");
+        await tick(30);
+        q(nodeCase, "draw").dispatchEvent(new window.Event("click"));
+        await tick(40);
+        const direct = "http://localhost/aih/draw/jetonMotif012345678901?l=fr";
+        assert.strictEqual(q(nodeCase, "link").textContent, direct,
+            `${relayError.code} : le lien reste l'adresse directe du pack`);
+        const noteCase = q(nodeCase, "relay-note");
+        assert.strictEqual(noteCase.style.display, "block",
+            `${relayError.code} : message affiché sous le QR`);
+        const expected = params
+            ? window.AIH.I18n.t(key, params)
+            : window.AIH.I18n.t(key);
+        assert.strictEqual(noteCase.textContent, expected,
+            `${relayError.code} : message ${key}`);
+        if (params) {
+            assert.ok(noteCase.textContent.includes(params.detail),
+                `${relayError.code} : le code HTTP et le motif sont affichés`);
+        }
+        // « Copier le lien » copie l'URL directe (celle du QR), jamais le relais.
+        q(nodeCase, "copy").dispatchEvent(new window.Event("click"));
+        await tick(20);
+        assert.strictEqual(clipboard[clipboard.length - 1], direct,
+            `${relayError.code} : URL directe copiée`);
+        q(nodeCase, "cancel").dispatchEvent(new window.Event("click"));
+        await tick(20);
+        assert.strictEqual(q(nodeCase, "relay-note").style.display, "none",
+            `${relayError.code} : message retiré avec la session`);
+    }
+    relayErrorField = null;
+    drawConfig = null;
+    ok("relay_error : 6 motifs distincts traduits, code HTTP + motif affichés");
 }
 
 console.log("20. TTL écoulé côté node → QR retiré, polling arrêté, état « expiré »");

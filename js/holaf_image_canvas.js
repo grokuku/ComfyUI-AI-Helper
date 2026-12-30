@@ -186,6 +186,7 @@ const t = (key, params) => {
                 drawLoading: false,
                 connected: false,  // le téléphone a OUVERT la page (plus de TTL)
                 localNote: "",     // clé i18n du message si le QR pointe sur le pack
+                localNoteParams: null, // paramètres ({detail}) de ce message
                 // ── commun ──
                 target: null,      // {width, height} — résolution cible connue
                 debounce: null,
@@ -741,6 +742,46 @@ const t = (key, params) => {
         return value;
     }
 
+    /**
+     * Message sous le QR quand le lien reste sur l'adresse du pack.
+     *
+     * Le pack renvoie ``relay_error = {code, status, reason}`` : le motif
+     * machine est traduit en une clé i18n (FR/EN) qui dit POURQUOI le relais
+     * AI-Helper n'a pas été retenu ET quoi configurer. Sans motif (pack plus
+     * ancien), on retombe sur le message générique « enregistrement échoué ».
+     */
+    function relayNoteFor(relayError) {
+        if (!relayError || typeof relayError !== "object") {
+            return { key: "pc.localLinkRefused", params: null };
+        }
+        const code = String(relayError.code || "");
+        const status = Number(relayError.status) || 0;
+        const reason = String(relayError.reason || "").trim();
+        const parts = [];
+        if (status) parts.push("HTTP " + status);
+        if (reason) parts.push(reason);
+        const detail = parts.join(" · ");
+        if (code === "no_api_key") return { key: "pc.localLinkNoApiKey", params: null };
+        if (code === "no_server") return { key: "pc.localLinkNoServer", params: null };
+        if (code === "relay_unreachable") {
+            return { key: "pc.localLinkUnreachable", params: null };
+        }
+        if (code === "relay_not_configured") {
+            return { key: "pc.localLinkNotConfigured", params: { detail: detail || "?" } };
+        }
+        if (code === "relay_unauthorized") {
+            return { key: "pc.localLinkUnauthorized", params: { detail: detail || "?" } };
+        }
+        if (detail) return { key: "pc.localLinkRelayError", params: { detail: detail } };
+        return { key: "pc.localLinkRefused", params: null };
+    }
+
+    /** Texte du message sous le QR (clé i18n + paramètres de la session). */
+    function relayNoteText(s) {
+        if (!s.localNote) return "";
+        return s.localNoteParams ? t(s.localNote, s.localNoteParams) : t(s.localNote);
+    }
+
     /** Lit la base du relais côté pack ; toute erreur → repli silencieux. */
     async function resolveRelayBase() {
         try {
@@ -845,8 +886,8 @@ const t = (key, params) => {
         ui.link.textContent = link;
         // Lien direct sur le pack (relais indisponible) : on le DIT sous le QR.
         if (ui.relayNote) {
-            const note = session(node).localNote;
-            ui.relayNote.textContent = note ? t(note) : "";
+            const note = relayNoteText(session(node));
+            ui.relayNote.textContent = note;
             ui.relayNote.style.display = note ? "block" : "none";
         }
         // Le bloc QR prend de la place : on agrandit la node UNE fois.
@@ -874,6 +915,7 @@ const t = (key, params) => {
         s.link = "";
         s.deadline = 0;
         s.localNote = "";
+        s.localNoteParams = null;
         s.connected = false;
         activeNodes.delete(node);
     }
@@ -1135,8 +1177,17 @@ const t = (key, params) => {
             const announced = normalizeRelayBase(data && data.relay_base);
             const relayBase = registered ? (announced || await resolveRelayBase()) : "";
             drawRelayBase = relayBase;
-            s.localNote = relayBase ? ""
-                : (registered ? "pc.localLinkNoRelay" : "pc.localLinkRefused");
+            if (relayBase) {
+                s.localNote = "";
+                s.localNoteParams = null;
+            } else if (registered) {
+                s.localNote = "pc.localLinkNoRelay";
+                s.localNoteParams = null;
+            } else {
+                const note = relayNoteFor(data && data.relay_error);
+                s.localNote = note.key;
+                s.localNoteParams = note.params;
+            }
             s.token = token;
             s.link = drawUrl(token);
             s.deadline = Date.now() + ttl * 1000;
@@ -1284,9 +1335,9 @@ const t = (key, params) => {
         // Message sous le QR (lien direct sur le pack) : retraduit au changement
         // de langue, comme le reste des libellés.
         if (ui.relayNote) {
-            const note = session(node).localNote;
-            ui.relayNote.textContent = note ? t(note) : "";
-            ui.relayNote.style.display = note ? "block" : "none";
+            const relayText = relayNoteText(session(node));
+            ui.relayNote.textContent = relayText;
+            ui.relayNote.style.display = relayText ? "block" : "none";
         }
         const name = String(widgetValue(node, "image_file", "")).trim();
         if (!NAME_RX.test(name)) ui.placeholder.textContent = t("ic.noImage");

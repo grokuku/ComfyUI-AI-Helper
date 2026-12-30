@@ -78,7 +78,11 @@ Groupes (ordre historique des commits du chantier C) :
      POST /aih/draw/{token} (envoi du PNG) — panneau « Dessiner sur le
      téléphone » de la node ``AIHImageCanvas`` (session éphémère à jeton usage
      unique, registre dans ``aih/phone_draw.py``, page dans
-     ``aih/phone_draw_page.py``).
+     ``aih/phone_draw_page.py``). La création de session DÉMARRE le TUNNEL
+     INVERSE (``aih/draw_tunnel.py`` : long-poll sortant vers AI-Helper, le
+     dessin marche même quand AI-Helper ne peut pas joindre le pack) et sa
+     suppression le libère ; GET /aih/draw-session/{token} reste une SONDE
+     sans effet de bord.
   9. ``draw-config`` : GET /aih/draw-config → ``{base_url}`` — base du QR de la
      même node : l'URL du serveur AI-Helper déjà configurée pour la source
      « Serveur » de la galerie (``credentials.json``, ``server_url``), pour que
@@ -3276,13 +3280,17 @@ def _register_phone_draw_group(r):
 
       * ``POST   /aih/draw-session``        → crée la session éphémère
         (``{name?, mode?, settings?, w?, h?}`` → ``{token, ttl, relay_registered,
-        relay_base, ...}``) et ENREGISTRE le jeton auprès du relais AI-Helper
-        (``aih/draw_relay.py``, best-effort : ``relay_registered`` dit si le QR
-        peut pointer sur ``{relay_base}/api/comfy/draw/{jeton}``) ;
+        relay_base, relay_error, ...}``), ENREGISTRE le jeton auprès du relais
+        AI-Helper (``aih/draw_relay.py``, best-effort : ``relay_registered`` dit
+        si le QR peut pointer sur ``{relay_base}/api/comfy/draw/{jeton}``,
+        ``relay_error`` dit POURQUOI sinon : ``{code, status, reason}``) et
+        DÉMARRE le TUNNEL INVERSE (``aih/draw_tunnel.py`` : long-poll sortant
+        vers AI-Helper, best-effort, jamais bloquant) ;
       * ``GET    /aih/draw-session/{token}`` → état pour le polling de la node
-        (``pending`` / ``done`` / ``expired``) + la cible et les settings ;
-      * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic) et le
-        retire du relais (best-effort) ;
+        (``pending`` / ``done`` / ``expired``) + la cible et les settings —
+        LECTURE SEULE, sans aucun effet de bord : c'est la SONDE du mode direct ;
+      * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic), le
+        retire du relais (best-effort) et LIBÈRE le tunnel ;
       * ``GET    /aih/draw/{token}``        → la PAGE de dessin (HTML sous CSP
         stricte, ``no-store``) ; ``?l=en`` pour l'anglais ;
       * ``POST   /aih/draw/{token}``        → le PNG du téléphone (multipart
@@ -3293,7 +3301,7 @@ def _register_phone_draw_group(r):
     Le registre (jetons, TTL borné, purge, borne mémoire) vit dans
     ``aih/phone_draw.py`` ; la page dans ``aih/phone_draw_page.py``.
     """
-    from aih import draw_relay, node_image, phone_draw, phone_draw_page
+    from aih import draw_relay, draw_tunnel, node_image, phone_draw, phone_draw_page
 
     #: Les 6 réglages de résolution (les 5 widgets repris de la v2 + le ratio).
     RESOLUTION_FIELDS = tuple(node_image.RESOLUTION_WIDGETS) + ("aspect_ratio",)
@@ -3359,13 +3367,33 @@ def _register_phone_draw_group(r):
         # échec ne doit JAMAIS empêcher l'ouverture de la session — le front
         # retombe alors sur l'URL directe du pack (comportement d'origine).
         relay_registered = False
+        relay_error = None
         try:
-            relay_registered = bool(
-                await draw_relay.register_draw_link(record["token"], record["expires"])
+            report = await draw_relay.register_draw_link_report(
+                record["token"], record["expires"]
             )
+            relay_registered = bool(report.get("ok"))
+            if not relay_registered:
+                # Motif TRANSMIS à l'UI (code machine + code HTTP + motif du
+                # relais) : la note sous le QR dit POURQUOI le lien reste sur
+                # l'adresse du pack et QUOI configurer.
+                relay_error = {
+                    "code": str(report.get("code") or ""),
+                    "status": int(report.get("status") or 0),
+                    "reason": str(report.get("reason") or ""),
+                }
         except Exception:
             logging.exception("[AIH-PhoneDraw] enregistrement auprès du relais impossible")
             relay_registered = False
+            relay_error = {"code": draw_relay.FAIL_REFUSED, "status": 0, "reason": ""}
+        # TUNNEL INVERSE : la boucle de long-poll sortante vers AI-Helper
+        # démarre avec la session (le dessin marche alors même qu'AI-Helper ne
+        # peut pas joindre le pack). BEST-EFFORT et JAMAIS bloquant : simple
+        # création de tâche, aucune attente, aucune exception propagée.
+        try:
+            draw_tunnel.session_started(record["token"])
+        except Exception:
+            logging.info("[AIH-PhoneDraw] démarrage du tunnel ignoré")
         return web.json_response(
             {
                 "token": record["token"],
@@ -3381,6 +3409,9 @@ def _register_phone_draw_group(r):
                 # sur l'origine courante (``{origine}/aih/draw/{jeton}``).
                 "relay_registered": relay_registered,
                 "relay_base": draw_relay.relay_base() if relay_registered else "",
+                # ``null`` quand l'enregistrement a réussi ; sinon
+                # ``{code, status, reason}`` (voir ``aih/draw_relay.py``).
+                "relay_error": relay_error,
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -3388,7 +3419,13 @@ def _register_phone_draw_group(r):
     # ── 2. État de la session (polling de la node) ────────────────────
     @r.get("/aih/draw-session/{token}")
     async def aih_draw_session_get_route(request):
-        """État de la session : ``pending`` / ``done`` / ``expired`` (+ cible)."""
+        """État de la session : ``pending`` / ``done`` / ``expired`` (+ cible).
+
+        LECTURE SEULE, sans AUCUN effet de bord : c'est la SONDE du mode direct
+        (l'app compagnon interroge cette route pour savoir si le pack est
+        joignable). ``SessionRegistry.get`` ne fait que calculer l'état
+        paresseusement et purger les entrées mortes depuis plus que la grâce.
+        """
         record = phone_draw.REGISTRY.get(request.match_info.get("token", ""))
         if record is None:
             return _json_error("session de dessin introuvable", 404)
@@ -3407,6 +3444,12 @@ def _register_phone_draw_group(r):
                 await draw_relay.unregister_draw_link(token)
             except Exception:
                 logging.info("[AIH-PhoneDraw] retrait du relais ignoré")
+        # Le tunnel est LIBÉRÉ (best-effort) : la boucle s'éteint dès qu'il ne
+        # reste plus aucune session (après la grâce de 60 s).
+        try:
+            draw_tunnel.session_released(token)
+        except Exception:
+            logging.info("[AIH-PhoneDraw] libération du tunnel ignorée")
         return web.json_response({"deleted": deleted}, headers={"Cache-Control": "no-store"})
 
     # ── 4. La page de dessin (téléphone) ─────────────────────────────
