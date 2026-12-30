@@ -51,7 +51,13 @@ class ImageViewerState {
 
             // État des filtres aligné sur la nouvelle API backend
             filters: {
-                folder_filters: [],
+                // TRI-ÉTAT : null = « jamais choisi » (aucun filtre → tout est
+                // affiché) — valeur par défaut, comme la clé absente de
+                // config.ini. `[]` = « tout décoché » (zéro image) et n'est
+                // posé que par une sélection explicitement vidée. Un défaut
+                // `[]` viderait la galerie tant que les réglages ne sont pas
+                // chargés (ou si leur chargement échoue).
+                folder_filters: null,
                 format_filters: [],
                 startDate: '',
                 endDate: '',

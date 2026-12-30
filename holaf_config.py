@@ -116,10 +116,26 @@ def load_all_configs():
     ui_image_viewer_defaults = {'panel_width': 1200, 'panel_height': 800}
     ui_settings_image_viewer = _parse_panel_settings(config_parser_obj, 'ImageViewerUI', ui_image_viewer_defaults)
     
-    try:
-        folder_filters = json.loads(config_parser_obj.get('ImageViewerUI', 'folder_filters', fallback='[]'))
-    except json.JSONDecodeError:
-        folder_filters = []
+    # TRI-ÉTAT du filtre de dossiers LOCAUX (contrat partagé avec la galerie JS
+    # et « POST /holaf/images/list », cf. holaf_image_viewer_backend/routes/image_routes.py) :
+    #   - clé ABSENTE (installation neuve : l'utilisateur n'a jamais rien choisi)
+    #     ou valeur illisible → None (JSON `null`) = « pas de filtre » → TOUS les
+    #     dossiers affichés. C'est le défaut qui corrige la « galerie vide au
+    #     lancement » : `[]` signifiait « aucun dossier coché » (zéro image).
+    #   - clé PRÉSENTE et lisible → la liste JSON telle quelle, y compris `[]`
+    #     (l'utilisateur a cliqué « Aucun ») qui reste `[]` → galerie VIDE.
+    #     `[]` n'est JAMAIS normalisé en None.
+    if config_parser_obj.has_option('ImageViewerUI', 'folder_filters'):
+        try:
+            folder_filters = json.loads(config_parser_obj.get('ImageViewerUI', 'folder_filters', fallback='null'))
+        except (json.JSONDecodeError, ValueError, TypeError):
+            folder_filters = None
+        # Un JSON valide mais non-liste (ex. '"abc"', '3') est illisible pour le
+        # filtre → None (pas de filtre), jamais une valeur qui casserait le JS.
+        if folder_filters is not None and not isinstance(folder_filters, list):
+            folder_filters = None
+    else:
+        folder_filters = None
     try:
         format_filters = json.loads(config_parser_obj.get('ImageViewerUI', 'format_filters', fallback='[]'))
     except json.JSONDecodeError:

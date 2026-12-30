@@ -554,6 +554,19 @@ assert.strictEqual(savedLocalFilters, null, "serveur : triggerFilterChange ne re
 assert.deepStrictEqual(imageViewerState.getState().filters.folder_filters, ["local-keep"], "filtres locaux intacts après trigger serveur");
 imageViewerState.setState({ ui: { gallery_source: "local" } });
 GallerySource.setActive("local");
+// Liste de dossiers LOCAUX rendue dans le panneau : `_saveCurrentFilterState`
+// ne lit le DOM que si des cases existent (anti-empoisonnement — un DOM vide
+// vaut « liste pas encore chargée », pas « aucun dossier coché » → il
+// n'écrirait jamais `folder_filters: []`).
+if (!document.getElementById('holaf-viewer-folders-filter')) {
+    const foldersEl = document.createElement('div');
+    foldersEl.id = 'holaf-viewer-folders-filter';
+    document.body.appendChild(foldersEl);
+}
+if (!document.querySelector('#holaf-viewer-folders-filter input[type="checkbox"]')) {
+    document.getElementById('holaf-viewer-folders-filter').innerHTML =
+        '<input type="checkbox" id="folder-filter-local-keep" checked>';
+}
 viewerHost.triggerFilterChange(false);
 if (viewerHost.filterDebounceTimer) { clearTimeout(viewerHost.filterDebounceTimer); viewerHost.filterDebounceTimer = null; }
 assert.ok(savedLocalFilters && Array.isArray(savedLocalFilters.folder_filters), "local : triggerFilterChange sauvegarde bien les filtres locaux");

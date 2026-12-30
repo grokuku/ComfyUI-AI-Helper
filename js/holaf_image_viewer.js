@@ -1052,12 +1052,14 @@ const holafImageViewer = {
     _saveCurrentFilterState() {
         if (!this.panelElements) return;
 
-        const selectedFolders = [...document.querySelectorAll('#holaf-viewer-folders-filter input:checked')].map(cb => cb.id.replace('folder-filter-', ''));
+        // Cases de dossiers LOCAUX rendues dans le panneau (la corbeille, si
+        // elle existe, est un item à part dans ce même conteneur).
+        const folderCheckboxes = [...document.querySelectorAll('#holaf-viewer-folders-filter input[type="checkbox"]')];
+        const selectedFolders = folderCheckboxes.filter(cb => cb.checked).map(cb => cb.id.replace('folder-filter-', ''));
         const selectedFormats = [...document.querySelectorAll('#holaf-viewer-formats-filter input:checked')].map(cb => cb.id.replace('format-filter-', ''));
         const currentFilters = imageViewerState.getState().filters;
 
         const settingsToSave = {
-            folder_filters: selectedFolders,
             format_filters: selectedFormats,
             startDate: UI.elements.dateStart ? UI.elements.dateStart.value : '',
             endDate: UI.elements.dateEnd ? UI.elements.dateEnd.value : '',
@@ -1065,6 +1067,24 @@ const holafImageViewer = {
             prompt_search: currentFilters.prompt_search,
             workflow_search: currentFilters.workflow_search,
         };
+
+        // ANTI-EMPOISONNEMENT : sans aucune case de dossier dans le DOM, la
+        // liste des dossiers n'est pas (encore) connue — 1re ouverture du
+        // panneau (options chargées plus tard), ou source serveur (DOM local
+        // vidé). Relire le DOM écrirait `folder_filters: []` dans config.ini,
+        // ce qui vaut « aucun dossier coché » (galerie VIDE) et non « jamais
+        // choisi » (null → tout affiché) : on ne sauvegarde donc PAS
+        // folder_filters tant que la liste n'est pas rendue.
+        //
+        // Tant que l'utilisateur n'a rien réduit (état « jamais choisi » =
+        // null et toutes les cases cochées), on n'écrit rien non plus : la
+        // sentinelle null survit et les dossiers créés plus tard restent
+        // affichés (une liste explicite figée les masquerait).
+        const allFoldersChecked = folderCheckboxes.length > 0 && folderCheckboxes.every(cb => cb.checked);
+        const keepNeverChosen = currentFilters.folder_filters === null && allFoldersChecked;
+        if (folderCheckboxes.length > 0 && !keepNeverChosen) {
+            settingsToSave.folder_filters = selectedFolders;
+        }
 
         this.saveSettings(settingsToSave);
     },
@@ -1118,10 +1138,16 @@ const holafImageViewer = {
                     const hasSavedFolderFilters = folder_filters !== null;
                     const hasSavedFormatFilters = format_filters !== null;
 
-                    const allFolderData = data.subfolders.filter(f => f.path !== 'trashcan');
-                    const trashData = data.subfolders.find(f => f.path === 'trashcan');
+                    const allFolderData = (data.subfolders || []).filter(f => f.path !== 'trashcan');
+                    const trashData = (data.subfolders || []).find(f => f.path === 'trashcan');
 
                     if (foldersEl) {
+                        // Parité avec la source serveur (image_viewer_ui.js
+                        // #populateRemoteFilterOptions) : sans aucun dossier à
+                        // lister, la colonne ne doit pas rester muette.
+                        if (allFolderData.length === 0 && !trashData) {
+                            foldersEl.innerHTML = `<p class="holaf-viewer-message"><em>${t('iv.noFolders')}</em></p>`;
+                        }
                         allFolderData.forEach(folderData => {
                             const id = folderData.path;
                             const isChecked = !hasSavedFolderFilters || folder_filters.includes(id);
