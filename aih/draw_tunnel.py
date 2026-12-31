@@ -66,6 +66,11 @@ import time
 import uuid
 from typing import NamedTuple
 
+try:  # import à plat (tests) / relatif (package aih)
+    from aih import http_body
+except ImportError:  # pragma: no cover - package aih
+    from .. import http_body  # type: ignore
+
 logger = logging.getLogger("Holaf.DrawTunnel")
 
 # ── Contrat avec AI-Helper (chemins relatifs à ``{api_url}``) ────────────
@@ -419,22 +424,14 @@ async def execute_frame(frame, base_url=None):
             ) as resp:
                 status = int(resp.status)
                 content_type = _clean_header_value(resp.headers.get("Content-Type", ""))
-                declared = resp.content_length
-                if declared is not None and declared > MAX_RESPONSE_BYTES:
-                    logger.info("[AIH draw tunnel] réponse locale trop volumineuse (%d o)",
-                                int(declared))
+                payload = await _read_all_bounded(resp, MAX_RESPONSE_BYTES)
+                if payload is None:
+                    logger.info("[AIH draw tunnel] réponse locale trop volumineuse "
+                                "(plafond de %d o dépassé)", MAX_RESPONSE_BYTES)
                     return result_frame(frame_id, ERROR_STATUS[ERROR_TOO_LARGE], {},
                                         b"", ERROR_TOO_LARGE)
-                payload = bytearray()
-                async for chunk in resp.content.iter_chunked(64 * 1024):
-                    payload.extend(chunk)
-                    if len(payload) > MAX_RESPONSE_BYTES:
-                        logger.info("[AIH draw tunnel] réponse locale tronquée : "
-                                    "plafond de %d o dépassé", MAX_RESPONSE_BYTES)
-                        return result_frame(frame_id, ERROR_STATUS[ERROR_TOO_LARGE], {},
-                                            b"", ERROR_TOO_LARGE)
                 headers = {"Content-Type": content_type} if content_type else {}
-                return result_frame(frame_id, status, headers, bytes(payload), None)
+                return result_frame(frame_id, status, headers, payload, None)
     except asyncio.TimeoutError:
         logger.info("[AIH draw tunnel] requête locale expirée (délai %d ms)",
                     request_["deadline_ms"])
@@ -463,6 +460,27 @@ def backoff_delay(attempt):
 
 
 # ── La boucle de long-poll (UN seul poll à la fois) ──────────────────────
+
+
+async def _read_all_bounded(resp, limit):
+    """Lit TOUT le corps d'une réponse HTTP, borné à ``limit`` octets.
+
+    ⚠️ ``StreamReader.read(n)`` ne rend QUE ce qui est déjà en tampon : sur une
+    réponse de plusieurs Mio (une frame de poll qui porte un dessin en base64),
+    il rend le premier morceau (~64–128 Kio) et le JSON est tronqué — la frame
+    était alors jetée en silence, le relais attendait son résultat jusqu'au
+    délai (504 ``tunnel_timeout``). On consomme donc le flux par morceaux
+    jusqu'à EOF, en refusant dès que la borne est dépassée.
+
+    L'implémentation est PARTAGÉE (:func:`aih.http_body.read_body_bounded`) avec
+    les corps de requête de ``aih/mcp_canvas.py`` et ``aih/mcp_gateway.py``.
+
+    Returns:
+        bytes | None: le corps complet, ou ``None`` s'il dépasse ``limit``
+        (``Content-Length`` annoncé trop grand, ou compteur dépassé en cours
+        de lecture).
+    """
+    return await http_body.read_body_bounded(resp, limit)
 
 
 class DrawTunnel:
@@ -641,14 +659,15 @@ class DrawTunnel:
                 status = int(resp.status)
                 if status != 200:
                     return status, None
-                raw = await resp.content.read(MAX_FRAME_BYTES + 1)
-                if len(raw) > MAX_FRAME_BYTES:
+                raw = await _read_all_bounded(resp, MAX_FRAME_BYTES)
+                if raw is None:
                     logger.info("[AIH draw tunnel] frame de poll trop volumineuse "
                                 "(> %d o)", MAX_FRAME_BYTES)
                     return 200, None
                 try:
                     frame = json.loads(raw.decode("utf-8"))
                 except Exception:
+                    logger.info("[AIH draw tunnel] frame de poll illisible")
                     return 200, None
                 return 200, (frame if isinstance(frame, dict) else None)
 

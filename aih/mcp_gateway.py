@@ -88,6 +88,11 @@ import time
 
 from aiohttp import web
 
+try:  # import à plat (tests) / relatif (package aih)
+    from aih import http_body
+except ImportError:  # pragma: no cover - package aih
+    from .. import http_body  # type: ignore
+
 # ── Constantes de protocole ─────────────────────────────────────────────
 
 # Version la plus récente que ce serveur implémente (MCP 2025-06-18).
@@ -1029,7 +1034,10 @@ def enregistrer_routes(r):
             noter_client(identite)
 
             try:
-                corps = await request.content.read(MAX_CORPS_OCTETS + 1)
+                # Lecture COMPLÈTE bornée : ``StreamReader.read(n)`` ne rend que
+                # le premier tampon (~128 Kio) et tronquerait un message
+                # JSON-RPC volumineux (gros appel d'outil) — JSON illisible.
+                corps = await http_body.read_body_bounded(request, MAX_CORPS_OCTETS)
             except Exception:
                 statut_log = 400
                 return web.json_response(
@@ -1037,7 +1045,7 @@ def enregistrer_routes(r):
                      "error": {"code": ERREUR_PARSE, "message": "corps illisible"}},
                     status=400,
                 )
-            if len(corps or b"") > MAX_CORPS_OCTETS:
+            if corps is None:
                 statut_log = 413
                 return web.json_response(
                     {"jsonrpc": "2.0", "id": None,

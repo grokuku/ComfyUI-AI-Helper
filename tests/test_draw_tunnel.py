@@ -26,8 +26,10 @@ import base64
 import json
 import logging
 import os
+import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -520,12 +522,18 @@ class _Relay:
         return web.json_response({"ok": True})
 
 
-def _run_loop(relay, calls, scenario, wait=DT.POLL_WAIT_S, grace=0.3):
-    """Monte le faux relais + le serveur local, puis joue ``scenario``."""
+def _run_loop(relay, calls, scenario, wait=DT.POLL_WAIT_S, grace=0.3,
+              pack_app=None):
+    """Monte le faux relais + le serveur local, puis joue ``scenario``.
+
+    ``pack_app`` remplace le serveur local par défaut (tests qui veulent un
+    serveur local qui PARSE réellement le corps, comme la route d'upload).
+    """
 
     async def runner():
         relay_client = TestClient(TestServer(relay.app()))
-        pack_client = TestClient(TestServer(_pack_app(calls)))
+        pack_client = TestClient(TestServer(
+            _pack_app(calls) if pack_app is None else pack_app))
         await relay_client.start_server()
         await pack_client.start_server()
         previous_base = DT.loopback_base
@@ -867,6 +875,180 @@ class TestTunnelDiagnosis:
         vides = asyncio.run(scenario())
         assert all(state == {"running": False, "reason": DT.REASON_NO_LOOPBACK}
                    for state in vides)
+
+
+# ══════════════════ 3 bis. Envoi d'un dessin par le tunnel ══════════════
+
+
+def _png_bytes(size):
+    """PNG VALIDE de ``size`` octets environ (bourrage dans un chunk ``tEXt``)."""
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * 8 for _ in range(8))
+    out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw))
+    reste = max(0, int(size) - len(out) - 1024)
+    while reste > 0:
+        n = min(reste, 900000)
+        out += chunk(b"tEXt", b"pad\x00" + b"x" * n)
+        reste -= n
+    return out + chunk(b"IEND", b"")
+
+
+def _multipart_body(data, boundary="----AIHFormBoundary0123456789abcd"):
+    """Corps multipart tel que l'app l'envoie (champ ``data`` + réglages)."""
+    morceaux = [
+        ("--" + boundary + "\r\n").encode(),
+        b'Content-Disposition: form-data; name="data"; filename="drawing.png"\r\n',
+        b"Content-Type: image/png\r\n\r\n",
+        data,
+        b"\r\n",
+    ]
+    for nom, valeur in (("model_type", "SDXL"), ("megapixels", "2.5")):
+        morceaux.append(("--" + boundary + "\r\n").encode())
+        morceaux.append((
+            f'Content-Disposition: form-data; name="{nom}"\r\n\r\n{valeur}\r\n'
+        ).encode())
+    morceaux.append(("--" + boundary + "--\r\n").encode())
+    return b"".join(morceaux), "multipart/form-data; boundary=" + boundary
+
+
+def _upload_pack_app(calls):
+    """Serveur local qui PARSE le multipart comme la route d'upload du pack."""
+    app = web.Application()
+
+    async def draw_post(request):
+        content_type = request.headers.get("Content-Type") or ""
+        if not (request.content_type or "").lower().startswith("multipart/"):
+            return web.json_response({"error": "multipart/form-data attendu"}, status=400)
+        reader = await request.multipart()
+        payload = bytearray()
+        fields = {}
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "data":
+                while True:
+                    chunk = await part.read_chunk(64 * 1024)
+                    if not chunk:
+                        break
+                    payload.extend(chunk)
+            else:
+                raw = bytearray()
+                while True:
+                    chunk = await part.read_chunk(1024)
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+                fields[part.name] = raw.decode("utf-8", "replace").strip()
+        calls.append({"method": request.method, "path": request.path,
+                      "content_type": content_type, "size": len(payload),
+                      "fields": fields})
+        return web.json_response({"name": "img_a.png", "rev": 1, "uploads": 1,
+                                  "size": len(payload)})
+
+    app.router.add_post("/aih/draw/{token}", draw_post)
+    return app
+
+
+class TestUploadThroughTheTunnel:
+    def test_a_large_upload_frame_is_read_whole_and_executed(self):
+        """RÉGRESSION : la frame de poll d'un ENVOI fait plusieurs Mio.
+
+        ``StreamReader.read(n)`` ne rend que ce qui est DÉJÀ en tampon : la
+        frame (2,8 Mio de JSON pour un PNG de 2 Mio) était tronquée, le JSON
+        illisible, la frame jetée en SILENCE — le relais attendait alors son
+        résultat jusqu'au délai (504 ``tunnel_timeout`` sur l'ENVOI, alors que
+        l'OUVERTURE marchait : sa frame de poll tient en un paquet).
+        """
+        relay = _Relay()
+        calls = []
+        png = _png_bytes(2 * 1024 * 1024)
+        corps, content_type = _multipart_body(png)
+
+        async def scenario(tunnel, relay_, calls_):
+            token = _new_session()
+            relay_.responses = [
+                (200, _frame("POST", path="/aih/draw/" + token, body=corps,
+                             headers={"Content-Type": content_type})),
+                (204, None),
+            ]
+            depart = time.monotonic()
+            tunnel.session_started(token)
+            got = await _wait_for(lambda: len(relay_.result_frames) >= 1, timeout=10.0)
+            duree = time.monotonic() - depart
+            await tunnel.stop()
+            return got, duree, token
+
+        got, duree, token = _run_loop(relay, calls, scenario, grace=0.3,
+                                      pack_app=_upload_pack_app(calls))
+        assert got is True, "la frame d'envoi doit être exécutée et son résultat déposé"
+        assert duree < 5.0, f"l'envoi par le tunnel a pris {duree:.1f} s"
+        # Le corps arrive ENTIER, avec le Content-Type (frontière comprise) :
+        # le multipart est donc réellement parsable sur la boucle locale.
+        assert calls == [{"method": "POST", "path": "/aih/draw/" + token,
+                          "content_type": content_type, "size": len(png),
+                          "fields": {"model_type": "SDXL", "megapixels": "2.5"}}]
+        frame = relay.result_frames[0]
+        assert frame["error"] is None and frame["status"] == 200
+        assert json.loads(base64.b64decode(frame["body_b64"]))["size"] == len(png)
+        # Un seul poll a servi la frame : aucun re-poll en aveugle.
+        assert len(relay.polls) <= 2
+
+
+class TestPollBodyRead:
+    """Lecture du CORPS de la réponse du poll (helper ``_read_all_bounded``)."""
+
+    def test_a_multi_chunk_response_is_read_whole(self):
+        payload = {"v": 1, "id": "11111111-2222-3333-4444-555555555555",
+                   "body_b64": "A" * (2 * 1024 * 1024)}
+
+        async def scenario():
+            app = web.Application()
+            async def big(_request):
+                return web.json_response(payload)
+
+            app.router.add_get("/big", big)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                async with client.get("/big") as resp:
+                    return await DT._read_all_bounded(resp, DT.MAX_FRAME_BYTES)
+            finally:
+                await client.close()
+
+        brut = asyncio.run(scenario())
+        assert brut is not None
+        assert json.loads(brut.decode("utf-8")) == payload
+
+    def test_a_body_beyond_the_cap_is_refused(self):
+        async def scenario(limit):
+            app = web.Application()
+
+            async def big(request):
+                resp = web.StreamResponse()
+                resp.enable_chunked_encoding()
+                await resp.prepare(request)
+                for _ in range(8):
+                    await resp.write(b"x" * (32 * 1024))
+                await resp.write_eof()
+                return resp
+
+            app.router.add_get("/big", big)
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            try:
+                async with client.get("/big") as resp:
+                    return await DT._read_all_bounded(resp, limit)
+            finally:
+                await client.close()
+
+        assert asyncio.run(scenario(4096)) is None
+        assert len(asyncio.run(scenario(1024 * 1024))) == 8 * 32 * 1024
 
 
 # ══════════════════ 4. Repli progressif (fonction pure) ═════════════════

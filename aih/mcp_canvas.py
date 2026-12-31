@@ -49,9 +49,11 @@ import threading
 import time
 
 try:  # import à plat (tests) / relatif (package aih)
+    from aih import http_body
     from aih import mcp_comfy
     from aih import mcp_graph
 except ImportError:  # pragma: no cover - package aih
+    from .. import http_body  # type: ignore
     from .. import mcp_comfy  # type: ignore
     from .. import mcp_graph  # type: ignore
 
@@ -525,10 +527,12 @@ def enregistrer_routes(r):
     async def aih_mcp_canvas_route(request):
         """Publie l'état du canvas ouvert et renvoie les ordres en attente."""
         try:
-            corps = await request.content.read(MAX_CORPS_OCTETS + 1)
+            # Lecture COMPLÈTE bornée : ``StreamReader.read(n)`` ne rend que le
+            # premier tampon (~128 Kio) et tronquerait un graphe volumineux.
+            corps = await http_body.read_body_bounded(request, MAX_CORPS_OCTETS)
         except Exception:
             return web.json_response({"error": "corps illisible"}, status=400)
-        if len(corps or b"") > MAX_CORPS_OCTETS:
+        if corps is None:
             return web.json_response(
                 {"error": "corps trop volumineux (plafond %d octets)" % MAX_CORPS_OCTETS},
                 status=413,
@@ -562,10 +566,10 @@ def enregistrer_routes(r):
     async def aih_mcp_canvas_resultat_route(request):
         """Reçoit le résultat d'un ordre exécuté par la page."""
         try:
-            corps = await request.content.read(MAX_CORPS_OCTETS + 1)
+            corps = await http_body.read_body_bounded(request, MAX_CORPS_OCTETS)
         except Exception:
             return web.json_response({"error": "corps illisible"}, status=400)
-        if len(corps or b"") > MAX_CORPS_OCTETS:
+        if corps is None:
             return web.json_response(
                 {"error": "corps trop volumineux (plafond %d octets)" % MAX_CORPS_OCTETS},
                 status=413,

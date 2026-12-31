@@ -457,6 +457,50 @@ def test_corps_trop_volumineux_refuse_413(env, monkeypatch):
     assert "trop volumineux" in corps["error"]
 
 
+def test_corps_au_dela_de_la_borne_refuse_413(env, monkeypatch):
+    """Borne dépassée par un corps de PLUSIEURS tampons (compteur, pas annonce)."""
+    monkeypatch.setattr(env.canvas, "MAX_CORPS_OCTETS", 256 * 1024)
+    graphe = _graphe_volumineux("a" * (300 * 1024))
+    statut, corps = _publier(env, workflow=graphe)
+    assert statut == 413
+    assert "trop volumineux" in corps["error"]
+
+
+#: Un corps plus gros que le premier tampon d'un ``StreamReader`` (~64–128 Kio).
+GROS_CORPS = (300 * 1024, 1024 * 1024)
+
+
+def _graphe_volumineux(texte):
+    """Graphe OUVERT dont la sérialisation dépasse la taille de ``texte``."""
+    graphe = workflow_ouvert()
+    graphe["nodes"][0]["widgets_values"] = [texte]
+    return graphe
+
+
+@pytest.mark.parametrize("taille", GROS_CORPS)
+def test_corps_volumineux_est_lu_en_entier(env, taille):
+    """RÉGRESSION : ``request.content.read(MAX+1)`` tronquait le corps au-delà
+    du premier tampon (JSON illisible ⇒ 400 « corps JSON invalide »)."""
+    graphe = _graphe_volumineux("g" * taille)
+    attendu = len(json.dumps(graphe, ensure_ascii=False))
+    assert attendu > taille
+
+    statut, corps = _publier(env, workflow=graphe)
+    assert statut == 200 and corps["ok"] is True, corps
+    # Le graphe est arrivé ENTIER : sa taille sérialisée le prouve.
+    assert env.canvas.etat_courant()["octets"] == attendu
+    assert env.canvas.etat_courant()["workflow"] == graphe
+
+
+def test_resultat_d_ordre_volumineux_est_lu_en_entier(env):
+    """Même correction sur ``POST /aih/mcp/canvas/resultat``."""
+    charge = {"id": "ordre-inexistant", "ok": True,
+              "donnees": {"graphe": "r" * (300 * 1024)}}
+    statut, corps = _post_json(env, "/aih/mcp/canvas/resultat", charge)
+    assert statut == 200 and corps["ok"] is True, corps
+    assert corps["known"] is False
+
+
 def test_publication_invalide_refusee_400(env):
     statut, corps = _post_json(env, "/aih/mcp/canvas", {"workflow": "pas un objet"})
     assert statut == 400

@@ -762,6 +762,52 @@ def test_corps_borne(actif, mcp_app, monkeypatch):
     assert "trop volumineux" in texte
 
 
+def test_corps_borne_au_dela_du_premier_tampon_refuse_413(actif, mcp_app, monkeypatch):
+    """Corps de PLUSIEURS tampons au-delà du plafond ⇒ 413 (jamais tronqué)."""
+    monkeypatch.setattr(actif.gateway, "MAX_CORPS_OCTETS", 256 * 1024)
+    gros = _message_volumineux(300 * 1024)
+    assert len(gros) > 256 * 1024
+
+    async def scenario(client):
+        async with client.post("/mcp", data=gros, headers=_auth(actif.jeton)) as reponse:
+            return reponse.status, await reponse.text()
+
+    statut, texte = _executer(mcp_app, scenario)
+    assert statut == 413
+    assert "trop volumineux" in texte
+
+
+#: Tailles d'un corps PLUS GROS que le premier tampon d'un ``StreamReader``.
+GROS_CORPS = (300 * 1024, 1024 * 1024)
+
+
+def _message_volumineux(taille):
+    """Message JSON-RPC valide dont le corps sérialisé dépasse ``taille``."""
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping",
+                       "params": {"gros": "p" * taille}}, ensure_ascii=False).encode("utf-8")
+
+
+@pytest.mark.parametrize("taille", GROS_CORPS)
+def test_corps_volumineux_est_lu_en_entier(actif, mcp_app, monkeypatch, taille):
+    """RÉGRESSION : ``request.content.read(MAX+1)`` tronquait le message au-delà
+    du premier tampon — JSON illisible ⇒ -32700 « corps illisible » au lieu du
+    résultat. Le message doit être traité EN ENTIER."""
+    # Le plafond par défaut (1 Mio) est trop juste pour le cas 1 Mio : on le
+    # relève pour que ce test mesure la LECTURE, pas la borne.
+    monkeypatch.setattr(actif.gateway, "MAX_CORPS_OCTETS", 8 * 1024 * 1024)
+    gros = _message_volumineux(taille)
+    assert len(gros) > taille
+
+    async def scenario(client):
+        async with client.post("/mcp", data=gros, headers=_auth(actif.jeton)) as reponse:
+            texte = await reponse.text()
+            return reponse.status, (json.loads(texte) if texte.strip() else None)
+
+    statut, corps = _executer(mcp_app, scenario)
+    assert statut == 200, corps
+    assert corps["result"] == {}
+
+
 def test_service_sans_etat_ignore_session_id(actif, mcp_app):
     """Serveur SANS ÉTAT : ``Mcp-Session-Id`` est ignoré, jamais exigé."""
     async def scenario(client):
