@@ -39,8 +39,9 @@ Règles (verrouillées par ``tests/test_draw_tunnel.py``) :
   2. **aucun en-tête arbitraire** : seul ``Content-Type`` est repris de la
      frame (jamais ``Authorization``, ``Cookie``…) et aucun en-tête de la
      réponse locale n'est relayé hors ``Content-Type`` ;
-  3. **bornes** : corps de requête ≤ 16 Mio (chaîne base64), corps de réponse
-     ≤ 8 Mio, frame de poll ≤ 24 Mio, échéance locale 1…60 s ;
+  3. **bornes** : corps de requête ≤ 12 Mio binaires (16 Mio de base64 dans la
+     frame), corps de réponse ≤ 8 Mio, frame de poll ≤ 24 Mio, échéance locale
+     1…60 s ;
   4. **aucun secret dans les logs** : ni la clé API, ni le jeton de session, ni
      le corps des frames — seulement des types d'erreur et des codes HTTP ;
   5. **cycle de vie** : la boucle démarre au ``POST /aih/draw-session``, vit
@@ -88,6 +89,31 @@ IDLE_S = 0.1
 #: Grâce : la boucle survit ``GRACE_S`` secondes à la disparition de la
 #: dernière session (le temps qu'une session revienne ou qu'un envoi finisse).
 GRACE_S = 60.0
+
+# ── Motifs pour lesquels le tunnel NE TOURNE PAS (valeurs STABLES) ────────
+#: Serveur local ComfyUI inconnu (``PromptServer.instance`` absent) : il n'y a
+#: personne à servir sur la boucle locale.
+REASON_NO_LOOPBACK = "no_loopback"
+#: URL du serveur AI-Helper absente des credentials du pack.
+REASON_NO_SERVER = "no_server"
+#: Clé API AI-Helper absente (ou masquée) dans les credentials du pack.
+REASON_NO_API_KEY = "no_api_key"
+#: Clé API refusée par AI-Helper (401/403) : la boucle s'est arrêtée.
+REASON_API_REFUSED = "api_refused"
+#: Plus aucune session de dessin ouverte (la boucle s'est éteinte après la grâce).
+REASON_IDLE = "idle"
+#: Aucune boucle d'événements disponible pour créer la tâche.
+REASON_NO_LOOP = "no_loop"
+
+#: Explication HUMAINE de chaque motif (journal du pack uniquement).
+BLOCKER_HELP = {
+    REASON_NO_LOOPBACK: "serveur local ComfyUI introuvable",
+    REASON_NO_SERVER: "URL du serveur AI-Helper non configurée (Paramètres ▸ AIH · Compte)",
+    REASON_NO_API_KEY: "clé API AI-Helper absente (Paramètres ▸ AIH · Compte)",
+    REASON_API_REFUSED: "clé API refusée par AI-Helper",
+    REASON_IDLE: "plus aucune session de dessin",
+    REASON_NO_LOOP: "aucune boucle d'événements",
+}
 #: Échelle de repli (secondes) sur erreur réseau / 5xx, plafonnée au dernier.
 BACKOFF_SECONDS = (1.0, 2.0, 5.0, 10.0, 30.0)
 #: Jitter relatif ajouté au repli (0..25 %) pour désynchroniser les packs.
@@ -100,10 +126,12 @@ MAX_DEADLINE_MS = 60000
 
 #: Plafond du corps de RÉPONSE locale encodé dans la frame de résultat.
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-#: Plafond du corps de REQUÊTE (chaîne base64 telle que reçue dans la frame).
-MAX_BODY_B64_CHARS = 16 * 1024 * 1024
-#: Plafond du corps de requête DÉCODÉ (défensif : la borne base64 suffit).
-MAX_REQUEST_BYTES = 16 * 1024 * 1024
+#: Plafond du corps de REQUÊTE, exprimé en OCTETS DÉCODÉS (12 Mio binaires =
+#: 16 Mio de base64 dans la frame) — SOURCE UNIQUE de la borne.
+MAX_REQUEST_BYTES = 12 * 1024 * 1024
+#: Plafond de la chaîne base64 reçue dans la frame, DÉDUIT de
+#: :data:`MAX_REQUEST_BYTES` (garde-fou de lecture : on refuse AVANT de décoder).
+MAX_BODY_B64_CHARS = ((MAX_REQUEST_BYTES + 2) // 3) * 4
 #: Plafond d'une frame de poll lue dans la réponse d'AI-Helper.
 MAX_FRAME_BYTES = 24 * 1024 * 1024
 #: Plafond d'une valeur de query (les réglages de résolution tiennent en 8 car.).
@@ -134,8 +162,6 @@ TOKEN_PATTERN = r"[A-Za-z0-9_-]{22}"
 SIZE_PARAMS = (
     "model_type", "use_hd", "megapixels", "multiple_of", "aspect_ratio", "orientation",
 )
-#: Langues acceptées par le relais du QR (``?l=`` dans l'URL du QR).
-LANGS = ("fr", "en")
 
 #: ``(méthode, motif de chemin, clés de query autorisées)``.
 #:
@@ -267,8 +293,6 @@ def check_frame(frame):
         if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
             return Verdict(None, ERROR_DENIED, "valeur de query invalide")
         query[key] = value
-    if "l" in query and query["l"] not in LANGS:
-        return Verdict(None, ERROR_DENIED, "langue hors liste blanche")
 
     # ── en-têtes : Content-Type SEUL (jamais Authorization/Cookie) ───────
     raw_headers = frame.get("headers")
@@ -285,7 +309,7 @@ def check_frame(frame):
             return Verdict(None, ERROR_DENIED, "en-tête invalide")
         headers["Content-Type"] = cleaned
 
-    # ── corps : base64 borné (16 Mio de base64) ───────────────────────────
+    # ── corps : borné en OCTETS DÉCODÉS (12 Mio binaires = 16 Mio de base64) ──
     raw_body = frame.get("body_b64")
     body = b""
     if raw_body not in (None, ""):
@@ -458,18 +482,48 @@ class DrawTunnel:
         self._sessions = set()
         self._stop_event = None
         self._stopping = False
+        self._reason = ""
+
+    # ── Diagnostic (état PUBLIC, aucun secret) ───────────────────────────
+
+    def status(self):
+        """État PUBLIC du tunnel : ``{running, reason}`` (jamais un secret).
+
+        ``reason`` dit POURQUOI la boucle ne tourne pas (``no_loopback``,
+        ``no_api_key``, ``no_server``, ``api_refused``, ``idle``…), ou ``""``
+        quand elle tourne. Sans ce motif, un tunnel qui ne démarre pas est
+        totalement SILENCIEUX : la node et AI-Helper ne peuvent que constater
+        l'absence de réponse (et répondre un 504 incompréhensible).
+        """
+        running = self.is_running()
+        return {"running": running, "reason": "" if running else self._reason}
 
     # ── Cycle de vie (appelé par les routes : JAMAIS bloquant) ───────────
 
     def session_started(self, token):
-        """Une session vient d'être créée : (re)démarre la boucle si besoin."""
+        """Une session vient d'être créée : (re)démarre la boucle si besoin.
+
+        Appelable même si une tâche précédente s'est arrêtée (erreur, 401/403,
+        plus de session) : une tâche morte est recréée, une tâche vivante est
+        laissée telle quelle (« un seul poll à la fois »).
+
+        Returns:
+            dict: :meth:`status` — ``{running, reason}`` (le motif est renseigné
+            quand la boucle n'a PAS pu démarrer).
+        """
         token_text = str(token or "").strip()
         if token_text:
             self._sessions.add(token_text)
         self._stopping = False
-        if not self._can_start():
-            return
+        blocker = self._start_blocker()
+        if blocker:
+            self._reason = blocker
+            logger.warning(
+                "[AIH draw tunnel] tunnel NON démarré (%s) : %s",
+                blocker, BLOCKER_HELP.get(blocker, "condition manquante"))
+            return self.status()
         self._ensure_task()
+        return self.status()
 
     def session_released(self, token):
         """La session est jetée : la boucle s'éteindra après la grâce."""
@@ -497,29 +551,44 @@ class DrawTunnel:
         except (asyncio.CancelledError, Exception):
             pass
 
-    def _can_start(self):
-        """Y a-t-il un serveur local ET des credentials utilisables ?"""
+    def _start_blocker(self):
+        """Motif qui EMPÊCHE la boucle de démarrer, ou ``""`` s'il n'y en a pas."""
         if not loopback_base():
-            return False
+            return REASON_NO_LOOPBACK
         try:
             from aih import draw_relay
 
             api_url, api_key = draw_relay.api_credentials()
         except Exception:  # pragma: no cover - défense
-            return False
-        return bool(api_url and api_key)
+            return REASON_NO_SERVER
+        if not api_url:
+            return REASON_NO_SERVER
+        if not api_key:
+            return REASON_NO_API_KEY
+        return ""
+
+    def _can_start(self):
+        """Y a-t-il un serveur local ET des credentials utilisables ?"""
+        return not self._start_blocker()
 
     def _ensure_task(self):
-        """Crée la tâche de la boucle si elle ne tourne pas déjà."""
+        """Crée la tâche de la boucle si elle ne tourne pas déjà.
+
+        Returns:
+            bool: ``True`` si une tâche tourne (créée ou déjà là).
+        """
         if self.is_running():
-            return
+            return True
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            return  # hors boucle d'événements : rien à démarrer
+            self._reason = REASON_NO_LOOP
+            return False  # hors boucle d'événements : rien à démarrer
         self._stopping = False
         self._stop_event = asyncio.Event()
         self._task = loop.create_task(self._loop())
+        self._reason = ""
+        return True
 
     # ── Session vivante ? ────────────────────────────────────────────────
 
@@ -622,15 +691,21 @@ class DrawTunnel:
                         idle_since = now
                     if now - idle_since >= self._grace:
                         logger.info("[AIH draw tunnel] plus aucune session : tunnel arrêté")
+                        self._reason = REASON_IDLE
                         break
 
                 api_url, api_key = draw_relay.api_credentials()
                 if not api_url or not api_key:
-                    logger.info("[AIH draw tunnel] arrêt : credentials AI-Helper absents")
+                    logger.warning(
+                        "[AIH draw tunnel] arrêt : %s",
+                        "URL du serveur AI-Helper absente" if not api_url
+                        else "clé API AI-Helper absente")
+                    self._reason = REASON_NO_SERVER if not api_url else REASON_NO_API_KEY
                     break
                 base = loopback_base()
                 if not base:
-                    logger.info("[AIH draw tunnel] arrêt : serveur local inconnu")
+                    logger.warning("[AIH draw tunnel] arrêt : serveur local inconnu")
+                    self._reason = REASON_NO_LOOPBACK
                     break
 
                 try:
@@ -649,6 +724,7 @@ class DrawTunnel:
                     logger.warning(
                         "[AIH draw tunnel] clé API refusée par AI-Helper (HTTP %s) : "
                         "tunnel arrêté", status)
+                    self._reason = REASON_API_REFUSED
                     break
                 if status == 204:
                     attempt = 0
@@ -671,13 +747,19 @@ class DrawTunnel:
                 except PermissionError:
                     logger.warning("[AIH draw tunnel] clé API refusée pour le résultat : "
                                    "tunnel arrêté")
+                    self._reason = REASON_API_REFUSED
                     break
                 except Exception as exc:
                     logger.info("[AIH draw tunnel] résultat non transmis (%s)",
                                 type(exc).__name__)
         finally:
-            self._task = None
-            self._stop_event = None
+            # Ne remet à zéro QUE notre propre tâche : une nouvelle session a pu
+            # (re)démarrer une boucle pendant l'arrêt de celle-ci — écraser
+            # ``_task`` alors ferait croire que rien ne tourne et lancerait un
+            # SECOND poll concurrent.
+            if self._task is asyncio.current_task():
+                self._task = None
+                self._stop_event = None
 
 
 #: Tunnel du process (piloté par les routes ``phone-draw``).
@@ -685,8 +767,13 @@ TUNNEL = DrawTunnel()
 
 
 def session_started(token):
-    """Raccourci : la session ``token`` vient d'être créée (jamais bloquant)."""
-    TUNNEL.session_started(token)
+    """Raccourci : la session ``token`` vient d'être créée (jamais bloquant).
+
+    Returns:
+        dict: :meth:`DrawTunnel.status` — ``{running, reason}`` (le motif est
+        renseigné quand la boucle n'a PAS pu démarrer).
+    """
+    return TUNNEL.session_started(token)
 
 
 def session_released(token):

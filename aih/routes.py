@@ -3282,12 +3282,13 @@ def _register_phone_draw_group(r):
 
       * ``POST   /aih/draw-session``        → crée la session éphémère
         (``{name?, mode?, settings?, w?, h?}`` → ``{token, ttl, relay_registered,
-        relay_base, relay_error, seed, ...}``), ASSOCIE à la session l'image
-        courante de la node (``seed`` : le fichier ``image_file`` existe déjà →
-        l'app le retouchera au lieu de partir d'un canvas vierge), ENREGISTRE
-        le jeton auprès du relais AI-Helper (``aih/draw_relay.py``,
-        best-effort) et DÉMARRE le TUNNEL INVERSE (``aih/draw_tunnel.py`` :
-        long-poll sortant vers AI-Helper, best-effort, jamais bloquant) ;
+        relay_base, relay_error, tunnel, seed, ...}``), ASSOCIE à la session
+        l'image courante de la node (``seed`` : le fichier ``image_file`` existe
+        déjà → l'app le retouchera au lieu de partir d'un canvas vierge),
+        DÉMARRE le TUNNEL INVERSE (``aih/draw_tunnel.py`` : long-poll sortant
+        vers AI-Helper, best-effort, jamais bloquant) ET ENREGISTRE le jeton
+        auprès du relais AI-Helper (``aih/draw_relay.py``, best-effort) en
+        DÉCLARANT l'état du tunnel (``tunnel_ready``/``tunnel_reason``) ;
       * ``GET    /aih/draw-session/{token}`` → état pour le polling de la node
         (``pending`` / ``connected`` / ``expired``) + ``uploads`` (nombre
         d'images déjà reçues) + la cible et les settings — LECTURE SEULE, sans
@@ -3381,6 +3382,15 @@ def _register_phone_draw_group(r):
             name=name, width=width, height=height, mode=mode, settings=settings,
             seed=seed,
         )
+        # TUNNEL INVERSE : la boucle de long-poll sortante vers AI-Helper
+        # démarre AVANT l'enregistrement du jeton (le registre auprès du relais
+        # DÉCLARE ensuite si le tunnel a pu être ouvert). BEST-EFFORT et JAMAIS
+        # bloquant : simple création de tâche, aucune exception propagée.
+        tunnel_state = {"running": False, "reason": ""}
+        try:
+            tunnel_state = draw_tunnel.session_started(record["token"]) or tunnel_state
+        except Exception:
+            logging.warning("[AIH-PhoneDraw] tunnel inverse non démarré (erreur interne)")
         # Enregistrement auprès du RELAIS AI-Helper (config PAR UTILISATEUR) :
         # le jeton est associé au propriétaire du pack, ce qui permet au relais
         # public ``/api/comfy/draw/{jeton}`` de savoir quel pack appeler sans
@@ -3391,7 +3401,7 @@ def _register_phone_draw_group(r):
         relay_error = None
         try:
             report = await draw_relay.register_draw_link_report(
-                record["token"], record["expires"]
+                record["token"], record["expires"], tunnel=tunnel_state
             )
             relay_registered = bool(report.get("ok"))
             if not relay_registered:
@@ -3407,14 +3417,6 @@ def _register_phone_draw_group(r):
             logging.exception("[AIH-PhoneDraw] enregistrement auprès du relais impossible")
             relay_registered = False
             relay_error = {"code": draw_relay.FAIL_REFUSED, "status": 0, "reason": ""}
-        # TUNNEL INVERSE : la boucle de long-poll sortante vers AI-Helper
-        # démarre avec la session (le dessin marche alors même qu'AI-Helper ne
-        # peut pas joindre le pack). BEST-EFFORT et JAMAIS bloquant : simple
-        # création de tâche, aucune attente, aucune exception propagée.
-        try:
-            draw_tunnel.session_started(record["token"])
-        except Exception:
-            logging.info("[AIH-PhoneDraw] démarrage du tunnel ignoré")
         return web.json_response(
             {
                 "token": record["token"],
@@ -3437,6 +3439,11 @@ def _register_phone_draw_group(r):
                 # ``null`` quand l'enregistrement a réussi ; sinon
                 # ``{code, status, reason}`` (voir ``aih/draw_relay.py``).
                 "relay_error": relay_error,
+                # ÉTAT DU TUNNEL INVERSE (vue publique, aucun secret) :
+                # ``{running, reason}``. ``reason`` dit pourquoi la boucle de
+                # long-poll n'a pas démarré (``no_api_key``, ``no_loopback``…)
+                # — sans lui, un tunnel muet serait totalement silencieux.
+                "tunnel": tunnel_state,
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -3682,9 +3689,10 @@ def _register_phone_draw_group(r):
 def _register_draw_config_group(r):
     """GET /aih/draw-config — base URL du QR de dessin (AIHImageCanvas).
 
-    La page de dessin (``GET /aih/draw/{jeton}``) est servie par le pack, donc
-    sur l'origine de ComfyUI — derrière Authentik, injoignable d'un téléphone en
-    4G. Un RELAIS AI-Helper existe (``GET {AI-Helper}/api/comfy/draw/{jeton}``) :
+    Le pack ne sert PLUS de page de dessin : c'est l'application native
+    (``AI-Helper-Companion``) qui ouvre le lien du QR. Derrière Authentik,
+    l'origine de ComfyUI est injoignable d'un téléphone en 4G : un RELAIS
+    AI-Helper existe (``GET {AI-Helper}/api/comfy/draw/{jeton}``) :
     il ne demande aucun compte, le jeton de session est la capacité.
 
     La base du QR est donc l'URL du serveur AI-Helper **déjà configurée** pour la

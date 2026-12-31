@@ -651,7 +651,6 @@ import "./aih_i18n.js";
         "pc.qrUnavailable": "Brique QR indisponible (vendor/holaf).",
         "pc.shortCode": "Code : {code}",
         "pc.expiresIn": "Connexion possible encore {time}",
-        "pc.expiredShort": "Connexion impossible",
         "pc.expired": "Session expirée : relancez « Dessiner sur le téléphone ».",
         "pc.phoneConnected": "Téléphone connecté : dessinez puis envoyez le dessin.",
         "pc.sessionGone": "Session de dessin introuvable : relancez le QR code.",
@@ -670,6 +669,7 @@ import "./aih_i18n.js";
         "pc.localLinkUnauthorized": "Lien direct sur ce pack : le relais AI-Helper refuse la clé API du pack ({detail}). Régénérez la clé dans Paramètres ▸ AIH · Compte, ressaisissez-la, puis relancez le QR.",
         "pc.localLinkUnreachable": "Lien direct sur ce pack : le relais AI-Helper est injoignable depuis le pack (réseau ou délai dépassé). Vérifiez l'URL du serveur dans Paramètres ▸ AIH · Compte.",
         "pc.localLinkRelayError": "Lien direct sur ce pack : l'enregistrement auprès du relais AI-Helper a échoué ({detail}).",
+        "pc.tunnelNotStarted": "Tunnel AI-Helper non ouvert par le pack ({reason}) : le téléphone ne pourra pas dessiner par le relais. Renseignez l'URL du serveur et la clé API dans Paramètres ▸ AIH · Compte, vérifiez que ComfyUI tourne, puis relancez le QR code.",
 
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "Terminal AIH",
@@ -2466,7 +2466,6 @@ import "./aih_i18n.js";
         "pc.qrUnavailable": "QR brick unavailable (vendor/holaf).",
         "pc.shortCode": "Code: {code}",
         "pc.expiresIn": "Connection possible for {time}",
-        "pc.expiredShort": "Connection closed",
         "pc.expired": "Session expired: click \"Draw on phone\" again.",
         "pc.phoneConnected": "Phone connected: draw then send the drawing.",
         "pc.sessionGone": "Drawing session not found: scan the QR code again.",
@@ -2485,6 +2484,7 @@ import "./aih_i18n.js";
         "pc.localLinkUnauthorized": "Direct link to this pack: the AI-Helper relay rejected the pack's API key ({detail}). Regenerate the key in Settings ▸ AIH · Account, enter it again, then start the QR code again.",
         "pc.localLinkUnreachable": "Direct link to this pack: the AI-Helper relay is unreachable from the pack (network or timeout). Check the server URL in Settings ▸ AIH · Account.",
         "pc.localLinkRelayError": "Direct link to this pack: registration with the AI-Helper relay failed ({detail}).",
+        "pc.tunnelNotStarted": "The pack did not open the AI-Helper tunnel ({reason}): the phone cannot draw through the relay. Enter the server URL and the API key in Settings ▸ AIH · Account, check that ComfyUI is running, then start the QR code again.",
 
         /* Terminal (holaf_terminal.js) */
         "term.panelTitle": "AIH Terminal",

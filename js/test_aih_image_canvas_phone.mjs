@@ -19,7 +19,8 @@
 //      HolafQrcode (le <path> ENCODE bien l'URL /aih/draw/<jeton>?l=fr), le
 //      code court est affiché, le compte à rebours tourne, le bouton « Copier
 //      le lien » écrit l'URL dans le presse-papiers ;
-//   6. polling GET /aih/draw-session/{token} toutes les 2 s → état « done » :
+//   6. polling GET /aih/draw-session/{token} toutes les 2 s → état
+//      « connected » / « expired » et compteur « uploads » incrémenté :
 //      image_file = nom imposé par la session, revision += 1, aperçu rechargé
 //      (rev dans l'URL), QR retiré, widgets de RÉSOLUTION mis à jour avec les
 //      réglages choisis sur le téléphone ;
@@ -588,7 +589,7 @@ assert.strictEqual(svgEn.querySelector("path").getAttribute("d"),
 I18n.setLocale(savedLocale);
 q(nodeEn, "cancel").dispatchEvent(new window.Event("click"));
 await tick(20);
-ok("locale en : la page de dessin est demandée en anglais (?l=en)");
+ok("locale en : le lien de dessin porte la langue anglaise (?l=en)");
 
 console.log("14. Widget DOM hors du préfixe legacy (repair_workflow)");
 assert.ok(!jsSource.includes('"holaf_image_canvas_ui"'), "le DOM widget ne porte pas le préfixe holaf_");
@@ -622,12 +623,13 @@ console.log("16. i18n FR/EN : clés pc.* à parité stricte, sans emoji");
 const KEYS = [
     "pc.drawOnPhone", "pc.sessionStarting", "pc.sessionReady", "pc.sessionError",
     "pc.qrAlt", "pc.qrUnavailable", "pc.shortCode", "pc.expiresIn",
-    "pc.expiredShort", "pc.expired", "pc.sessionGone", "pc.saved",
+    "pc.expired", "pc.sessionGone", "pc.saved",
     "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
     "pc.sessionCancelled", "pc.pollError", "pc.phoneConnected",
     "pc.localLinkRefused", "pc.localLinkNoRelay",
     "pc.localLinkNoApiKey", "pc.localLinkNoServer", "pc.localLinkNotConfigured",
     "pc.localLinkUnauthorized", "pc.localLinkUnreachable", "pc.localLinkRelayError",
+    "pc.tunnelNotStarted",
 ];
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2B00}-\u{2BFF}]/u;
 const strings = readFileSync(join(HERE, "aih_strings.js"), "utf8");

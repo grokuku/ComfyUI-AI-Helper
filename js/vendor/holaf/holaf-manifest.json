@@ -8,7 +8,11 @@
   "virtualgrid": "0.1.0",
   "lightbox": "0.2.0",
   "infopane": "0.1.0",
-  "icons": "0.1.9",
+  "icons": {
+    "version": "0.1.12",
+    "sha256": "8f97225c2a2a1b81f4afb624905e01a5481b2275a14719d0230f8e4d84f053aa",
+    "file": "holaf-icons.js"
+  },
   "gallery": "0.1.0",
   "imageeditor": "0.1.1",
   "chatturn": "0.1.0",

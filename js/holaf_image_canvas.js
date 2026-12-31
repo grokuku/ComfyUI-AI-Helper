@@ -122,8 +122,8 @@ const t = (key, params) => {
     // Nom de BASE d'une image de node (miroir de aih/node_image.py NAME_RE).
     const NAME_RX = /^[A-Za-z0-9_-]{1,64}\.png$/;
 
-    // Base du RELAIS AI-Helper pour la page de dessin ("" = aucun relais :
-    // la page est servie par le pack, sur l'origine courante). Résolue à chaque
+    // Base du RELAIS AI-Helper pour le lien de dessin ("" = aucun relais :
+    // le lien pointe sur le pack, sur l'origine courante). Résolue à chaque
     // ouverture de session : ``relay_base`` de la réponse de
     // ``POST /aih/draw-session`` (le relais a accepté le jeton), avec repli sur
     // ``GET /aih/draw-config`` (credentials.json, ``server_url``). Le QR pointe
@@ -242,7 +242,7 @@ const t = (key, params) => {
         return locale === "en" ? "en-gb" : "fr";
     }
 
-    /** Langue de la page de dessin (« fr » ou « en »). */
+    /** Langue transmise à l'app de dessin (paramètre ``l=`` du lien). */
     function langOf() {
         const I = window.AIH && window.AIH.I18n;
         const locale = (I && typeof I.getLocale === "function") ? String(I.getLocale()) : "fr";
@@ -801,7 +801,12 @@ const t = (key, params) => {
         }
     }
 
-    /** URL de la page de dessin (encodée dans le QR code). */
+    /** URL de dessin encodée dans le QR code (relais AI-Helper ou pack).
+     *
+     * Le paramètre ``l=`` porte la LANGUE de l'app de dessin
+     * (``DrawLink.languageOf`` côté AI-Helper-Companion) : le pack ne le lit
+     * pas lui-même, mais il doit le transmettre tel quel.
+     */
     function drawUrl(token) {
         const suffix = "draw/" + encodeURIComponent(token) + "?l=" + langOf();
         if (drawRelayBase) return drawRelayBase + "/api/comfy/" + suffix;
@@ -1143,7 +1148,7 @@ const t = (key, params) => {
         // session reste vivante et le polling CONTINUE (dessiner → envoyer →
         // redessiner → renvoyer).
         const uploads = Number(data && data.uploads) || 0;
-        const received = (state === "done") ? true : uploads > s.uploads;
+        const received = uploads > s.uploads;
         if (state === "connected") {
             // Session connectée (l'app a appelé ``…/connect`` ou ``…/image``,
             // ou elle vient d'envoyer un dessin) : QR retiré, session SANS
@@ -1209,8 +1214,18 @@ const t = (key, params) => {
             const registered = !!data && data.relay_registered === true;
             const announced = normalizeRelayBase(data && data.relay_base);
             const relayBase = registered ? (announced || await resolveRelayBase()) : "";
+            // Le pack a-t-il pu OUVRIR le tunnel inverse (long-poll sortant vers
+            // AI-Helper) ? S'il a répondu non, le relais n'aura personne à qui
+            // confier le dessin : l'app recevrait un 504 incompréhensible
+            // (« n'a pas répondu à temps »). On le dit ICI, avec le motif.
+            const tunnelState = (data && data.tunnel && typeof data.tunnel === "object")
+                ? data.tunnel : null;
+            const tunnelDown = !!tunnelState && tunnelState.running === false;
             drawRelayBase = relayBase;
-            if (relayBase) {
+            if (tunnelDown && relayBase) {
+                s.localNote = "pc.tunnelNotStarted";
+                s.localNoteParams = { reason: String(tunnelState.reason || "?") };
+            } else if (relayBase) {
                 s.localNote = "";
                 s.localNoteParams = null;
             } else if (registered) {

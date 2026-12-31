@@ -9,11 +9,12 @@
 
 La config ComfyUI est PAR UTILISATEUR côté AI-Helper : le relais public
 ``{AI-Helper}/api/comfy/draw/{jeton}`` doit savoir QUEL pack appeler pour un
-jeton donné, sans que le téléphone s'authentifie (le jeton opaque à usage
-unique reste la capacité). Au moment où le pack crée une session de dessin
-(``POST /aih/draw-session``), il s'ENREGISTRE donc auprès d'AI-Helper avec la
-clé API de l'utilisateur (``credentials.json`` — la MÊME que celle des uploads
-média) :
+jeton donné, sans que le téléphone s'authentifie (le jeton aléatoire reste la
+capacité, et la session est MULTI-ENVOI : le même jeton sert jusqu'à
+l'expiration ou au retrait par la node). Au moment où le pack crée une session
+de dessin (``POST /aih/draw-session``), il s'ENREGISTRE donc auprès d'AI-Helper
+avec la clé API de l'utilisateur (``credentials.json`` — la MÊME que celle des
+uploads média) :
 
     POST   {api_url}/comfy/draw-links   Bearer <api_key>   {"token": …, "expires": …}
     DELETE {api_url}/comfy/draw-links/{jeton}              (retrait, best-effort)
@@ -248,8 +249,18 @@ def _report(ok, code="", status=0, reason=""):
     }
 
 
-async def register_draw_link_report(token, expires):
+async def register_draw_link_report(token, expires, tunnel=None):
     """Enregistre ``token`` auprès d'AI-Helper et rend le MOTIF exact.
+
+    Args:
+        token: jeton de session (capacité).
+        expires: échéance de la session (epoch).
+        tunnel: état PUBLIC du tunnel (``draw_tunnel.DrawTunnel.status()`` :
+            ``{running, reason}``) ou ``None`` si inconnu. Quand il est fourni,
+            le corps porte ``tunnel_ready`` (le pack a-t-il pu ouvrir sa boucle
+            de long-poll ?) et ``tunnel_reason`` (code court du motif) : le
+            relais peut alors répondre ``tunnel_not_started`` au lieu d'un 504
+            muet, et l'onglet ComfyUI d'AI-Helper affiche POURQUOI.
 
     Returns:
         dict: ``{"ok": bool, "code": str, "status": int, "reason": str}`` où
@@ -279,14 +290,22 @@ async def register_draw_link_report(token, expires):
         )
         return _report(False, FAIL_NO_API_KEY)
     url = api_url + DRAW_LINKS_PATH
-    try:
+    body = {
         # ``tunnel: true`` = le pack s'ENGAGE à ouvrir le tunnel inverse (le
         # relais n'a donc plus à exiger une URL de pack joignable) ; ``pack_id``
         # identifie le pack qui viendra poller. Aucun ``lan_bases`` : la
         # découverte LAN est abandonnée (l'app utilise l'URL déjà configurée).
-        result = await _send("POST", url, api_key,
-                             {"token": token_text, "expires": expires_at,
-                              "tunnel": True, "pack_id": pack_id()})
+        "token": token_text,
+        "expires": expires_at,
+        "tunnel": True,
+        "pack_id": pack_id(),
+    }
+    ready = tunnel_readiness(tunnel)
+    if ready is not None:
+        body["tunnel_ready"] = ready
+        body["tunnel_reason"] = "" if ready else _tunnel_reason(tunnel)
+    try:
+        result = await _send("POST", url, api_key, body)
     except Exception as exc:
         # ⚠️ Jamais le jeton ni la clé : seulement le type d'erreur.
         logger.warning("[AIH draw relay] relais injoignable (%s)", type(exc).__name__)
@@ -310,8 +329,38 @@ async def register_draw_link_report(token, expires):
     return _report(False, code, status, reason)
 
 
-async def register_draw_link(token, expires):
+def tunnel_readiness(tunnel):
+    """``tunnel_ready`` à déclarer au relais, ou ``None`` si l'état est inconnu.
+
+    Args:
+        tunnel: ``{running, reason}`` (``draw_tunnel.DrawTunnel.status()``) ou
+            ``None``.
+
+    Returns:
+        bool | None: ``True`` si la boucle de long-poll tourne, ``False`` si elle
+        n'a pas pu démarrer, ``None`` quand aucun état n'a été fourni (le corps
+        n'ajoute alors AUCUN champ : rétro-compatible avec les appelants).
+    """
+    if not isinstance(tunnel, dict) or "running" not in tunnel:
+        return None
+    return bool(tunnel.get("running"))
+
+
+def _tunnel_reason(tunnel):
+    """Code court du motif pour lequel le tunnel ne tourne pas (jamais un secret)."""
+    if not isinstance(tunnel, dict):
+        return ""
+    reason = str(tunnel.get("reason") or "").strip()
+    return reason[:32] if re.match(r"\A[A-Za-z_][A-Za-z0-9_]*\Z", reason) else ""
+
+
+async def register_draw_link(token, expires, tunnel=None):
     """Enregistre ``token`` (échéance ``expires``, epoch) auprès d'AI-Helper.
+
+    Args:
+        token: jeton de session (capacité).
+        expires: échéance de la session (epoch).
+        tunnel: état PUBLIC du tunnel (``{running, reason}``), optionnel.
 
     Returns:
         bool: ``True`` si le relais a accepté le lien, ``False`` sinon (aucune
@@ -319,7 +368,7 @@ async def register_draw_link(token, expires):
         « repli sur l'URL directe du pack » — le MOTIF se lit avec
         :func:`register_draw_link_report`.
     """
-    report = await register_draw_link_report(token, expires)
+    report = await register_draw_link_report(token, expires, tunnel=tunnel)
     return bool(report.get("ok"))
 
 

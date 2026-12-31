@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════════
- * Holaf UI — Brique HolafIcons · version 0.1.9
+ * Holaf UI — Brique HolafIcons · version 0.1.12
  * ─────────────────────────────────────────────────────────────────────────────
  * Set d'icônes SVG en trait (style « feather »), ZÉRO CSS (aucune feuille
  * n'est injectée) : chaque icône utilise `stroke="currentColor"` et lèse à
@@ -9,8 +9,9 @@
  * `stroke-width="2"`, lignes/arrondis dans le style Feather. La plupart des
  * tracés sont repris du jeu d'icônes **Feather Icons** (licence MIT — voir
  * `README-holaf-icons.md` pour le crédit complet) ; les icônes des vagues
- * v0.1.6 (fin de la migration Pi-Web), v0.1.7 (migration AI-Helper) et v0.1.8
- * (migration Docky) sont des tracés **Lucide** (licence ISC) et certaines
+ * v0.1.6 (fin de la migration Pi-Web), v0.1.7 (migration AI-Helper), v0.1.8
+ * (migration Docky) et v0.1.10 (migration PEH) sont des tracés **Lucide**
+ * (licence ISC) et certaines
  * icônes ajoutées auparavant (ex. `bar-chart`) reprennent le style Feather
  * sans être des tracés Feather littéraux.
  *
@@ -34,7 +35,7 @@
 const HolafIcons = (function () {
     "use strict";
 
-    const VERSION = "0.1.9";
+    const VERSION = "0.1.12";
 
     const NS = "http://www.w3.org/2000/svg";
 
@@ -633,6 +634,73 @@ const HolafIcons = (function () {
             '<path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path>' +
             '<path d="M8 16H3v5"></path>',
         "trash-2": '<path d="M10 11v6m4-6v6m5-11v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>',
+
+        // ── v0.1.10 — migration d'icônes de PEH (tracés Lucide ISC, sourcés
+        // via l'API icons0.dev, géométrie reprise à l'identique) ────────────
+        // activity / graphique d'activité (état de traitement).
+        activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path>',
+        // alert-circle ← lucide:circle-alert (nom historique Lucide).
+        "alert-circle":
+            '<circle cx="12" cy="12" r="10"></circle>' +
+            '<path d="M12 8v4m0 4h.01"></path>',
+        // arrow-up-down (tri de colonnes).
+        "arrow-up-down": '<path d="m21 16l-4 4l-4-4m4 4V4M3 8l4-4l4 4M7 4v16"></path>',
+        // ellipsis ← lucide:ellipsis (ex more-horizontal, nom canonique Lucide).
+        ellipsis:
+            '<circle cx="12" cy="12" r="1"></circle>' +
+            '<circle cx="19" cy="12" r="1"></circle>' +
+            '<circle cx="5" cy="12" r="1"></circle>',
+        // film (bibliothèque vidéo).
+        film:
+            '<rect width="18" height="18" x="3" y="3" rx="2"></rect>' +
+            '<path d="M7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18m0-13.5h4m-4 9h4"></path>',
+        // house ← lucide:house (ex home, nom canonique Lucide).
+        house:
+            '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path>' +
+            '<path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>',
+        // list-ordered (file d'encodage).
+        "list-ordered": '<path d="M11 5h10m-10 7h10m-10 7h10M4 4h1v5M4 9h2m.5 11H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"></path>',
+        // menu (ouverture de la barre latérale).
+        menu: '<path d="M4 5h16M4 12h16M4 19h16"></path>',
+        // rotate-ccw (relance du matching de profils).
+        "rotate-ccw":
+            '<path d="M3 12a9 9 0 1 0 9-9a9.75 9.75 0 0 0-6.74 2.74L3 8"></path>' +
+            '<path d="M3 3v5h5"></path>',
+        // trending-down (espace économisé / baisse).
+        "trending-down":
+            '<path d="M16 17h6v-6"></path>' +
+            '<path d="m22 17l-8.5-8.5l-5 5L2 7"></path>',
+        // x-circle ← lucide:circle-x (nom historique Lucide, pendant de check-circle).
+        "x-circle":
+            '<circle cx="12" cy="12" r="10"></circle>' +
+            '<path d="m15 9l-6 6m0-6l6 6"></path>',
+        // zap (scan forcé).
+        zap: '<path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"></path>',
+
+        // ── v0.1.12 — ajouts pour la barre d'outils du dessin natif du
+        // Companion (AI-Helper-Companion, feature/draw) ────────────────────────
+        // hand : outil « main » (déplacer / zoomer le canvas). Tracé repris
+        // À L'IDENTIQUE de la collection **Lucide** (licence ISC — copyright
+        // Lucide Contributors 2022, portions Feather MIT de Cole Bemis
+        // 2013-2022 ; texte complet au §5 de README-holaf-icons.md), sourcé via
+        // l'API icons0.dev : GET /api/icons?q=lucide:hand → champ `body`, puis
+        // retrait du <g> englobant et des attributs de présentation (aucune
+        // géométrie modifiée).
+        hand:
+            '<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2m0 4V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2m0 4.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"></path>' +
+            '<path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path>',
+        // line-weight : épaisseur du trait — trois barres PLEINES arrondies de
+        // largeur croissante (comme les points pleins de `palette`, qui portent
+        // eux aussi `fill="currentColor"`). Tracé PROPRE AU SET (style Feather,
+        // pas repris d'une collection : aucune collection permissive n'en
+        // fournit en 24×24 trait — précédent : `bar-chart`). `stroke="none"`
+        // est nécessaire ici : la graisse est portée par la HAUTEUR des barres,
+        // pas par un trait (sinon les trois barres auraient la même épaisseur
+        // apparente et l'icône ne montrerait aucune progression).
+        "line-weight":
+            '<rect x="3" y="5" width="18" height="2" rx="1" fill="currentColor" stroke="none"></rect>' +
+            '<rect x="3" y="11" width="18" height="3.5" rx="1.75" fill="currentColor" stroke="none"></rect>' +
+            '<rect x="3" y="18" width="18" height="5" rx="2.5" fill="currentColor" stroke="none"></rect>',
     };
 
     // ── Helpers ─────────────────────────────────────────────────────────────
@@ -709,8 +777,9 @@ const HolafIcons = (function () {
             .map((x) => x.name + (x.d <= 2 ? " ←" : ""));
         throw new Error(
             "[HolafIcons] icône inconnue : '" + key + "'. " +
-            "Disponibles : " + Object.keys(ICONS).join(", ") +
-            ". Proches : " + closest.join(", ") + "."
+            "Disponibles : " + Object.keys(ICONS).slice(0, 10).join(", ") +
+            " … (" + Object.keys(ICONS).length + " au total — voir HolafIcons.list()). " +
+            "Proches : " + closest.join(", ") + "."
         );
     }
 

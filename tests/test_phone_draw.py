@@ -1537,7 +1537,14 @@ class TestSessionRelayRegistration:
         assert journal[0]["payload"] == {"token": created["token"],
                                         "expires": int(created["expires"]),
                                         "tunnel": True,
-                                        "pack_id": DRAW_RELAY.pack_id()}
+                                        "pack_id": DRAW_RELAY.pack_id(),
+                                        # Le pack DÉCLARE s'il a pu ouvrir le
+                                        # tunnel : ici aucun serveur local
+                                        # (tests) → ``no_loopback``. Sans ce
+                                        # aveu, AI-Helper ne pouvait que
+                                        # répondre un 504 « n'a pas répondu ».
+                                        "tunnel_ready": False,
+                                        "tunnel_reason": "no_loopback"}
         # La session n'a plus de limite de temps d'usage : l'échéance envoyée au
         # relais est LONGUE (l'enregistrement doit donc accepter des heures).
         assert created["expires"] - PD.REGISTRY.clock() >= 3600, (
@@ -1547,6 +1554,10 @@ class TestSessionRelayRegistration:
         for key in ("token", "ttl", "expires", "name", "width", "height", "mode",
                     "settings"):
             assert key in created
+        # L'état du tunnel est EXPOSÉ dans la réponse : la node peut dire
+        # pourquoi le dessin ne passera pas par le relais (ici, pas de serveur
+        # local en test → ``no_loopback``).
+        assert created["tunnel"] == {"running": False, "reason": "no_loopback"}
 
     @pytest.mark.parametrize("status", [401, 503])
     def test_relay_refusal_still_creates_the_session(self, user_root, phone_app, monkeypatch,
@@ -1784,12 +1795,13 @@ EMOJI = re.compile(
 PC_KEYS = (
     "pc.drawOnPhone", "pc.sessionStarting", "pc.sessionReady", "pc.sessionError",
     "pc.qrAlt", "pc.qrUnavailable", "pc.shortCode", "pc.expiresIn",
-    "pc.expiredShort", "pc.expired", "pc.sessionGone", "pc.saved",
+    "pc.expired", "pc.sessionGone", "pc.saved",
     "pc.copyLink", "pc.linkCopied", "pc.copyFailed", "pc.cancelSession",
     "pc.sessionCancelled", "pc.pollError", "pc.phoneConnected",
     "pc.localLinkRefused", "pc.localLinkNoRelay",
     "pc.localLinkNoApiKey", "pc.localLinkNoServer", "pc.localLinkNotConfigured",
     "pc.localLinkUnauthorized", "pc.localLinkUnreachable", "pc.localLinkRelayError",
+    "pc.tunnelNotStarted",
 )
 
 

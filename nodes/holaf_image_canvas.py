@@ -224,8 +224,8 @@ class AIHImageCanvas:
 
         ``image`` est déjà normalisée par ``node_image.load_image`` (``RGB`` ou
         ``RGBA``) : toute autre forme est traitée comme opaque. Un dessin du
-        téléphone à fond TRANSPARENT (défaut de la page de dessin) produit donc
-        un masque qui couvre tout ce qui n'a pas été peint.
+        téléphone à fond TRANSPARENT (fond transparent choisi dans l'app de
+        dessin) produit donc un masque qui couvre tout ce qui n'a pas été peint.
         """
         if image.mode == "RGBA":
             alpha = np.asarray(image.getchannel("A"), dtype=np.float32)

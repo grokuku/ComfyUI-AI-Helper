@@ -198,7 +198,8 @@ class TestWhitelist:
             assert verdict.error == DT.ERROR_DENIED
 
     def test_only_the_whitelisted_query_keys_pass(self):
-        # Aucune query sur l'image de la session ni sur l'envoi.
+        # Aucune query sur l'image de la session ni sur l'envoi (y compris ``l``,
+        # qui n'est lu par AUCUNE route du pack : il ne sert qu'à l'app).
         assert DT.check_frame(_frame("GET", query={"l": "de"})).error == DT.ERROR_DENIED
         assert DT.check_frame(_frame("GET", query={"x": "1"})).error == DT.ERROR_DENIED
         assert DT.check_frame(_frame("POST", query={"l": "fr"})).error == DT.ERROR_DENIED
@@ -241,11 +242,16 @@ class TestWhitelist:
         assert verdict.error == DT.ERROR_DENIED
 
     def test_a_post_body_is_decoded_and_bounded(self, monkeypatch):
+        # Une seule borne, exprimée en OCTETS DÉCODÉS (12 Mio binaires) : le
+        # garde-fou base64 (16 Mio) en est DÉDUIT — une seule valeur à aligner
+        # avec AI-Helper.
+        assert DT.MAX_REQUEST_BYTES == 12 * 1024 * 1024
+        assert DT.MAX_BODY_B64_CHARS == 16 * 1024 * 1024
         verdict = DT.check_frame(_frame("POST", body=b"PNG?"))
         assert verdict.error is None
         assert verdict.request["body"] == b"PNG?"
-        # Plafond du corps (16 Mio de base64 par défaut) : abaissé pour le test.
-        monkeypatch.setattr(DT, "MAX_BODY_B64_CHARS", 16)
+        # Borne abaissée pour le test.
+        monkeypatch.setattr(DT, "MAX_REQUEST_BYTES", 16)
         verdict = DT.check_frame(_frame("POST", body=b"x" * 64))
         assert verdict.error == DT.ERROR_TOO_LARGE
         # Base64 illisible : refus (jamais une exception).
@@ -273,7 +279,7 @@ class TestWhitelist:
 
 
 def _pack_app(calls, huge=False, slow=False):
-    """Serveur « local » du pack : une page de dessin + de quoi tout observer.
+    """Serveur « local » du pack : ses routes JSON/PNG + de quoi tout observer.
 
     ``huge``/``slow`` font répondre ``/aih/monitor`` par 4 Kio et
     ``/aih/monitor/preview`` après 1,5 s (chemins autorisés par la liste blanche).
@@ -740,6 +746,129 @@ class TestTunnelLoop:
         assert token not in ours, "le jeton de session ne doit jamais être journalisé"
 
 
+# ══════════ 3 bis. DIAGNOSTIC : pourquoi le tunnel ne tourne pas ══════════
+
+
+class TestTunnelDiagnosis:
+    """Un tunnel qui ne démarre pas doit le DIRE (``{running, reason}``).
+
+    Sans ce motif, la node, AI-Helper et l'app ne peuvent que constater
+    l'absence de réponse — d'où le 504 « Le serveur ComfyUI n'a pas répondu à
+    temps » totalement incompréhensible côté téléphone.
+    """
+
+    def test_a_running_tunnel_reports_no_reason(self):
+        relay = _Relay()
+        calls = []
+
+        async def scenario(tunnel, relay_, calls_):
+            token = _new_session()
+            tunnel.session_started(token)
+            await _wait_for(lambda: len(relay_.polls) >= 1)
+            state = tunnel.status()
+            await tunnel.stop()
+            return state
+
+        etat = _run_loop(relay, calls, scenario)
+        assert etat == {"running": True, "reason": ""}
+
+    def test_missing_api_key_is_reported_without_crash_and_logged(self, monkeypatch, caplog):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="")
+        monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
+
+        async def scenario():
+            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            token = _new_session()
+            with caplog.at_level(logging.INFO, logger="Holaf.DrawTunnel"):
+                state = tunnel.session_started(token)
+            await asyncio.sleep(0.1)
+            return state, tunnel.is_running(), tunnel.status()
+
+        state, running, after = asyncio.run(scenario())
+        assert state == {"running": False, "reason": DT.REASON_NO_API_KEY}
+        assert running is False, "aucune tâche ne doit partir sans clé API"
+        assert after == state
+        assert any("tunnel NON démarré (no_api_key)" in rec.getMessage()
+                   for rec in caplog.records), "le motif doit être journalisé"
+
+    def test_missing_server_url_is_reported(self, monkeypatch):
+        _write_credentials(server_url="", api_key="clef-test")
+        monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
+
+        async def scenario():
+            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            return tunnel.session_started(_new_session())
+
+        assert asyncio.run(scenario()) == {"running": False,
+                                           "reason": DT.REASON_NO_SERVER}
+
+    def test_unknown_local_server_is_reported(self, monkeypatch):
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        monkeypatch.setattr(DT, "loopback_base", lambda: "")
+
+        async def scenario():
+            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            return tunnel.session_started(_new_session())
+
+        assert asyncio.run(scenario()) == {"running": False,
+                                           "reason": DT.REASON_NO_LOOPBACK}
+
+    def test_a_refused_key_is_reported_once_the_loop_stops(self):
+        relay = _Relay()
+        calls = []
+
+        async def scenario(tunnel, relay_, calls_):
+            token = _new_session()
+            relay_.responses = [(401, None)]
+            tunnel.session_started(token)
+            stopped = await _wait_for(lambda: not tunnel.is_running(), timeout=3.0)
+            return stopped, tunnel.status()
+
+        stopped, etat = _run_loop(relay, calls, scenario)
+        assert stopped is True
+        assert etat == {"running": False, "reason": DT.REASON_API_REFUSED}
+
+    def test_the_loop_restarts_on_a_new_session_after_the_previous_one_died(self):
+        """Une tâche arrêtée (401) ne doit PAS empêcher le redémarrage suivant."""
+        relay = _Relay()
+        calls = []
+
+        async def scenario(tunnel, relay_, calls_):
+            premier = _new_session()
+            relay_.responses = [(401, None)]
+            tunnel.session_started(premier)
+            assert await _wait_for(lambda: not tunnel.is_running(), timeout=3.0)
+            assert tunnel.status()["running"] is False
+
+            # Nouvelle session (nouveau QR) : le tunnel doit repartir TOUT SEUL.
+            second = _new_session()
+            relay_.responses = [
+                (204, None),
+                (200, _frame("GET", path="/aih/draw/" + second + "/image", query={})),
+            ]
+            etat = tunnel.session_started(second)
+            got = await _wait_for(lambda: len(relay_.result_frames) >= 1)
+            await tunnel.stop()
+            return etat, got
+
+        etat, got = _run_loop(relay, calls, scenario)
+        assert etat == {"running": True, "reason": ""}
+        assert got is True, "le nouveau poll doit servir une frame"
+
+    def test_an_unknown_token_still_reports_the_blocker(self, monkeypatch):
+        """``session_started`` rend TOUJOURS l'état (jamais ``None``)."""
+        _write_credentials(server_url="", api_key="")
+        monkeypatch.setattr(DT, "loopback_base", lambda: "")
+
+        async def scenario():
+            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            return tunnel.session_started(""), tunnel.session_started(None)
+
+        vides = asyncio.run(scenario())
+        assert all(state == {"running": False, "reason": DT.REASON_NO_LOOPBACK}
+                   for state in vides)
+
+
 # ══════════════════ 4. Repli progressif (fonction pure) ═════════════════
 
 
@@ -787,6 +916,41 @@ class TestDrawLinksPayload:
         assert payload["pack_id"], "identifiant stable du pack attendu"
         assert "lan_bases" not in payload, "la découverte LAN est abandonnée"
         assert payload == journal[1]["payload"], "le pack_id doit être STABLE"
+
+    def test_the_registration_declares_whether_the_tunnel_really_started(self):
+        """Le pack AVOUE s'il n'a pas pu ouvrir le tunnel (et pourquoi)."""
+        _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
+        journal = []
+
+        async def _send(method, url, api_key, payload=None, timeout=None):
+            journal.append(payload)
+            return DR.RelayResult(200, "")
+
+        original = DR._send
+        DR._send = _send
+        try:
+            asyncio.run(DR.register_draw_link(
+                "jeton-abc", 1700000000, tunnel={"running": False,
+                                                 "reason": DT.REASON_NO_API_KEY}))
+            asyncio.run(DR.register_draw_link(
+                "jeton-abc", 1700000000, tunnel={"running": True, "reason": ""}))
+            asyncio.run(DR.register_draw_link("jeton-abc", 1700000000))
+        finally:
+            DR._send = original
+
+        assert journal[0]["tunnel_ready"] is False
+        assert journal[0]["tunnel_reason"] == "no_api_key"
+        assert journal[1]["tunnel_ready"] is True
+        assert journal[1]["tunnel_reason"] == ""
+        # État inconnu (appelant historique) : AUCUN champ ajouté.
+        assert "tunnel_ready" not in journal[2] and "tunnel_reason" not in journal[2]
+
+    def test_an_unexpected_reason_code_is_never_forwarded(self):
+        """Un motif hors contrat (texte libre) n'est pas relayé tel quel."""
+        assert DR.tunnel_readiness({"running": False, "reason": "a b c"}) is False
+        assert DR._tunnel_reason({"running": False, "reason": "a b c"}) == ""
+        assert DR._tunnel_reason({"running": False, "reason": "no_api_key"}) == "no_api_key"
+        assert DR.tunnel_readiness(None) is None
 
     def test_the_pack_id_survives_a_process_restart(self, user_root):
         _write_credentials(server_url="https://aih.holaf.fr", api_key="clef-test")
