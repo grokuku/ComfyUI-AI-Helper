@@ -1,0 +1,1016 @@
+/*
+ * Copyright (C) Holaf — ComfyUI-AI-Helper.
+ * Holaf Utilities — panneau « Stockage » (équivalent WinDirStat).
+ *
+ * TOUT est scopé sous `#holaf-storage-panel` : la page autonome
+ * (`GET /aih/storage/view`) charge la MÊME feuille et le MÊME module que le
+ * panneau overlay — c'est ce qui garantit un skin identique dans les deux cas.
+ *
+ * Les variables viennent de `holaf_themes.css` (mode clair/sombre + accent
+ * #D8700D) ; la fenêtre, son en-tête et ses boutons de `holaf_shared_panel.css`.
+ * Rien n'est recopié en dur ici : basculer le mode suffit à retourner le panneau.
+ */
+
+/* ─── Conteneur ─────────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .st-content {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+    color: var(--holaf-text-primary);
+    overflow: hidden;
+}
+
+/* ─── Barres (outils + filtres) ─────────────────────────────────────────── */
+
+#holaf-storage-panel .st-toolbar,
+#holaf-storage-panel .st-filterbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    flex-shrink: 0;
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 5%, transparent);
+}
+
+#holaf-storage-panel .st-toolbar {
+    border-bottom: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .st-filterbar {
+    border-bottom: 1px solid var(--holaf-border-color);
+    padding: 6px 12px;
+    gap: 8px;
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 2%, transparent);
+}
+
+#holaf-storage-panel .st-toolbar .lbl,
+#holaf-storage-panel .st-filterbar .lbl {
+    font-size: 11.5px;
+    color: var(--holaf-text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-spacer {
+    flex: 1;
+}
+
+#holaf-storage-panel .sel {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 8px;
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--holaf-text-primary);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+#holaf-storage-panel .sel.sm {
+    height: 24px;
+    font-size: 11.5px;
+}
+
+#holaf-storage-panel .sel.disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+#holaf-storage-panel .sel .em {
+    color: var(--holaf-text-secondary);
+    font-size: 11px;
+}
+
+#holaf-storage-panel .sel .car {
+    margin-left: 2px;
+    color: var(--holaf-text-secondary);
+    display: inline-flex;
+}
+
+#holaf-storage-panel .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    border-radius: 12px;
+    border: 1px solid var(--holaf-border-color);
+    color: var(--holaf-text-secondary);
+    background: color-mix(in srgb, var(--holaf-text-primary) 4%, transparent);
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .chip.extra {
+    border-color: color-mix(in srgb, var(--holaf-accent-color) 55%, transparent);
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .chip.extra .ic {
+    color: var(--holaf-accent-color);
+}
+
+#holaf-storage-panel .chip.warn {
+    border-color: color-mix(in srgb, var(--aih-warning, #FF9800) 55%, transparent);
+    color: var(--aih-warning, #FF9800);
+}
+
+#holaf-storage-panel .total {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .total .em {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .free {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    color: var(--holaf-text-secondary);
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .free .bar {
+    width: 78px;
+    height: 6px;
+    border-radius: 3px;
+    overflow: hidden;
+    display: inline-block;
+    background: color-mix(in srgb, #000 45%, transparent);
+    border: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .free .bar i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, #8C6A4A, var(--holaf-accent-color));
+}
+
+/* ─── Boutons ───────────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    cursor: pointer;
+    font-size: 12px;
+    font-family: inherit;
+    border-radius: 4px;
+    white-space: nowrap;
+    background: var(--aih-btn-bg, #3A3A3E);
+    color: var(--holaf-text-primary);
+    border: 1px solid var(--aih-border-strong, #555555);
+}
+
+#holaf-storage-panel .btn.accent {
+    background: var(--holaf-button-background);
+    color: var(--holaf-button-text, #FFFFFF);
+    border-color: transparent;
+    font-weight: 600;
+}
+
+#holaf-storage-panel .btn.danger {
+    background: #c04040;
+    border-color: #a03030;
+    color: #fff;
+}
+
+#holaf-storage-panel .btn.ghost {
+    background: transparent;
+}
+
+#holaf-storage-panel .btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+#holaf-storage-panel .btn.sm {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+}
+
+/* ─── Recherche + case « < 1 Mo » ───────────────────────────────────────── */
+
+#holaf-storage-panel .searchbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 26px;
+    padding: 0 9px;
+    min-width: 230px;
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 4px;
+    color: var(--holaf-text-secondary);
+    font-size: 11.5px;
+}
+
+#holaf-storage-panel .searchbox input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--holaf-text-primary);
+    font-size: 11.5px;
+    font-family: inherit;
+}
+
+#holaf-storage-panel .chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--holaf-text-secondary);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+/* ─── Zone principale : treemap + liste ─────────────────────────────────── */
+
+#holaf-storage-panel .st-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+#holaf-storage-panel .st-tm {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 10px 8px;
+    gap: 8px;
+}
+
+#holaf-storage-panel .st-crumb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    flex-shrink: 0;
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .st-crumb .sep {
+    color: var(--holaf-text-secondary);
+    opacity: 0.6;
+}
+
+#holaf-storage-panel .st-crumb .cur {
+    color: var(--holaf-text-primary);
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-crumb .link {
+    color: var(--holaf-text-primary);
+    cursor: pointer;
+    text-decoration: underline dotted;
+}
+
+#holaf-storage-panel .st-tm-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+}
+
+#holaf-storage-panel .st-tm-wrap svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+#holaf-storage-panel .tm-dirlab {
+    font-size: 11px;
+    font-weight: 700;
+    fill: #CFCFCF;
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-filelab {
+    font-size: 10px;
+    fill: #FFFFFF;
+    fill-opacity: 0.92;
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-filesz {
+    font-size: 9.5px;
+    fill: #FFFFFF;
+    fill-opacity: 0.72;
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-file {
+    cursor: pointer;
+}
+
+#holaf-storage-panel .st-tip {
+    position: absolute;
+    z-index: 4;
+    pointer-events: none;
+    max-width: 320px;
+    padding: 7px 10px;
+    background: #101010;
+    border: 1px solid var(--holaf-accent-color);
+    border-radius: 6px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+#holaf-storage-panel .st-tip .t1 {
+    font-size: 11px;
+    font-weight: 700;
+    color: #FFFFFF;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-tip .t2 {
+    font-size: 10px;
+    color: #D8D8D8;
+}
+
+#holaf-storage-panel .st-tip .t3 {
+    font-size: 9.5px;
+    color: #A0A0A0;
+}
+
+#holaf-storage-panel .tm-tip text {
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-tip text.t1 {
+    font-size: 11px;
+    font-weight: 700;
+    fill: #FFFFFF;
+}
+
+#holaf-storage-panel .tm-tip text.t2 {
+    font-size: 10px;
+    fill: #D8D8D8;
+}
+
+#holaf-storage-panel .tm-tip text.t3 {
+    font-size: 9.5px;
+    fill: #A0A0A0;
+}
+
+#holaf-storage-panel .st-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 12px;
+    font-size: 11px;
+    flex-shrink: 0;
+    color: var(--holaf-text-secondary);
+    align-items: center;
+}
+
+#holaf-storage-panel .st-legend .lg {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-legend .lg i {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+}
+
+#holaf-storage-panel .st-legend .lg b {
+    color: var(--holaf-text-primary);
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-legend .ttl {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+/* ─── Panneau liste ─────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .st-list {
+    flex: 0 0 470px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-background-secondary) 45%, transparent);
+    position: relative;
+}
+
+#holaf-storage-panel .st-list-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--holaf-border-color);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .st-list-head .cnt {
+    color: var(--holaf-text-secondary);
+    font-weight: 400;
+    font-size: 11px;
+    margin-left: auto;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-cols,
+#holaf-storage-panel .st-row {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 62px 50px 72px;
+    gap: 6px;
+    align-items: center;
+    padding: 0 10px;
+}
+
+#holaf-storage-panel .st-cols {
+    height: 24px;
+    flex-shrink: 0;
+    font-size: 10.5px;
+    color: var(--holaf-text-secondary);
+    border-bottom: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 3%, transparent);
+}
+
+#holaf-storage-panel .st-cols .s {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    justify-content: flex-end;
+    cursor: pointer;
+    user-select: none;
+}
+
+#holaf-storage-panel .st-cols .s.act {
+    color: var(--holaf-accent-color);
+    font-weight: 700;
+}
+
+#holaf-storage-panel .st-cols .n {
+    cursor: pointer;
+    user-select: none;
+}
+
+#holaf-storage-panel .st-rows {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+#holaf-storage-panel .st-rows::-webkit-scrollbar {
+    width: 10px;
+}
+
+#holaf-storage-panel .st-rows::-webkit-scrollbar-track {
+    background: var(--holaf-scrollbar-track);
+}
+
+#holaf-storage-panel .st-rows::-webkit-scrollbar-thumb {
+    background-color: var(--holaf-scrollbar-thumb);
+    border-radius: 5px;
+    border: 2px solid var(--holaf-scrollbar-track);
+}
+
+#holaf-storage-panel .st-row {
+    height: 24px;
+    font-size: 12px;
+    border-left: 2px solid transparent;
+    cursor: default;
+}
+
+#holaf-storage-panel .st-row.hov {
+    background: color-mix(in srgb, var(--holaf-accent-color) 7%, transparent);
+    border-left-color: color-mix(in srgb, var(--holaf-accent-color) 55%, transparent);
+}
+
+#holaf-storage-panel .st-row.sel {
+    background: color-mix(in srgb, var(--holaf-accent-color) 13%, transparent);
+    border-left-color: var(--holaf-accent-color);
+}
+
+#holaf-storage-panel .st-name {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+#holaf-storage-panel .st-name .txt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-name .cnt {
+    color: var(--holaf-text-secondary);
+    font-size: 10px;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .st-dir .txt {
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-dir .fic {
+    color: var(--holaf-accent-color);
+}
+
+#holaf-storage-panel .st-file .fic {
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .chev {
+    color: var(--holaf-text-secondary);
+    flex-shrink: 0;
+    cursor: pointer;
+}
+
+#holaf-storage-panel .chev-ph {
+    width: 13px;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .st-size,
+#holaf-storage-panel .st-pct,
+#holaf-storage-panel .st-date {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+#holaf-storage-panel .st-pct {
+    color: var(--holaf-text-secondary);
+    font-size: 11px;
+}
+
+#holaf-storage-panel .st-date {
+    color: var(--holaf-text-secondary);
+    font-size: 10.5px;
+}
+
+#holaf-storage-panel .cb {
+    width: 13px;
+    height: 13px;
+    border-radius: 2px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--aih-border-strong, #555555);
+    background: var(--holaf-input-background);
+    color: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .cb.on {
+    background: var(--holaf-accent-color);
+    border-color: var(--holaf-accent-color);
+    color: #181818;
+}
+
+#holaf-storage-panel .cb.off {
+    cursor: default;
+    opacity: 0.35;
+}
+
+#holaf-storage-panel .cb-dash {
+    width: 7px;
+    height: 2px;
+    background: #181818;
+    border-radius: 1px;
+}
+
+#holaf-storage-panel .st-list-actions {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-top: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-background-secondary) 65%, transparent);
+}
+
+#holaf-storage-panel .st-list-actions .selcount {
+    font-size: 11.5px;
+    color: var(--holaf-text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#holaf-storage-panel .st-list-actions .selcount em {
+    font-style: normal;
+    color: var(--holaf-text-secondary);
+    font-weight: 400;
+}
+
+#holaf-storage-panel .st-list-actions .push {
+    margin-left: auto;
+}
+
+/* ─── Barre d'état ──────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .st-status {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 5px 12px;
+    border-top: 1px solid var(--holaf-border-color);
+    font-size: 10.5px;
+    color: var(--holaf-text-secondary);
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 3%, transparent);
+}
+
+#holaf-storage-panel .st-status .i {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#holaf-storage-panel .st-status .push {
+    margin-left: auto;
+}
+
+#holaf-storage-panel .st-status code {
+    font-family: monospace;
+    font-size: 10.5px;
+}
+
+/* ─── Modale de confirmation (dans le panneau) ──────────────────────────── */
+
+#holaf-storage-panel .st-dim {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 5;
+}
+
+#holaf-storage-panel .st-dialog {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 520px;
+    max-width: 86%;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    background-color: color-mix(in srgb, var(--holaf-background-primary) 97%, transparent);
+    border: 1px solid var(--aih-highlight, var(--holaf-accent-color));
+    border-radius: 8px;
+    box-shadow: var(--aih-halo, 0 16px 48px rgba(0, 0, 0, 0.7));
+}
+
+#holaf-storage-panel .st-dialog .dlg-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 14px;
+    font-weight: 700;
+    font-size: 13px;
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 5%, transparent);
+    border-bottom: 1px solid var(--holaf-border-color);
+    border-radius: 8px 8px 0 0;
+}
+
+#holaf-storage-panel .st-dialog .dlg-head .warn {
+    color: var(--aih-warning, #FF9800);
+    display: inline-flex;
+}
+
+#holaf-storage-panel .st-dialog .dlg-head .x {
+    margin-left: auto;
+    color: var(--holaf-text-secondary);
+    display: inline-flex;
+    cursor: pointer;
+}
+
+#holaf-storage-panel .st-dialog .dlg-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+}
+
+#holaf-storage-panel .st-dialog .dlg-body .lead {
+    font-size: 12.5px;
+    color: var(--holaf-text-primary);
+    line-height: 1.5;
+}
+
+#holaf-storage-panel .st-dialog .dlg-body .lead b {
+    color: #FF6B6B;
+}
+
+#holaf-storage-panel .dlg-list {
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 6px;
+    overflow: hidden;
+    background: color-mix(in srgb, #000 25%, transparent);
+}
+
+#holaf-storage-panel .dlg-list .it {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) 74px;
+    gap: 8px;
+    align-items: center;
+    padding: 5px 10px;
+    font-size: 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+#holaf-storage-panel .dlg-list .it:last-child {
+    border-bottom: none;
+}
+
+#holaf-storage-panel .dlg-list .it .pth {
+    color: var(--holaf-text-secondary);
+    font-size: 10.5px;
+}
+
+#holaf-storage-panel .dlg-list .it .sz {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+#holaf-storage-panel .dlg-list .it .nm {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+#holaf-storage-panel .dlg-list .it .nm .txt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .dlg-list .tot {
+    display: flex;
+    justify-content: space-between;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    border-top: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-accent-color) 8%, transparent);
+}
+
+#holaf-storage-panel .dlg-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--holaf-text-secondary);
+    line-height: 1.45;
+}
+
+#holaf-storage-panel .dlg-opt .cb {
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .dlg-opt code,
+#holaf-storage-panel .dlg-body code {
+    font-family: monospace;
+    font-size: 11px;
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .st-dialog .dlg-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--holaf-border-color);
+    border-radius: 0 0 8px 8px;
+    background-color: var(--holaf-background-secondary);
+}
+
+/* ─── Barre de progression (scan) ───────────────────────────────────────── */
+
+#holaf-storage-panel .st-progress {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, #000 22%, transparent);
+}
+
+#holaf-storage-panel .st-progress .pth {
+    font-family: monospace;
+    font-size: 11px;
+    color: var(--holaf-text-primary);
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 3px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 40%;
+}
+
+#holaf-storage-panel .pbar {
+    flex: 1;
+    height: 9px;
+    border-radius: 5px;
+    overflow: hidden;
+    position: relative;
+    background: color-mix(in srgb, #000 50%, transparent);
+    border: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .pbar i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, #8C5A1A, var(--holaf-accent-color));
+    border-radius: 5px;
+    transition: width 0.2s linear;
+}
+
+#holaf-storage-panel .st-progress .pct {
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 38px;
+    text-align: right;
+}
+
+#holaf-storage-panel .st-progress .stat {
+    font-size: 10.5px;
+    color: var(--holaf-text-secondary);
+    white-space: nowrap;
+}
+
+/* ─── Squelettes (scan en cours) ────────────────────────────────────────── */
+
+#holaf-storage-panel .sk {
+    display: inline-block;
+    height: 8px;
+    border-radius: 3px;
+    background: linear-gradient(90deg, #2C2C2C, #383838 55%, #2C2C2C);
+}
+
+#holaf-storage-panel .st-row .st-size.sk,
+#holaf-storage-panel .st-row .st-pct.sk,
+#holaf-storage-panel .st-row .st-date.sk {
+    align-self: center;
+}
+
+/* ─── États vide / erreur ───────────────────────────────────────────────── */
+
+#holaf-storage-panel .state-view {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 26px;
+    text-align: center;
+    min-height: 0;
+}
+
+#holaf-storage-panel .state-view .ico {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--holaf-text-secondary);
+    background: color-mix(in srgb, var(--holaf-text-primary) 6%, transparent);
+    border: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .state-view.warn .ico {
+    color: var(--aih-warning, #FF9800);
+}
+
+#holaf-storage-panel .state-view h3 {
+    margin: 2px 0 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#holaf-storage-panel .state-view p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--holaf-text-secondary);
+    max-width: 420px;
+    line-height: 1.55;
+}
+
+#holaf-storage-panel .state-view code {
+    font-family: monospace;
+    font-size: 11.5px;
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 3px;
+    padding: 1px 5px;
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .state-view .acts {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+/* ─── Liste déroulante (racines, coloriage) ─────────────────────────────── */
+
+#holaf-storage-panel .st-menu {
+    position: absolute;
+    z-index: 8;
+    min-width: 240px;
+    max-width: 460px;
+    max-height: 50%;
+    overflow-y: auto;
+    padding: 4px;
+    background-color: color-mix(in srgb, var(--holaf-background-primary) 97%, transparent);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 6px;
+    box-shadow: var(--holaf-box-shadow, 0 10px 40px rgba(0, 0, 0, 0.7));
+}
+
+#holaf-storage-panel .st-menu .it {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .st-menu .it:hover {
+    background: color-mix(in srgb, var(--holaf-accent-color) 12%, transparent);
+}
+
+#holaf-storage-panel .st-menu .it.on {
+    color: var(--holaf-accent-color);
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-menu .it .em {
+    color: var(--holaf-text-secondary);
+    font-size: 11px;
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 60%;
+}
+
+/* ─── Mode onglet autonome (page /aih/storage/view) ─────────────────────── */
+
+body.holaf-standalone-mode #holaf-storage-panel .st-list {
+    flex: 0 0 520px;
+}

@@ -1,0 +1,1230 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mockup — Panneau « Stockage » (ComfyUI-AI-Helper)</title>
+<style>
+* { box-sizing: border-box; }
+:root {
+  /* Theme du pack (holaf_themes.css, mode fonce + accent orange) */
+  --aih-bg:#1E1E1E; --aih-bg-secondary:#2B2B2B; --aih-bg-input:#1A1A1A; --aih-bg-hover:#353535;
+  --aih-text:#E0E0E0; --aih-text-secondary:#A0A0A0; --aih-border:#3F3F3F; --aih-border-strong:#555555;
+  --aih-accent:#D8700D; --aih-accent-hover:#F08020; --aih-danger:#F44336; --aih-success:#4CAF50;
+  --aih-warning:#FF9800; --aih-btn-bg:#3A3A3E; --aih-scrollbar-thumb:#555555; --aih-scrollbar-track:#2B2B2B;
+  --aih-header-button-bg:rgba(255,255,255,0.08); --aih-header-button-hover-bg:rgba(255,255,255,0.15);
+  --aih-header-button-text:#B0B0B0; --aih-header-button-hover-text:#E0E0E0;
+  --aih-halo: 0 0 0 1px rgba(216,112,13,0.5), 0 0 22px 2px rgba(216,112,13,0.5);
+  --aih-highlight:#D8700D;
+  --holaf-background-primary:var(--aih-bg); --holaf-background-secondary:var(--aih-bg-secondary);
+  --holaf-text-primary:var(--aih-text); --holaf-text-secondary:var(--aih-text-secondary);
+  --holaf-border-color:var(--aih-border); --holaf-input-background:var(--aih-bg-input);
+  --holaf-accent-color:var(--aih-accent); --holaf-button-background:var(--aih-accent);
+  --holaf-button-text:#FFFFFF; --holaf-scrollbar-thumb:var(--aih-scrollbar-thumb);
+  --holaf-scrollbar-track:var(--aih-scrollbar-track);
+  --holaf-header-button-bg:var(--aih-header-button-bg); --holaf-header-button-text:var(--aih-header-button-text);
+  --holaf-header-button-hover-bg:var(--aih-header-button-hover-bg);
+  --holaf-header-button-hover-text:var(--aih-header-button-hover-text);
+  --holaf-box-shadow: 0 10px 40px rgba(0,0,0,0.7);
+  --holaf-error-color:#F44336; --holaf-success-color:#4CAF50;
+}
+html, body { margin:0; padding:0; }
+body {
+  background:#121212; color:var(--aih-text);
+  font-family: sans-serif; font-size:13px; padding:26px 22px 60px;
+}
+.wrap { max-width:1600px; margin:0 auto; }
+.doc-head { margin:0 0 22px; }
+.doc-head h1 { font-size:17px; font-weight:700; margin:0 0 6px; letter-spacing:.2px; }
+.doc-head p { margin:0; font-size:12px; color:var(--aih-text-secondary); line-height:1.55; max-width:1180px; }
+.board { margin:0 0 34px; }
+.board-head { display:flex; align-items:baseline; gap:10px; margin:0 0 8px; }
+.board-head .num {
+  display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:20px;
+  border-radius:4px; background:var(--aih-accent); color:#181818; font-size:11px; font-weight:700;
+}
+.board-head h2 { font-size:14px; font-weight:600; margin:0; }
+.board-head .sub { font-size:11.5px; color:var(--aih-text-secondary); }
+.board-note { font-size:11.5px; color:var(--aih-text-secondary); margin:8px 2px 0; line-height:1.6; }
+.board-note b { color:var(--aih-text); font-weight:600; }
+
+/* ─── Fond de canvas ComfyUI ─────────────────────────────────────────────── */
+.scene {
+  position:relative; width:100%; aspect-ratio:16/10; overflow:hidden;
+  border:1px solid #303030; border-radius:6px; background:#2A2A2A;
+}
+.comfy-topbar {
+  position:absolute; inset:0 0 auto 0; height:30px; background:#1A1A1A;
+  border-bottom:1px solid #000; display:flex; align-items:center; gap:14px; padding:0 12px;
+  font-size:11px; color:#8A8A8A;
+}
+.comfy-topbar .brand { color:#C8C8C8; font-weight:700; letter-spacing:.4px; }
+.comfy-topbar .mi { color:#7E7E7E; }
+.comfy-topbar .right { margin-left:auto; display:flex; gap:8px; align-items:center; }
+.comfy-canvas {
+  position:absolute; inset:30px 0 0 0;
+  background-color:#2A2A2A;
+  background-image:radial-gradient(circle, #3A3A3A 1px, transparent 1px);
+  background-size:24px 24px; background-position:6px 6px;
+}
+.fnode {
+  position:absolute; border-radius:6px; background:rgba(58,58,58,0.55);
+  border:1px solid rgba(120,120,120,0.35); box-shadow:0 2px 10px rgba(0,0,0,0.35);
+}
+.fnode .bar { height:16px; border-radius:5px 5px 0 0; background:rgba(140,140,140,0.30); }
+.fnode .bd { padding:6px; display:flex; flex-direction:column; gap:5px; }
+.fnode .slot { height:7px; border-radius:3px; background:rgba(150,150,150,0.25); }
+
+/* ─── Panneau (charte .holaf-utility-panel / .holaf-floating-window) ─────── */
+.holaf-utility-panel {
+  position:absolute; display:flex; flex-direction:column; overflow:hidden;
+  background-color:color-mix(in srgb, var(--holaf-background-primary) 95%, transparent);
+  backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px);
+  border:1px solid var(--holaf-border-color); border-radius:8px;
+  box-shadow:var(--holaf-box-shadow); color:var(--holaf-text-primary);
+  font-family:sans-serif;
+}
+.holaf-utility-panel.active {
+  border-color:var(--aih-highlight);
+  box-shadow:var(--aih-halo);
+}
+.holaf-utility-panel.frame { top:42px; left:5.5%; width:89%; bottom:26px; }
+.holaf-utility-panel.mini { top:13%; width:45%; bottom:29%; }
+.holaf-utility-panel.mini.a { left:5%; }
+.holaf-utility-panel.mini.b { left:50%; }
+.holaf-utility-panel.mini .st-toolbar { gap:7px; padding:7px 10px; }
+.holaf-utility-panel.mini .st-toolbar .lbl.rac { display:none; }
+.holaf-utility-header {
+  display:flex; align-items:center; gap:8px; padding:8px; flex-shrink:0;
+  background-color:color-mix(in srgb, var(--holaf-text-primary) 5%, transparent);
+  border-bottom:1px solid var(--holaf-border-color);
+  font-weight:700; font-size:12px; user-select:none;
+  border-top-left-radius:8px; border-top-right-radius:8px;
+}
+.holaf-utility-header .ttl {
+  flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  display:flex; align-items:center; gap:7px;
+}
+.holaf-utility-header .ttl .ic { color:var(--holaf-accent-color); }
+.holaf-header-button-group { display:flex; gap:4px; align-items:center; flex-shrink:0; }
+.holaf-header-button {
+  width:24px; height:24px; border-radius:4px; cursor:pointer; padding:0;
+  background:var(--holaf-header-button-bg); border:1px solid var(--holaf-border-color);
+  color:var(--holaf-header-button-text); display:inline-flex; align-items:center; justify-content:center;
+}
+.aih-zoom-controls { display:inline-flex; gap:2px; align-items:center; margin-right:2px; flex-shrink:0; }
+.aih-dialog-zoom {
+  width:24px; height:24px; border-radius:4px; cursor:pointer; padding:0; font-size:12px; line-height:1;
+  background:var(--holaf-header-button-bg); border:1px solid var(--holaf-border-color);
+  color:var(--holaf-header-button-text); display:inline-flex; align-items:center; justify-content:center;
+}
+.holaf-utility-close-button {
+  background:none; border:none; color:var(--holaf-text-secondary); cursor:pointer;
+  padding:2px 4px; line-height:1; display:inline-flex; align-items:center; flex-shrink:0;
+}
+.holaf-resize-se {
+  position:absolute; right:0; bottom:0; width:14px; height:14px; cursor:se-resize;
+  opacity:.35; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M22 22H12v-2h10v-10h2v12z'/%3E%3C/svg%3E");
+  background-size:contain; background-repeat:no-repeat;
+}
+
+/* ─── Contenu : barres ───────────────────────────────────────────────────── */
+.st-content { flex:1; min-height:0; display:flex; flex-direction:column; }
+.st-toolbar, .st-filterbar {
+  display:flex; align-items:center; gap:10px; padding:8px 12px; flex-shrink:0;
+  background-color:color-mix(in srgb, var(--holaf-text-primary) 5%, transparent);
+}
+.st-toolbar { border-bottom:1px solid var(--holaf-border-color); }
+.st-filterbar {
+  border-bottom:1px solid var(--holaf-border-color); padding:6px 12px; gap:8px;
+  background-color:color-mix(in srgb, var(--holaf-text-primary) 2%, transparent);
+}
+.st-toolbar .lbl, .st-filterbar .lbl {
+  font-size:11.5px; color:var(--holaf-text-secondary); display:inline-flex; align-items:center; gap:5px;
+  white-space:nowrap;
+}
+.st-spacer { flex:1; }
+.sel {
+  display:inline-flex; align-items:center; gap:7px; height:28px; padding:0 8px;
+  background:var(--holaf-input-background); border:1px solid var(--holaf-border-color);
+  border-radius:4px; font-size:12px; color:var(--holaf-text-primary); white-space:nowrap;
+}
+.sel.sm { height:24px; font-size:11.5px; }
+.sel .em { color:var(--holaf-text-secondary); font-size:11px; }
+.sel .car { margin-left:2px; color:var(--holaf-text-secondary); display:inline-flex; }
+.chip {
+  display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px; font-size:11px;
+  border-radius:12px; border:1px solid var(--holaf-border-color); color:var(--holaf-text-secondary);
+  background:color-mix(in srgb, var(--holaf-text-primary) 4%, transparent); white-space:nowrap;
+}
+.chip.extra { border-color:color-mix(in srgb, var(--holaf-accent-color) 55%, transparent); color:var(--aih-text); }
+.chip.extra .ic { color:var(--holaf-accent-color); }
+.total { display:flex; align-items:baseline; gap:5px; font-size:15px; font-weight:700; white-space:nowrap; }
+.total .em { font-size:11px; font-weight:400; color:var(--holaf-text-secondary); }
+.free { display:flex; align-items:center; gap:7px; font-size:11px; color:var(--holaf-text-secondary); white-space:nowrap; }
+.free .bar {
+  width:78px; height:6px; border-radius:3px; overflow:hidden; display:inline-block;
+  background:color-mix(in srgb, #000 45%, transparent); border:1px solid var(--holaf-border-color);
+}
+.free .bar i { display:block; height:100%; background:linear-gradient(90deg, #8C6A4A, var(--holaf-accent-color)); }
+.btn {
+  display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 11px; cursor:pointer;
+  font-size:12px; font-family:inherit; border-radius:4px; white-space:nowrap;
+  background:var(--aih-btn-bg); color:var(--holaf-text-primary); border:1px solid var(--aih-border-strong);
+}
+.btn.accent { background:var(--holaf-button-background); color:var(--holaf-button-text); border-color:transparent; font-weight:600; }
+.btn.danger { background:#c04040; border-color:#a03030; color:#fff; }
+.btn.ghost { background:transparent; }
+.btn:disabled { opacity:.45; }
+.btn.sm { height:24px; padding:0 8px; font-size:11px; }
+
+.searchbox {
+  display:inline-flex; align-items:center; gap:7px; height:26px; padding:0 9px; min-width:230px;
+  background:var(--holaf-input-background); border:1px solid var(--holaf-border-color); border-radius:4px;
+  color:var(--holaf-text-secondary); font-size:11.5px;
+}
+.chk { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; color:var(--holaf-text-secondary); white-space:nowrap; }
+
+/* ─── Zone principale : treemap + liste ──────────────────────────────────── */
+.st-main { flex:1; min-height:0; display:flex; }
+.st-tm { flex:1; min-width:0; display:flex; flex-direction:column; padding:10px 10px 8px; gap:8px; }
+.st-crumb {
+  display:flex; align-items:center; gap:8px; font-size:12px; flex-shrink:0;
+  color:var(--holaf-text-secondary);
+}
+.st-crumb .sep { color:#5A5A5A; }
+.st-crumb .cur { color:var(--holaf-text-primary); font-weight:600; }
+.st-crumb .link { color:var(--aih-text); }
+.st-tm-wrap { flex:1; min-height:0; position:relative; }
+.st-tm-wrap svg { display:block; width:100%; height:100%; }
+.tm-dirlab { font-size:11px; font-weight:700; fill:#CFCFCF; font-family:sans-serif; }
+.tm-filelab { font-size:10px; fill:#FFFFFF; fill-opacity:.92; font-family:sans-serif; }
+.tm-filesz { font-size:9.5px; fill:#FFFFFF; fill-opacity:.72; font-family:sans-serif; }
+.tm-tip text { font-family:sans-serif; }
+.tm-tip text.t1 { font-size:11px; font-weight:700; fill:#FFFFFF; }
+.tm-tip text.t2 { font-size:10px; fill:#D8D8D8; }
+.tm-tip text.t3 { font-size:9.5px; fill:#A0A0A0; }
+.st-legend {
+  display:flex; flex-wrap:wrap; gap:5px 12px; font-size:11px; flex-shrink:0;
+  color:var(--holaf-text-secondary); align-items:center;
+}
+.st-legend .lg { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+.st-legend .lg i { width:9px; height:9px; border-radius:2px; display:inline-block; }
+.st-legend .lg b { color:var(--aih-text); font-weight:600; }
+.st-legend .ttl { color:var(--holaf-text-secondary); display:inline-flex; align-items:center; gap:5px; }
+
+/* ─── Panneau liste ──────────────────────────────────────────────────────── */
+.st-list {
+  flex:0 0 470px; min-width:0; display:flex; flex-direction:column;
+  border-left:1px solid var(--holaf-border-color);
+  background-color:color-mix(in srgb, var(--holaf-background-secondary) 45%, transparent);
+  position:relative;
+}
+.st-list-head {
+  display:flex; align-items:center; gap:6px; padding:8px 10px; flex-shrink:0;
+  border-bottom:1px solid var(--holaf-border-color); font-size:12px; font-weight:600;
+}
+.st-list-head .ic { color:var(--holaf-text-secondary); }
+.st-list-head .cnt { color:var(--holaf-text-secondary); font-weight:400; font-size:11px; margin-left:auto; }
+.st-cols, .st-row {
+  display:grid; grid-template-columns:16px minmax(0,1fr) 62px 50px 72px; gap:6px;
+  align-items:center; padding:0 10px;
+}
+.st-cols {
+  height:24px; flex-shrink:0; font-size:10.5px; color:var(--holaf-text-secondary);
+  border-bottom:1px solid var(--holaf-border-color);
+  background-color:color-mix(in srgb, var(--holaf-text-primary) 3%, transparent);
+}
+.st-cols .s { display:inline-flex; align-items:center; gap:3px; justify-content:flex-end; }
+.st-cols .s.act { color:var(--aih-accent); font-weight:700; }
+.st-cols .n { display:flex; align-items:center; gap:6px; }
+.st-rows { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; }
+.st-rows::-webkit-scrollbar { width:10px; }
+.st-rows::-webkit-scrollbar-track { background:var(--holaf-scrollbar-track); }
+.st-rows::-webkit-scrollbar-thumb {
+  background-color:var(--holaf-scrollbar-thumb); border-radius:5px; border:2px solid var(--holaf-scrollbar-track);
+}
+.st-row { height:24px; font-size:12px; border-left:2px solid transparent; }
+.st-row:hover { background:rgba(255,255,255,0.045); }
+.st-row.sel {
+  background:color-mix(in srgb, var(--holaf-accent-color) 13%, transparent);
+  border-left-color:var(--holaf-accent-color);
+}
+.st-row.hov {
+  background:color-mix(in srgb, var(--holaf-accent-color) 7%, transparent);
+  border-left-color:color-mix(in srgb, var(--holaf-accent-color) 55%, transparent);
+}
+.st-name { display:flex; align-items:center; gap:5px; min-width:0; }
+.st-name .txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.st-name .cnt { color:var(--holaf-text-secondary); font-size:10px; flex-shrink:0; }
+.st-dir .txt { font-weight:600; }
+.st-dir .fic { color:var(--holaf-accent-color); }
+.st-file .fic { color:var(--holaf-text-secondary); }
+.chev { color:var(--holaf-text-secondary); flex-shrink:0; }
+.chev-ph { width:13px; flex-shrink:0; }
+.st-size { text-align:right; font-variant-numeric:tabular-nums; }
+.st-pct { text-align:right; font-variant-numeric:tabular-nums; color:var(--holaf-text-secondary); font-size:11px; }
+.st-date { text-align:right; color:var(--holaf-text-secondary); font-size:10.5px; }
+.cb {
+  width:13px; height:13px; border-radius:2px; display:inline-flex; align-items:center; justify-content:center;
+  border:1px solid var(--aih-border-strong); background:var(--holaf-input-background); color:transparent;
+}
+.cb.on { background:var(--holaf-accent-color); border-color:var(--holaf-accent-color); color:#181818; }
+.cb-dash { width:7px; height:2px; background:#181818; border-radius:1px; }
+.st-list-actions {
+  flex-shrink:0; display:flex; align-items:center; gap:6px; padding:7px 10px;
+  border-top:1px solid var(--holaf-border-color);
+  background-color:color-mix(in srgb, var(--holaf-background-secondary) 65%, transparent);
+}
+.st-list-actions .selcount {
+  font-size:11.5px; color:var(--holaf-text-primary); font-weight:600; white-space:nowrap;
+}
+.st-list-actions .selcount em { font-style:normal; color:var(--holaf-text-secondary); font-weight:400; }
+.st-list-actions .push { margin-left:auto; }
+
+/* ─── Barre d'état ───────────────────────────────────────────────────────── */
+.st-status {
+  flex-shrink:0; display:flex; align-items:center; gap:12px; padding:5px 12px;
+  border-top:1px solid var(--holaf-border-color); font-size:10.5px; color:var(--holaf-text-secondary);
+  background-color:color-mix(in srgb, var(--holaf-text-primary) 3%, transparent);
+}
+.st-status .i { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.st-status .push { margin-left:auto; }
+
+/* ─── Modale de confirmation ─────────────────────────────────────────────── */
+.dim { position:absolute; inset:0; background:rgba(0,0,0,0.6); z-index:5; }
+.holaf-dialog {
+  position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+  width:520px; max-width:82%; z-index:6; display:flex; flex-direction:column;
+  background-color:color-mix(in srgb, var(--holaf-background-primary) 97%, transparent);
+  border:1px solid var(--aih-highlight); border-radius:8px;
+  box-shadow:var(--aih-halo), 0 16px 48px rgba(0,0,0,0.7);
+}
+.holaf-dialog .dlg-head {
+  display:flex; align-items:center; gap:9px; padding:10px 14px; font-weight:700; font-size:13px;
+  background-color:color-mix(in srgb, var(--holaf-text-primary) 5%, transparent);
+  border-bottom:1px solid var(--holaf-border-color); border-radius:8px 8px 0 0;
+}
+.holaf-dialog .dlg-head .warn { color:var(--aih-warning); display:inline-flex; }
+.holaf-dialog .dlg-head .x { margin-left:auto; color:var(--holaf-text-secondary); display:inline-flex; }
+.holaf-dialog .dlg-body { padding:14px 16px; display:flex; flex-direction:column; gap:11px; }
+.holaf-dialog .dlg-body .lead { font-size:12.5px; color:var(--holaf-text-primary); line-height:1.5; }
+.holaf-dialog .dlg-body .lead b { color:#FF6B6B; }
+.dlg-list {
+  border:1px solid var(--holaf-border-color); border-radius:6px; overflow:hidden;
+  background:color-mix(in srgb, #000 25%, transparent);
+}
+.dlg-list .it {
+  display:grid; grid-template-columns:14px minmax(0,1fr) 74px; gap:8px; align-items:center;
+  padding:5px 10px; font-size:12px; border-bottom:1px solid rgba(255,255,255,0.05);
+}
+.dlg-list .it:last-child { border-bottom:none; }
+.dlg-list .it .pth { color:var(--holaf-text-secondary); font-size:10.5px; }
+.dlg-list .it .sz { text-align:right; font-variant-numeric:tabular-nums; }
+.dlg-list .it .nm { display:flex; align-items:center; gap:6px; min-width:0; }
+.dlg-list .it .nm .txt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dlg-list .tot {
+  display:flex; justify-content:space-between; padding:7px 10px; font-size:12px; font-weight:700;
+  border-top:1px solid var(--holaf-border-color);
+  background-color:color-mix(in srgb, var(--holaf-accent-color) 8%, transparent);
+}
+.dlg-opt { display:flex; align-items:flex-start; gap:8px; font-size:11.5px; color:var(--holaf-text-secondary); line-height:1.45; }
+.dlg-opt .cb { margin-top:2px; flex-shrink:0; }
+.holaf-dialog .dlg-foot {
+  display:flex; justify-content:flex-end; gap:10px; padding:10px 16px;
+  border-top:1px solid var(--holaf-border-color); border-radius:0 0 8px 8px;
+  background-color:var(--holaf-background-secondary);
+}
+
+/* ─── Barre de progression (scan) ────────────────────────────────────────── */
+.st-progress { display:flex; align-items:center; gap:10px; padding:9px 12px; flex-shrink:0;
+  border-bottom:1px solid var(--holaf-border-color); background-color:color-mix(in srgb, #000 22%, transparent); }
+.st-progress .pth { font-family:monospace; font-size:11px; color:var(--aih-text);
+  background:var(--holaf-input-background); border:1px solid var(--holaf-border-color);
+  border-radius:3px; padding:2px 6px; white-space:nowrap; }
+.pbar { flex:1; height:9px; border-radius:5px; overflow:hidden; position:relative;
+  background:color-mix(in srgb, #000 50%, transparent); border:1px solid var(--holaf-border-color); }
+.pbar i { display:block; height:100%; background:linear-gradient(90deg, #8C5A1A, var(--holaf-accent-color));
+  border-radius:5px; }
+.pbar i::after { content:''; display:block; height:100%;
+  background:repeating-linear-gradient(115deg, rgba(255,255,255,0.16) 0 8px, transparent 8px 16px); }
+.st-progress .pct { font-size:12px; font-weight:700; min-width:38px; text-align:right; }
+.st-progress .stat { font-size:10.5px; color:var(--holaf-text-secondary); white-space:nowrap; }
+.spin { animation:none; color:var(--aih-accent); display:inline-flex; }
+.sk { display:inline-block; height:8px; border-radius:3px;
+  background:linear-gradient(90deg, #2C2C2C, #383838 55%, #2C2C2C); }
+.st-row .st-size.sk, .st-row .st-pct.sk, .st-row .st-date.sk { align-self:center; }
+.st-void { padding:16px 12px; text-align:center; font-size:11px; color:#6E6E6E; font-style:italic; }
+
+/* ─── États vide / erreur ────────────────────────────────────────────────── */
+.state-view {
+  flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:10px; padding:26px; text-align:center; min-height:0;
+}
+.state-view .ico { width:56px; height:56px; border-radius:50%; display:inline-flex; align-items:center;
+  justify-content:center; background:color-mix(in srgb, var(--holaf-text-primary) 6%, transparent);
+  border:1px solid var(--holaf-border-color); }
+.state-view h3 { margin:2px 0 0; font-size:14px; font-weight:600; }
+.state-view p { margin:0; font-size:12px; color:var(--holaf-text-secondary); max-width:400px; line-height:1.55; }
+.state-view code { font-family:monospace; font-size:11.5px; background:var(--holaf-input-background);
+  border:1px solid var(--holaf-border-color); border-radius:3px; padding:1px 5px; color:var(--aih-text); }
+.state-view .acts { display:flex; gap:8px; margin-top:6px; flex-wrap:wrap; justify-content:center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="doc-head">
+<h1>Mockup — Panneau « Stockage » (outil &eacute;quivalent WinDirStat)</h1>
+<p>Panneau <b>overlay plein cadre</b> (&eacute;quivalent du terminal / de la galerie&nbsp;: fen&ecirc;tre flottante <code>.holaf-utility-panel.holaf-floating-window</code>, PAS une node du canvas), pos&eacute; sur un fond de canvas ComfyUI gris sombre. Charte du pack&nbsp;: variables de <code>holaf_themes.css</code> (mode fonc&eacute;, accent orange #D8700D), en-t&ecirc;te et boutons de <code>holaf_shared_panel.css</code>, boutons d&rsquo;action et modale de <code>holaf_image_viewer.css</code> / <code>aih_dialog.css</code>, ic&ocirc;nes de la brique vendor&eacute;e <code>holaf-icons.js</code> (v0.1.12). Montants en Go, virgule d&eacute;cimale, libell&eacute;s en fran&ccedil;ais. Donn&eacute;es simul&eacute;es&nbsp;: <code>ComfyUI/models</code> (111,4 Go, 11 dossiers de premier niveau) + 2<sup>e</sup> racine <code>/mnt/data/models</code> d&eacute;clar&eacute;e dans <code>extra_model_paths.yaml</code> (48,7 Go).</p>
+</div>
+<section class="board">
+<div class="board-head"><span class="num">1</span><h2>Vue principale — treemap + arborescence triable</h2><span class="sub">En-tête de panneau (titre + racines + Rescanner + total/disque) · barre de filtre · treemap squarifié coloré par catégorie avec infobulle · légende chiffrée · liste arborescente triable (cases à cocher, colonnes Taille / % / Date) · barre d’actions Supprimer / Déplacer / Révéler.</span></div>
+<div class="scene">
+  <div class="comfy-topbar">
+    <span class="brand">ComfyUI</span>
+    <span class="mi">File</span><span class="mi">Edit</span><span class="mi">View</span>
+    <span class="mi">Workflow</span><span class="mi">Help</span>
+    <span class="right"><span class="mi">0 nodes</span><span class="mi">Queue: 0</span></span>
+  </div>
+  <div class="comfy-canvas">
+    <div class="fnode" style="left:1.5%; top:9%; width:150px; height:120px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:70%"></div></div>
+    </div>
+    <div class="fnode" style="left:93%; top:30%; width:150px; height:150px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot"></div><div class="slot" style="width:60%"></div></div>
+    </div>
+    <div class="fnode" style="left:2%; top:78%; width:170px; height:110px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:80%"></div></div>
+    </div>
+  </div>
+<div class="holaf-utility-panel frame active" id="holaf-storage-panel">
+  <div class="holaf-utility-header">
+    <span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg>Stockage</span>
+    <div class="holaf-header-button-group">
+      <button class="holaf-header-button" title="Thème"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg></button>
+      <button class="holaf-header-button" title="Plein écran (double-clic sur l'en-tête)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg></button>
+    </div>
+    <span class="aih-zoom-controls" role="group">
+      <button class="aih-dialog-zoom" title="Zoom −">−</button>
+      <button class="aih-dialog-zoom" title="Zoom +">+</button>
+    </span>
+    <button class="holaf-utility-close-button" title="Fermer"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+  </div>
+  
+
+  <div class="st-content">
+    <div class="st-toolbar">
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> Racine</span>
+    <span class="sel"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span><b>models/</b></span><span class="em">ComfyUI · racine par défaut</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="chip extra"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg> extra_model_paths.yaml : /mnt/data/models</span>
+    <span class="chip"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M11 5h10m-10 7h10m-10 7h10M4 4h1v5M4 9h2m.5 11H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"></path></svg> Tout (2 racines)</span>
+    <span class="st-spacer"></span>
+    <span class="total">111,4 Go <span class="em">occupés</span></span>
+    <span class="free"><span class="bar"><i style="width:58%"></i></span>214,3 Go libres / 512 Go</span>
+    <button class="btn accent"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner</button>
+  </div>
+    <div class="st-filterbar">
+    <span class="searchbox"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg><span>Filtrer par nom, extension…</span></span>
+    <span class="chk"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg> Inclure les fichiers &lt; 1 Mo</span>
+    <span class="st-spacer"></span>
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Coloriage :</span>
+    <span class="sel sm"><span>catégorie / type</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></svg> 43 fichiers · 15 dossiers</span>
+  </div>
+    <div class="st-main">
+      <div class="st-tm">
+        <div class="st-tm-wrap"><svg viewBox="0 0 960 800" preserveAspectRatio="xMidYMid meet"><rect x="0.0" y="0.0" width="960.0" height="800.0" rx="4" fill="#191919" stroke="#3F3F3F" stroke-width="1"/>
+<rect x="5.0" y="5.0" width="580.0" height="504.9" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="10.0" y="18.0" class="tm-dirlab">checkpoints/ · 43,6 Go</text>
+<rect x="8.0" y="29.0" width="312.4" height="476.9" rx="2" fill="#4CAF50" fill-opacity="1.00" stroke="#FFFFFF" stroke-width="1.8" class="tm-file hover"/>
+<text x="13.0" y="43.0" class="tm-filelab">flux1-dev.safetensors</text>
+<text x="13.0" y="57.0" class="tm-filesz">23,8 Go</text>
+<rect x="322.4" y="29.0" width="259.6" height="165.9" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="43.0" class="tm-filelab">sd_xl_base_1.0.safetensors</text>
+<text x="327.4" y="57.0" class="tm-filesz">6,9 Go</text>
+<rect x="322.4" y="196.9" width="259.6" height="154.3" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="210.9" class="tm-filelab">juggernautXL_v9Rundiffusion.safetensors</text>
+<text x="327.4" y="224.9" class="tm-filesz">6,5 Go</text>
+<rect x="322.4" y="353.1" width="259.6" height="101.3" rx="2" fill="#D8700D" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="367.1" class="tm-filelab">sd15_v1-5-pruned-emaonly.ckpt</text>
+<text x="327.4" y="381.1" class="tm-filesz">4,3 Go</text>
+<rect x="322.4" y="456.4" width="259.6" height="49.5" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="470.4" class="tm-filelab">realisticVision_v51.safetensors</text>
+<text x="327.4" y="484.4" class="tm-filesz">2,1 Go</text>
+<rect x="5.0" y="511.9" width="580.0" height="283.1" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="10.0" y="524.9" class="tm-dirlab">diffusion_models/ · 24,5 Go</text>
+<rect x="8.0" y="535.9" width="574.0" height="247.5" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="13.0" y="549.9" class="tm-filelab">flux1-schnell.safetensors</text>
+<text x="13.0" y="563.9" class="tm-filesz">23,8 Go</text>
+<rect x="8.0" y="785.5" width="574.0" height="5.5" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="587.0" y="5.0" width="368.0" height="334.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="592.0" y="18.0" class="tm-dirlab">loras/ · 18,4 Go</text>
+<rect x="590.0" y="29.0" width="362.0" height="160.3" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="595.0" y="42.0" class="tm-dirlab">sdxl/ · 9,7 Go</text>
+<rect x="593.0" y="50.0" width="225.4" height="135.3" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="598.0" y="64.0" class="tm-filelab">sdxl_style_collectif_v4.safetensors</text>
+<text x="598.0" y="78.0" class="tm-filesz">6,2 Go</text>
+<rect x="820.5" y="50.0" width="63.3" height="64.1" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="825.5" y="64.0" class="tm-filelab">sdxl_lig…</text>
+<rect x="885.7" y="50.0" width="63.3" height="64.1" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="890.7" y="64.0" class="tm-filelab">lcm_lora…</text>
+<rect x="820.5" y="116.1" width="41.5" height="69.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="864.0" y="116.1" width="45.8" height="44.8" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="869.0" y="130.1" class="tm-filelab">hyper…</text>
+<rect x="864.0" y="162.9" width="45.8" height="22.4" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="869.0" y="176.9" class="tm-filelab">studi…</text>
+<rect x="911.8" y="116.1" width="37.2" height="26.5" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="911.8" y="144.6" width="20.6" height="40.7" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="934.4" y="144.6" width="14.6" height="40.7" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="590.0" y="191.3" width="362.0" height="144.2" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="595.0" y="204.3" class="tm-dirlab">flux/ · 8,7 Go</text>
+<rect x="593.0" y="212.3" width="138.4" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="598.0" y="226.3" class="tm-filelab">flux_realism_v3.safete…</text>
+<text x="598.0" y="240.3" class="tm-filesz">3,4 Go</text>
+<rect x="733.4" y="212.3" width="87.5" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="738.4" y="226.3" class="tm-filelab">flux_anime_l…</text>
+<text x="738.4" y="240.3" class="tm-filesz">2,2 Go</text>
+<rect x="822.9" y="212.3" width="65.3" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="827.9" y="226.3" class="tm-filelab">flux_wat…</text>
+<rect x="890.2" y="212.3" width="34.1" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="926.4" y="212.3" width="22.6" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="587.0" y="341.6" width="207.6" height="263.4" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="592.0" y="354.6" class="tm-dirlab">LLM/ · 8,2 Go</text>
+<rect x="590.0" y="365.6" width="201.6" height="133.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="595.0" y="379.6" class="tm-filelab">Qwen2.5-7B-Instruct-Q4_K_M.gguf</text>
+<text x="595.0" y="393.6" class="tm-filesz">4,7 Go</text>
+<rect x="590.0" y="500.7" width="131.4" height="100.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="595.0" y="514.7" class="tm-filelab">llama-3.2-3B-Instruc…</text>
+<text x="595.0" y="528.7" class="tm-filesz">2,3 Go</text>
+<rect x="723.5" y="500.7" width="47.5" height="100.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="728.5" y="514.7" class="tm-filelab">mmpro…</text>
+<rect x="772.9" y="500.7" width="18.7" height="100.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="796.6" y="341.6" width="158.4" height="263.4" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="801.6" y="354.6" class="tm-dirlab">controlnet/ · 6,3 Go</text>
+<rect x="799.6" y="365.6" width="152.4" height="89.3" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="804.6" y="379.6" class="tm-filelab">control-lora-canny-rank1…</text>
+<text x="804.6" y="393.6" class="tm-filesz">2,4 Go</text>
+<rect x="799.6" y="456.9" width="152.4" height="89.3" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="804.6" y="470.9" class="tm-filelab">control-lora-depth-rank1…</text>
+<text x="804.6" y="484.9" class="tm-filesz">2,4 Go</text>
+<rect x="799.6" y="548.2" width="152.4" height="52.7" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="804.6" y="562.2" class="tm-filelab">control_v11p_sd15_openpo…</text>
+<text x="804.6" y="576.2" class="tm-filesz">1,4 Go</text>
+<rect x="587.0" y="607.0" width="181.0" height="188.0" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="592.0" y="620.0" class="tm-dirlab">clip/ · 5,1 Go</text>
+<rect x="590.0" y="631.0" width="175.0" height="152.2" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="595.0" y="645.0" class="tm-filelab">t5xxl_fp8_e4m3fn.safetensors</text>
+<text x="595.0" y="659.0" class="tm-filesz">4,9 Go</text>
+<rect x="590.0" y="785.1" width="175.0" height="5.9" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="770.1" y="607.0" width="184.9" height="100.4" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="775.1" y="620.0" class="tm-dirlab">clip_vision/ · 2,8 Go</text>
+<rect x="773.1" y="631.0" width="178.9" height="63.0" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="778.1" y="644.0" class="tm-dirlab">CLIP-ViT-H-14-laion…/ · 2,5 Go</text>
+<rect x="776.1" y="652.0" width="172.9" height="38.0" rx="2" fill="#E0B341" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="781.1" y="666.0" class="tm-filelab">pytorch_model.bin</text>
+<text x="781.1" y="680.0" class="tm-filesz">2,5 Go</text>
+<rect x="773.1" y="695.9" width="178.9" height="7.5" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="775.1" y="697.9" width="174.9" height="3.5" rx="2" fill="#333" stroke="none"/>
+<rect x="770.1" y="709.4" width="90.7" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="773.1" y="713.4" width="84.7" height="54.4" rx="2" fill="#D9583C" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="778.1" y="727.4" class="tm-filelab">ip-adapter-p…</text>
+<text x="778.1" y="741.4" class="tm-filesz">870 Mo</text>
+<rect x="773.1" y="769.8" width="84.7" height="21.2" rx="2" fill="#D9583C" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="778.1" y="783.8" class="tm-filelab">ip-adapter_s…</text>
+<rect x="862.8" y="709.4" width="72.2" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="865.8" y="713.4" width="32.1" height="51.1" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="899.8" y="713.4" width="32.1" height="51.1" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="865.8" y="766.5" width="66.2" height="24.5" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="870.8" y="780.5" class="tm-filelab">vae-ft-ms…</text>
+<rect x="936.9" y="709.4" width="16.5" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="939.9" y="713.4" width="10.5" height="17.9" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="939.9" y="733.3" width="10.5" height="17.9" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="939.9" y="753.2" width="4.3" height="37.8" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="946.2" y="753.2" width="4.3" height="37.8" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="955.5" y="709.4" width="-0.5" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="957.5" y="711.4" width="1.0" height="81.6" rx="2" fill="#333" stroke="none"/><g class="tm-tip" transform="translate(55.2,181.5)">
+<rect x="0" y="0" width="218" height="76" rx="6" fill="#101010" fill-opacity="0.94" stroke="#D8700D" stroke-width="1"/>
+<text x="10" y="21" class="t1">flux1-dev.safetensors</text>
+<text x="10" y="36" class="t2">23,8 Go · 21,4 % de models/</text>
+<text x="10" y="51" class="t3">checkpoints/ · safetensors</text>
+<text x="10" y="66" class="t3">modifié le 12/03/2025 · 1 seul exemplaire</text>
+</g></svg></div>
+        <div class="st-legend"><span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Légende</span><span class="lg"><i style="background:#4CAF50"></i>safetensors <b>73,8 Go</b></span><span class="lg"><i style="background:#D8700D"></i>ckpt <b>4,3 Go</b></span><span class="lg"><i style="background:#8B7BF0"></i>gguf <b>8,2 Go</b></span><span class="lg"><i style="background:#E0B341"></i>pytorch_model.bin <b>2,8 Go</b></span><span class="lg"><i style="background:#D9583C"></i>.bin <b>1,2 Go</b></span><span class="lg"><i style="background:#2E9EB5"></i>VAE <b>983 Mo</b></span><span class="lg"><i style="background:#4C82D8"></i>LoRA <b>18,4 Go</b></span><span class="lg"><i style="background:#7A7A7A"></i>autres <b>1,7 Go</b></span></div>
+      </div>
+      <aside class="st-list">
+    <div class="st-list-head"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13"></path></svg> Arborescence<span class="cnt">43 fichiers · sélection multiple</span></div>
+    <div class="st-cols">
+      <span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg></span>
+      <span class="n">Nom </span>
+      <span class="s act">Taille <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M12 5v14m7-7l-7 7l-7-7"></path></svg></span>
+      <span class="s">%</span>
+      <span class="s">Date</span>
+    </div>
+    <div class="st-rows">
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">checkpoints/</span><span class="cnt">5 fichiers</span></span><span class="st-size">43,6 Go</span><span class="st-pct">39,1 %</span><span class="st-date">—</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux1-dev.safetensors</span></span><span class="st-size">23,8 Go</span><span class="st-pct">21,4 %</span><span class="st-date">12/03/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sd_xl_base_1.0.safetensors</span></span><span class="st-size">6,9 Go</span><span class="st-pct">6,2 %</span><span class="st-date">08/01/2025</span></div>
+<div class="st-row st-file sel"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic cbmark"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">juggernautXL_v9Rundiffusion.safetensors</span></span><span class="st-size">6,5 Go</span><span class="st-pct">5,8 %</span><span class="st-date">21/11/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sd15_v1-5-pruned-emaonly.ckpt</span></span><span class="st-size">4,3 Go</span><span class="st-pct">3,8 %</span><span class="st-date">03/06/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">realisticVision_v51.safetensors</span></span><span class="st-size">2,1 Go</span><span class="st-pct">1,9 %</span><span class="st-date">17/09/2024</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">diffusion_models/</span><span class="cnt">2 fichiers</span></span><span class="st-size">24,5 Go</span><span class="st-pct">22,0 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir sel"><span class="cb on"><i class="cb-dash"></i></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">loras/</span><span class="cnt">14 fichiers</span></span><span class="st-size">18,4 Go</span><span class="st-pct">16,5 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir sel"><span class="cb on"><i class="cb-dash"></i></span><span class="st-name" style="padding-left:24px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">sdxl/</span><span class="cnt">9 fichiers</span></span><span class="st-size">9,7 Go</span><span class="st-pct">8,7 %</span><span class="st-date">—</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sdxl_style_collectif_v4.safetensors</span></span><span class="st-size">6,2 Go</span><span class="st-pct">5,5 %</span><span class="st-date">30/01/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sdxl_lightning_8step_lora.safetensors</span></span><span class="st-size">870 Mo</span><span class="st-pct">0,8 %</span><span class="st-date">14/12/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">lcm_lora_sdxl.safetensors</span></span><span class="st-size">870 Mo</span><span class="st-pct">0,8 %</span><span class="st-date">14/12/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">niji_style_v4.safetensors</span></span><span class="st-size">625 Mo</span><span class="st-pct">0,5 %</span><span class="st-date">09/10/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">hyper_realism_xl.safetensors</span></span><span class="st-size">451 Mo</span><span class="st-pct">0,4 %</span><span class="st-date">22/08/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">studio_ghibli_style_v2.safetensors</span></span><span class="st-size">236 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">05/07/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">film_grain_v2.safetensors</span></span><span class="st-size">225 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">13/02/2025</span></div>
+<div class="st-row st-file sel"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic cbmark"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">pixel_art_xl_v3.safetensors</span></span><span class="st-size">195 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">18/05/2025</span></div>
+<div class="st-row st-file sel"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic cbmark"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">add_detail.safetensors</span></span><span class="st-size">143 Mo</span><span class="st-pct">0,1 %</span><span class="st-date">01/03/2024</span></div>
+<div class="st-row st-dir sel"><span class="cb on"><i class="cb-dash"></i></span><span class="st-name" style="padding-left:24px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">flux/</span><span class="cnt">5 fichiers</span></span><span class="st-size">8,7 Go</span><span class="st-pct">7,8 %</span><span class="st-date">—</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_realism_v3.safetensors</span></span><span class="st-size">3,4 Go</span><span class="st-pct">3,1 %</span><span class="st-date">04/04/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_anime_lineart.safetensors</span></span><span class="st-size">2,2 Go</span><span class="st-pct">2,0 %</span><span class="st-date">19/03/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_watercolor_v2.safetensors</span></span><span class="st-size">1,6 Go</span><span class="st-pct">1,5 %</span><span class="st-date">02/05/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_product_shot.safetensors</span></span><span class="st-size">901 Mo</span><span class="st-pct">0,8 %</span><span class="st-date">26/04/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_scribble_style.safetensors</span></span><span class="st-size">614 Mo</span><span class="st-pct">0,5 %</span><span class="st-date">11/05/2025</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">LLM/</span><span class="cnt">4 fichiers</span></span><span class="st-size">8,2 Go</span><span class="st-pct">7,4 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">controlnet/</span><span class="cnt">3 fichiers</span></span><span class="st-size">6,3 Go</span><span class="st-pct">5,6 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">clip/</span><span class="cnt">2 fichiers</span></span><span class="st-size">5,1 Go</span><span class="st-pct">4,6 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">clip_vision/</span><span class="cnt">2 fichiers</span></span><span class="st-size">2,8 Go</span><span class="st-pct">2,5 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">ipadapter/</span><span class="cnt">2 fichiers</span></span><span class="st-size">1,2 Go</span><span class="st-pct">1,1 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">vae/</span><span class="cnt">3 fichiers</span></span><span class="st-size">983 Mo</span><span class="st-pct">0,9 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">upscale_models/</span><span class="cnt">4 fichiers</span></span><span class="st-size">246 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">embeddings/</span><span class="cnt">2 fichiers</span></span><span class="st-size">20 Mo</span><span class="st-pct">0,0 %</span><span class="st-date">—</span></div>
+    </div>
+    <div class="st-list-actions">
+      <span class="selcount">3 sélectionnés <em>· 6,8 Go</em></span>
+      <span class="push"></span>
+      <button class="btn danger sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 11v6m4-6v6m5-11v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg> Supprimer</button>
+      <button class="btn sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg> Déplacer</button>
+      <button class="btn ghost sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3"></path></svg> Révéler</button>
+    </div>
+  </aside>
+    </div>
+    <div class="st-status">
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg> Dernier scan : 14:22 (il y a 4 min)</span>
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> 111,4 Go · 43 fichiers</span>
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg> 2 racines (models + extra_model_paths.yaml)</span>
+    <span class="push i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21.801 10A10 10 0 1 1 17 3.335"></path><path d="m9 11 3 3L22 4"></path></svg> Cache model_knowledge synchronisé</span>
+  </div>
+  </div>
+  <div class="holaf-resize-se"></div>
+</div>
+</div>
+<div class="board-note"><b>Sélection montrée :</b> juggernautXL (6,46 Go) + pixel_art_xl_v3 (0,19 Go) + add_detail (0,14 Go) = <b>6,8 Go</b> — c’est cette sélection qui déclenche la planche 3. La racine <code>models/</code> (ComfyUI) est active ; la 2<sup>e</sup> racine <code>/mnt/data/models</code> provient d’<code>extra_model_paths.yaml</code> (puce orange).</div>
+</section>
+<section class="board">
+<div class="board-head"><span class="num">2</span><h2>Drill-down — clic sur un dossier</h2><span class="sub">Fil d’Ariane <code>models/ › checkpoints/</code> + bouton Remonter · treemap zoomé sur le dossier (5 fichiers) · liste filtrée sur le dossier · la sélection et les actions restent disponibles.</span></div>
+<div class="scene">
+  <div class="comfy-topbar">
+    <span class="brand">ComfyUI</span>
+    <span class="mi">File</span><span class="mi">Edit</span><span class="mi">View</span>
+    <span class="mi">Workflow</span><span class="mi">Help</span>
+    <span class="right"><span class="mi">0 nodes</span><span class="mi">Queue: 0</span></span>
+  </div>
+  <div class="comfy-canvas">
+    <div class="fnode" style="left:1.5%; top:9%; width:150px; height:120px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:70%"></div></div>
+    </div>
+    <div class="fnode" style="left:93%; top:30%; width:150px; height:150px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot"></div><div class="slot" style="width:60%"></div></div>
+    </div>
+    <div class="fnode" style="left:2%; top:78%; width:170px; height:110px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:80%"></div></div>
+    </div>
+  </div>
+<div class="holaf-utility-panel frame active" id="holaf-storage-panel-p2">
+  <div class="holaf-utility-header">
+    <span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg>Stockage</span>
+    <div class="holaf-header-button-group">
+      <button class="holaf-header-button" title="Thème"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg></button>
+      <button class="holaf-header-button" title="Plein écran (double-clic sur l'en-tête)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg></button>
+    </div>
+    <span class="aih-zoom-controls" role="group">
+      <button class="aih-dialog-zoom" title="Zoom −">−</button>
+      <button class="aih-dialog-zoom" title="Zoom +">+</button>
+    </span>
+    <button class="holaf-utility-close-button" title="Fermer"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+  </div>
+  
+
+  <div class="st-content">
+    <div class="st-toolbar">
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> Racine</span>
+    <span class="sel"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span><b>models/</b></span><span class="em">ComfyUI · racine par défaut</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="chip extra"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg> extra_model_paths.yaml : /mnt/data/models</span>
+    <span class="chip"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M11 5h10m-10 7h10m-10 7h10M4 4h1v5M4 9h2m.5 11H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"></path></svg> Tout (2 racines)</span>
+    <span class="st-spacer"></span>
+    <span class="total">111,4 Go <span class="em">occupés</span></span>
+    <span class="free"><span class="bar"><i style="width:58%"></i></span>214,3 Go libres / 512 Go</span>
+    <button class="btn accent"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner</button>
+  </div>
+    <div class="st-filterbar">
+    <span class="searchbox"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg><span>Filtrer par nom, extension…</span></span>
+    <span class="chk"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg> Inclure les fichiers &lt; 1 Mo</span>
+    <span class="st-spacer"></span>
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Coloriage :</span>
+    <span class="sel sm"><span>catégorie / type</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></svg> 5 fichiers · 0 dossiers</span>
+  </div>
+    <div class="st-main">
+      <div class="st-tm">
+        <div class="st-crumb">
+          <button class="btn sm ghost"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg> Remonter</button>
+          <span class="link">models/</span><span class="sep"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="9 18 15 12 9 6"></polyline></svg></span>
+          <span class="cur">checkpoints/</span>
+          <span class="st-spacer"></span>
+          <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg> 43,6 Go · 5 fichiers · 39,1 % de models/</span>
+        </div>
+        <div class="st-tm-wrap"><svg viewBox="0 0 960 800" preserveAspectRatio="xMidYMid meet"><rect x="0.0" y="0.0" width="960.0" height="800.0" rx="4" fill="#191919" stroke="#3F3F3F" stroke-width="1"/>
+<rect x="5.0" y="5.0" width="517.7" height="790.0" rx="2" fill="#4CAF50" fill-opacity="1.00" stroke="#FFFFFF" stroke-width="1.8" class="tm-file hover"/>
+<text x="10.0" y="19.0" class="tm-filelab">flux1-dev.safetensors</text>
+<text x="10.0" y="33.0" class="tm-filesz">23,8 Go</text>
+<rect x="524.7" y="5.0" width="430.3" height="275.6" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="529.7" y="19.0" class="tm-filelab">sd_xl_base_1.0.safetensors</text>
+<text x="529.7" y="33.0" class="tm-filesz">6,9 Go</text>
+<rect x="524.7" y="282.6" width="430.3" height="256.4" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="529.7" y="296.6" class="tm-filelab">juggernautXL_v9Rundiffusion.safetensors</text>
+<text x="529.7" y="310.6" class="tm-filesz">6,5 Go</text>
+<rect x="524.7" y="541.0" width="430.3" height="168.8" rx="2" fill="#D8700D" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="529.7" y="555.0" class="tm-filelab">sd15_v1-5-pruned-emaonly.ckpt</text>
+<text x="529.7" y="569.0" class="tm-filesz">4,3 Go</text>
+<rect x="524.7" y="711.8" width="430.3" height="83.2" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="529.7" y="725.8" class="tm-filelab">realisticVision_v51.safetensors</text>
+<text x="529.7" y="739.8" class="tm-filesz">2,1 Go</text><g class="tm-tip" transform="translate(154.8,329.0)">
+<rect x="0" y="0" width="218" height="61" rx="6" fill="#101010" fill-opacity="0.94" stroke="#D8700D" stroke-width="1"/>
+<text x="10" y="21" class="t1">flux1-dev.safetensors</text>
+<text x="10" y="36" class="t2">23,8 Go · 54,6 % de checkpoints/</text>
+<text x="10" y="51" class="t3">safetensors · 12/03/2025</text>
+</g></svg></div>
+        <div class="st-legend"><span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Légende</span><span class="lg"><i style="background:#4CAF50"></i>safetensors <b>39,3 Go</b></span><span class="lg"><i style="background:#D8700D"></i>ckpt <b>4,3 Go</b></span></div>
+      </div>
+      <aside class="st-list">
+    <div class="st-list-head"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13"></path></svg> Arborescence<span class="cnt">dossier filtré : checkpoints/</span></div>
+    <div class="st-cols">
+      <span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg></span>
+      <span class="n">Nom </span>
+      <span class="s act">Taille <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M12 5v14m7-7l-7 7l-7-7"></path></svg></span>
+      <span class="s">%</span>
+      <span class="s">Date</span>
+    </div>
+    <div class="st-rows">
+<div class="st-row st-file hov"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic cbmark"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux1-dev.safetensors</span></span><span class="st-size">23,8 Go</span><span class="st-pct">54,6 %</span><span class="st-date">12/03/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sd_xl_base_1.0.safetensors</span></span><span class="st-size">6,9 Go</span><span class="st-pct">15,9 %</span><span class="st-date">08/01/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">juggernautXL_v9Rundiffusion.safetensors</span></span><span class="st-size">6,5 Go</span><span class="st-pct">14,8 %</span><span class="st-date">21/11/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sd15_v1-5-pruned-emaonly.ckpt</span></span><span class="st-size">4,3 Go</span><span class="st-pct">9,8 %</span><span class="st-date">03/06/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">realisticVision_v51.safetensors</span></span><span class="st-size">2,1 Go</span><span class="st-pct">4,9 %</span><span class="st-date">17/09/2024</span></div>
+    </div>
+    <div class="st-list-actions">
+      <span class="selcount">0 sélectionné <em>· cochez pour agir</em></span>
+      <span class="push"></span>
+      <button class="btn danger sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 11v6m4-6v6m5-11v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg> Supprimer</button>
+      <button class="btn sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg> Déplacer</button>
+      <button class="btn ghost sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3"></path></svg> Révéler</button>
+    </div>
+  </aside>
+    </div>
+    <div class="st-status">
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg> Dernier scan : 14:22 (il y a 4 min)</span>
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> 111,4 Go · 43 fichiers</span>
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg> 2 racines (models + extra_model_paths.yaml)</span>
+    <span class="push i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21.801 10A10 10 0 1 1 17 3.335"></path><path d="m9 11 3 3L22 4"></path></svg> Cache model_knowledge synchronisé</span>
+  </div>
+  </div>
+  <div class="holaf-resize-se"></div>
+</div>
+</div>
+<div class="board-note">Le survol d’un rectangle du treemap surligne la ligne correspondante dans la liste (et inversement) — ici <code>flux1-dev.safetensors</code>, 23,8 Go.</div>
+</section>
+<section class="board">
+<div class="board-head"><span class="num">3</span><h2>Confirmation de suppression</h2><span class="sub">Modale par-dessus le panneau assombri · titre « Supprimer 3 fichiers · 6,8 Go ? » · liste détaillée avec chemin et taille · total à libérer · case « purger le cache model_knowledge » · bouton rouge « Supprimer définitivement ».</span></div>
+<div class="scene">
+  <div class="comfy-topbar">
+    <span class="brand">ComfyUI</span>
+    <span class="mi">File</span><span class="mi">Edit</span><span class="mi">View</span>
+    <span class="mi">Workflow</span><span class="mi">Help</span>
+    <span class="right"><span class="mi">0 nodes</span><span class="mi">Queue: 0</span></span>
+  </div>
+  <div class="comfy-canvas">
+    <div class="fnode" style="left:1.5%; top:9%; width:150px; height:120px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:70%"></div></div>
+    </div>
+    <div class="fnode" style="left:93%; top:30%; width:150px; height:150px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot"></div><div class="slot" style="width:60%"></div></div>
+    </div>
+    <div class="fnode" style="left:2%; top:78%; width:170px; height:110px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:80%"></div></div>
+    </div>
+  </div>
+<div class="holaf-utility-panel frame" id="holaf-storage-panel">
+  <div class="holaf-utility-header">
+    <span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg>Stockage</span>
+    <div class="holaf-header-button-group">
+      <button class="holaf-header-button" title="Thème"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg></button>
+      <button class="holaf-header-button" title="Plein écran (double-clic sur l'en-tête)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg></button>
+    </div>
+    <span class="aih-zoom-controls" role="group">
+      <button class="aih-dialog-zoom" title="Zoom −">−</button>
+      <button class="aih-dialog-zoom" title="Zoom +">+</button>
+    </span>
+    <button class="holaf-utility-close-button" title="Fermer"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+  </div>
+  
+
+  <div class="st-content">
+    <div class="st-toolbar">
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> Racine</span>
+    <span class="sel"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span><b>models/</b></span><span class="em">ComfyUI · racine par défaut</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="chip extra"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg> extra_model_paths.yaml : /mnt/data/models</span>
+    <span class="chip"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M11 5h10m-10 7h10m-10 7h10M4 4h1v5M4 9h2m.5 11H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"></path></svg> Tout (2 racines)</span>
+    <span class="st-spacer"></span>
+    <span class="total">111,4 Go <span class="em">occupés</span></span>
+    <span class="free"><span class="bar"><i style="width:58%"></i></span>214,3 Go libres / 512 Go</span>
+    <button class="btn accent"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner</button>
+  </div>
+    <div class="st-filterbar">
+    <span class="searchbox"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg><span>Filtrer par nom, extension…</span></span>
+    <span class="chk"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg> Inclure les fichiers &lt; 1 Mo</span>
+    <span class="st-spacer"></span>
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Coloriage :</span>
+    <span class="sel sm"><span>catégorie / type</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></svg> 43 fichiers · 15 dossiers</span>
+  </div>
+    <div class="st-main">
+      <div class="st-tm">
+        <div class="st-tm-wrap"><svg viewBox="0 0 960 800" preserveAspectRatio="xMidYMid meet"><rect x="0.0" y="0.0" width="960.0" height="800.0" rx="4" fill="#191919" stroke="#3F3F3F" stroke-width="1"/>
+<rect x="5.0" y="5.0" width="580.0" height="504.9" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="10.0" y="18.0" class="tm-dirlab">checkpoints/ · 43,6 Go</text>
+<rect x="8.0" y="29.0" width="312.4" height="476.9" rx="2" fill="#4CAF50" fill-opacity="1.00" stroke="#FFFFFF" stroke-width="1.8" class="tm-file hover"/>
+<text x="13.0" y="43.0" class="tm-filelab">flux1-dev.safetensors</text>
+<text x="13.0" y="57.0" class="tm-filesz">23,8 Go</text>
+<rect x="322.4" y="29.0" width="259.6" height="165.9" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="43.0" class="tm-filelab">sd_xl_base_1.0.safetensors</text>
+<text x="327.4" y="57.0" class="tm-filesz">6,9 Go</text>
+<rect x="322.4" y="196.9" width="259.6" height="154.3" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="210.9" class="tm-filelab">juggernautXL_v9Rundiffusion.safetensors</text>
+<text x="327.4" y="224.9" class="tm-filesz">6,5 Go</text>
+<rect x="322.4" y="353.1" width="259.6" height="101.3" rx="2" fill="#D8700D" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="367.1" class="tm-filelab">sd15_v1-5-pruned-emaonly.ckpt</text>
+<text x="327.4" y="381.1" class="tm-filesz">4,3 Go</text>
+<rect x="322.4" y="456.4" width="259.6" height="49.5" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="327.4" y="470.4" class="tm-filelab">realisticVision_v51.safetensors</text>
+<text x="327.4" y="484.4" class="tm-filesz">2,1 Go</text>
+<rect x="5.0" y="511.9" width="580.0" height="283.1" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="10.0" y="524.9" class="tm-dirlab">diffusion_models/ · 24,5 Go</text>
+<rect x="8.0" y="535.9" width="574.0" height="247.5" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="13.0" y="549.9" class="tm-filelab">flux1-schnell.safetensors</text>
+<text x="13.0" y="563.9" class="tm-filesz">23,8 Go</text>
+<rect x="8.0" y="785.5" width="574.0" height="5.5" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="587.0" y="5.0" width="368.0" height="334.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="592.0" y="18.0" class="tm-dirlab">loras/ · 18,4 Go</text>
+<rect x="590.0" y="29.0" width="362.0" height="160.3" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="595.0" y="42.0" class="tm-dirlab">sdxl/ · 9,7 Go</text>
+<rect x="593.0" y="50.0" width="225.4" height="135.3" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="598.0" y="64.0" class="tm-filelab">sdxl_style_collectif_v4.safetensors</text>
+<text x="598.0" y="78.0" class="tm-filesz">6,2 Go</text>
+<rect x="820.5" y="50.0" width="63.3" height="64.1" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="825.5" y="64.0" class="tm-filelab">sdxl_lig…</text>
+<rect x="885.7" y="50.0" width="63.3" height="64.1" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="890.7" y="64.0" class="tm-filelab">lcm_lora…</text>
+<rect x="820.5" y="116.1" width="41.5" height="69.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="864.0" y="116.1" width="45.8" height="44.8" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="869.0" y="130.1" class="tm-filelab">hyper…</text>
+<rect x="864.0" y="162.9" width="45.8" height="22.4" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="869.0" y="176.9" class="tm-filelab">studi…</text>
+<rect x="911.8" y="116.1" width="37.2" height="26.5" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="911.8" y="144.6" width="20.6" height="40.7" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="934.4" y="144.6" width="14.6" height="40.7" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="590.0" y="191.3" width="362.0" height="144.2" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="595.0" y="204.3" class="tm-dirlab">flux/ · 8,7 Go</text>
+<rect x="593.0" y="212.3" width="138.4" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="598.0" y="226.3" class="tm-filelab">flux_realism_v3.safete…</text>
+<text x="598.0" y="240.3" class="tm-filesz">3,4 Go</text>
+<rect x="733.4" y="212.3" width="87.5" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="738.4" y="226.3" class="tm-filelab">flux_anime_l…</text>
+<text x="738.4" y="240.3" class="tm-filesz">2,2 Go</text>
+<rect x="822.9" y="212.3" width="65.3" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="827.9" y="226.3" class="tm-filelab">flux_wat…</text>
+<rect x="890.2" y="212.3" width="34.1" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="926.4" y="212.3" width="22.6" height="119.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="587.0" y="341.6" width="207.6" height="263.4" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="592.0" y="354.6" class="tm-dirlab">LLM/ · 8,2 Go</text>
+<rect x="590.0" y="365.6" width="201.6" height="133.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="595.0" y="379.6" class="tm-filelab">Qwen2.5-7B-Instruct-Q4_K_M.gguf</text>
+<text x="595.0" y="393.6" class="tm-filesz">4,7 Go</text>
+<rect x="590.0" y="500.7" width="131.4" height="100.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="595.0" y="514.7" class="tm-filelab">llama-3.2-3B-Instruc…</text>
+<text x="595.0" y="528.7" class="tm-filesz">2,3 Go</text>
+<rect x="723.5" y="500.7" width="47.5" height="100.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="728.5" y="514.7" class="tm-filelab">mmpro…</text>
+<rect x="772.9" y="500.7" width="18.7" height="100.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="796.6" y="341.6" width="158.4" height="263.4" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="801.6" y="354.6" class="tm-dirlab">controlnet/ · 6,3 Go</text>
+<rect x="799.6" y="365.6" width="152.4" height="89.3" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="804.6" y="379.6" class="tm-filelab">control-lora-canny-rank1…</text>
+<text x="804.6" y="393.6" class="tm-filesz">2,4 Go</text>
+<rect x="799.6" y="456.9" width="152.4" height="89.3" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="804.6" y="470.9" class="tm-filelab">control-lora-depth-rank1…</text>
+<text x="804.6" y="484.9" class="tm-filesz">2,4 Go</text>
+<rect x="799.6" y="548.2" width="152.4" height="52.7" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="804.6" y="562.2" class="tm-filelab">control_v11p_sd15_openpo…</text>
+<text x="804.6" y="576.2" class="tm-filesz">1,4 Go</text>
+<rect x="587.0" y="607.0" width="181.0" height="188.0" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="592.0" y="620.0" class="tm-dirlab">clip/ · 5,1 Go</text>
+<rect x="590.0" y="631.0" width="175.0" height="152.2" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="595.0" y="645.0" class="tm-filelab">t5xxl_fp8_e4m3fn.safetensors</text>
+<text x="595.0" y="659.0" class="tm-filesz">4,9 Go</text>
+<rect x="590.0" y="785.1" width="175.0" height="5.9" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="770.1" y="607.0" width="184.9" height="100.4" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="775.1" y="620.0" class="tm-dirlab">clip_vision/ · 2,8 Go</text>
+<rect x="773.1" y="631.0" width="178.9" height="63.0" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<text x="778.1" y="644.0" class="tm-dirlab">CLIP-ViT-H-14-laion…/ · 2,5 Go</text>
+<rect x="776.1" y="652.0" width="172.9" height="38.0" rx="2" fill="#E0B341" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="781.1" y="666.0" class="tm-filelab">pytorch_model.bin</text>
+<text x="781.1" y="680.0" class="tm-filesz">2,5 Go</text>
+<rect x="773.1" y="695.9" width="178.9" height="7.5" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="775.1" y="697.9" width="174.9" height="3.5" rx="2" fill="#333" stroke="none"/>
+<rect x="770.1" y="709.4" width="90.7" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="773.1" y="713.4" width="84.7" height="54.4" rx="2" fill="#D9583C" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="778.1" y="727.4" class="tm-filelab">ip-adapter-p…</text>
+<text x="778.1" y="741.4" class="tm-filesz">870 Mo</text>
+<rect x="773.1" y="769.8" width="84.7" height="21.2" rx="2" fill="#D9583C" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="778.1" y="783.8" class="tm-filelab">ip-adapter_s…</text>
+<rect x="862.8" y="709.4" width="72.2" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="865.8" y="713.4" width="32.1" height="51.1" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="899.8" y="713.4" width="32.1" height="51.1" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="865.8" y="766.5" width="66.2" height="24.5" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<text x="870.8" y="780.5" class="tm-filelab">vae-ft-ms…</text>
+<rect x="936.9" y="709.4" width="16.5" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="939.9" y="713.4" width="10.5" height="17.9" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="939.9" y="733.3" width="10.5" height="17.9" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="939.9" y="753.2" width="4.3" height="37.8" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="946.2" y="753.2" width="4.3" height="37.8" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file"/>
+<rect x="955.5" y="709.4" width="-0.5" height="85.6" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>
+<rect x="957.5" y="711.4" width="1.0" height="81.6" rx="2" fill="#333" stroke="none"/><g class="tm-tip" transform="translate(55.2,181.5)">
+<rect x="0" y="0" width="218" height="76" rx="6" fill="#101010" fill-opacity="0.94" stroke="#D8700D" stroke-width="1"/>
+<text x="10" y="21" class="t1">flux1-dev.safetensors</text>
+<text x="10" y="36" class="t2">23,8 Go · 21,4 % de models/</text>
+<text x="10" y="51" class="t3">checkpoints/ · safetensors</text>
+<text x="10" y="66" class="t3">modifié le 12/03/2025 · 1 seul exemplaire</text>
+</g></svg></div>
+        <div class="st-legend"><span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Légende</span><span class="lg"><i style="background:#4CAF50"></i>safetensors <b>73,8 Go</b></span><span class="lg"><i style="background:#D8700D"></i>ckpt <b>4,3 Go</b></span><span class="lg"><i style="background:#8B7BF0"></i>gguf <b>8,2 Go</b></span><span class="lg"><i style="background:#E0B341"></i>pytorch_model.bin <b>2,8 Go</b></span><span class="lg"><i style="background:#D9583C"></i>.bin <b>1,2 Go</b></span><span class="lg"><i style="background:#2E9EB5"></i>VAE <b>983 Mo</b></span><span class="lg"><i style="background:#4C82D8"></i>LoRA <b>18,4 Go</b></span><span class="lg"><i style="background:#7A7A7A"></i>autres <b>1,7 Go</b></span></div>
+      </div>
+      <aside class="st-list">
+    <div class="st-list-head"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13"></path></svg> Arborescence<span class="cnt">43 fichiers · sélection multiple</span></div>
+    <div class="st-cols">
+      <span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg></span>
+      <span class="n">Nom </span>
+      <span class="s act">Taille <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M12 5v14m7-7l-7 7l-7-7"></path></svg></span>
+      <span class="s">%</span>
+      <span class="s">Date</span>
+    </div>
+    <div class="st-rows">
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">checkpoints/</span><span class="cnt">5 fichiers</span></span><span class="st-size">43,6 Go</span><span class="st-pct">39,1 %</span><span class="st-date">—</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux1-dev.safetensors</span></span><span class="st-size">23,8 Go</span><span class="st-pct">21,4 %</span><span class="st-date">12/03/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sd_xl_base_1.0.safetensors</span></span><span class="st-size">6,9 Go</span><span class="st-pct">6,2 %</span><span class="st-date">08/01/2025</span></div>
+<div class="st-row st-file sel"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic cbmark"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">juggernautXL_v9Rundiffusion.safetensors</span></span><span class="st-size">6,5 Go</span><span class="st-pct">5,8 %</span><span class="st-date">21/11/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sd15_v1-5-pruned-emaonly.ckpt</span></span><span class="st-size">4,3 Go</span><span class="st-pct">3,8 %</span><span class="st-date">03/06/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:24px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">realisticVision_v51.safetensors</span></span><span class="st-size">2,1 Go</span><span class="st-pct">1,9 %</span><span class="st-date">17/09/2024</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">diffusion_models/</span><span class="cnt">2 fichiers</span></span><span class="st-size">24,5 Go</span><span class="st-pct">22,0 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir sel"><span class="cb on"><i class="cb-dash"></i></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">loras/</span><span class="cnt">14 fichiers</span></span><span class="st-size">18,4 Go</span><span class="st-pct">16,5 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir sel"><span class="cb on"><i class="cb-dash"></i></span><span class="st-name" style="padding-left:24px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">sdxl/</span><span class="cnt">9 fichiers</span></span><span class="st-size">9,7 Go</span><span class="st-pct">8,7 %</span><span class="st-date">—</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sdxl_style_collectif_v4.safetensors</span></span><span class="st-size">6,2 Go</span><span class="st-pct">5,5 %</span><span class="st-date">30/01/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">sdxl_lightning_8step_lora.safetensors</span></span><span class="st-size">870 Mo</span><span class="st-pct">0,8 %</span><span class="st-date">14/12/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">lcm_lora_sdxl.safetensors</span></span><span class="st-size">870 Mo</span><span class="st-pct">0,8 %</span><span class="st-date">14/12/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">niji_style_v4.safetensors</span></span><span class="st-size">625 Mo</span><span class="st-pct">0,5 %</span><span class="st-date">09/10/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">hyper_realism_xl.safetensors</span></span><span class="st-size">451 Mo</span><span class="st-pct">0,4 %</span><span class="st-date">22/08/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">studio_ghibli_style_v2.safetensors</span></span><span class="st-size">236 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">05/07/2024</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">film_grain_v2.safetensors</span></span><span class="st-size">225 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">13/02/2025</span></div>
+<div class="st-row st-file sel"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic cbmark"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">pixel_art_xl_v3.safetensors</span></span><span class="st-size">195 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">18/05/2025</span></div>
+<div class="st-row st-file sel"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic cbmark"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">add_detail.safetensors</span></span><span class="st-size">143 Mo</span><span class="st-pct">0,1 %</span><span class="st-date">01/03/2024</span></div>
+<div class="st-row st-dir sel"><span class="cb on"><i class="cb-dash"></i></span><span class="st-name" style="padding-left:24px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="6 9 12 15 18 9"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span class="txt">flux/</span><span class="cnt">5 fichiers</span></span><span class="st-size">8,7 Go</span><span class="st-pct">7,8 %</span><span class="st-date">—</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_realism_v3.safetensors</span></span><span class="st-size">3,4 Go</span><span class="st-pct">3,1 %</span><span class="st-date">04/04/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_anime_lineart.safetensors</span></span><span class="st-size">2,2 Go</span><span class="st-pct">2,0 %</span><span class="st-date">19/03/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_watercolor_v2.safetensors</span></span><span class="st-size">1,6 Go</span><span class="st-pct">1,5 %</span><span class="st-date">02/05/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_product_shot.safetensors</span></span><span class="st-size">901 Mo</span><span class="st-pct">0,8 %</span><span class="st-date">26/04/2025</span></div>
+<div class="st-row st-file"><span class="cb"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="txt">flux_scribble_style.safetensors</span></span><span class="st-size">614 Mo</span><span class="st-pct">0,5 %</span><span class="st-date">11/05/2025</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">LLM/</span><span class="cnt">4 fichiers</span></span><span class="st-size">8,2 Go</span><span class="st-pct">7,4 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">controlnet/</span><span class="cnt">3 fichiers</span></span><span class="st-size">6,3 Go</span><span class="st-pct">5,6 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">clip/</span><span class="cnt">2 fichiers</span></span><span class="st-size">5,1 Go</span><span class="st-pct">4,6 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">clip_vision/</span><span class="cnt">2 fichiers</span></span><span class="st-size">2,8 Go</span><span class="st-pct">2,5 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">ipadapter/</span><span class="cnt">2 fichiers</span></span><span class="st-size">1,2 Go</span><span class="st-pct">1,1 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">vae/</span><span class="cnt">3 fichiers</span></span><span class="st-size">983 Mo</span><span class="st-pct">0,9 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">upscale_models/</span><span class="cnt">4 fichiers</span></span><span class="st-size">246 Mo</span><span class="st-pct">0,2 %</span><span class="st-date">—</span></div>
+<div class="st-row st-dir"><span class="cb"></span><span class="st-name" style="padding-left:10px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic chev"><polyline points="9 18 15 12 9 6"></polyline></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic fic"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg><span class="txt">embeddings/</span><span class="cnt">2 fichiers</span></span><span class="st-size">20 Mo</span><span class="st-pct">0,0 %</span><span class="st-date">—</span></div>
+    </div>
+    <div class="st-list-actions">
+      <span class="selcount">3 sélectionnés <em>· 6,8 Go</em></span>
+      <span class="push"></span>
+      <button class="btn danger sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 11v6m4-6v6m5-11v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg> Supprimer</button>
+      <button class="btn sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg> Déplacer</button>
+      <button class="btn ghost sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3"></path></svg> Révéler</button>
+    </div>
+  </aside>
+    </div>
+    <div class="st-status">
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg> Dernier scan : 14:22 (il y a 4 min)</span>
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> 111,4 Go · 43 fichiers</span>
+    <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg> 2 racines (models + extra_model_paths.yaml)</span>
+    <span class="push i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21.801 10A10 10 0 1 1 17 3.335"></path><path d="m9 11 3 3L22 4"></path></svg> Cache model_knowledge synchronisé</span>
+  </div>
+  </div>
+<div class="dim"></div>
+  <div class="holaf-dialog">
+    <div class="dlg-head"><span class="warn"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg></span>Supprimer 3 fichiers · 6,8 Go ?<span class="x"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span></div>
+    <div class="dlg-body">
+      <div class="lead">Les fichiers seront effacés <b>définitivement</b> du disque (pas de corbeille) et
+      leurs entrées retirées du gestionnaire de modèles. Cette action est irréversible.</div>
+      <div class="dlg-list">
+        <div class="it"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="nm"><span class="txt">juggernautXL_v9Rundiffusion.safetensors</span><span class="pth">models/checkpoints/</span></span><span class="sz">6,5 Go</span></div>
+        <div class="it"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="nm"><span class="txt">pixel_art_xl_v3.safetensors</span><span class="pth">models/loras/sdxl/</span></span><span class="sz">195 Mo</span></div>
+        <div class="it"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span class="nm"><span class="txt">add_detail.safetensors</span><span class="pth">models/loras/sdxl/</span></span><span class="sz">143 Mo</span></div>
+        <div class="tot"><span>Total à libérer</span><span>6,8 Go</span></div>
+      </div>
+      <div class="dlg-opt"><span class="cb on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span>Purger aussi le cache de connaissances (<code style="font-family:monospace;font-size:11px;color:#E0E0E0">model_knowledge</code>)
+      pour ces 3 modèles — les fiches (sélecteur d’architecture, blocs, tags) seront recalculées au prochain scan.</span></div>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn">Annuler</button>
+      <button class="btn danger"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 11v6m4-6v6m5-11v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg> Supprimer définitivement</button>
+    </div>
+  </div>
+  <div class="holaf-resize-se"></div>
+</div>
+</div>
+<div class="board-note">Avertissement explicite : pas de corbeille. Le « Rescanner » et le treemap restent visibles mais inactifs derrière le voile.</div>
+</section>
+<section class="board">
+<div class="board-head"><span class="num">4</span><h2>État « scan en cours »</h2><span class="sub">Barre de progression + chemin en cours d’analyse · compteurs (fichiers, Go lus, durée) · bouton Annuler · treemap en squelette (zones non lues en gris, zone en cours encadrée en orange) · arborescence en attente · actions désactivées.</span></div>
+<div class="scene">
+  <div class="comfy-topbar">
+    <span class="brand">ComfyUI</span>
+    <span class="mi">File</span><span class="mi">Edit</span><span class="mi">View</span>
+    <span class="mi">Workflow</span><span class="mi">Help</span>
+    <span class="right"><span class="mi">0 nodes</span><span class="mi">Queue: 0</span></span>
+  </div>
+  <div class="comfy-canvas">
+    <div class="fnode" style="left:1.5%; top:9%; width:150px; height:120px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:70%"></div></div>
+    </div>
+    <div class="fnode" style="left:93%; top:30%; width:150px; height:150px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot"></div><div class="slot" style="width:60%"></div></div>
+    </div>
+    <div class="fnode" style="left:2%; top:78%; width:170px; height:110px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:80%"></div></div>
+    </div>
+  </div>
+<div class="holaf-utility-panel frame active" id="holaf-storage-panel-p4">
+  <div class="holaf-utility-header">
+    <span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg>Stockage</span>
+    <div class="holaf-header-button-group">
+      <button class="holaf-header-button" title="Thème"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg></button>
+      <button class="holaf-header-button" title="Plein écran (double-clic sur l'en-tête)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg></button>
+    </div>
+    <span class="aih-zoom-controls" role="group">
+      <button class="aih-dialog-zoom" title="Zoom −">−</button>
+      <button class="aih-dialog-zoom" title="Zoom +">+</button>
+    </span>
+    <button class="holaf-utility-close-button" title="Fermer"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+  </div>
+  
+
+  <div class="st-content">
+    <div class="st-toolbar">
+    <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> Racine</span>
+    <span class="sel"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span><b>Tout (2 racines)</b></span><span class="em">models/ + /mnt/data/models</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="chip extra"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg> extra_model_paths.yaml : /mnt/data/models</span>
+    <span class="chip"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M11 5h10m-10 7h10m-10 7h10M4 4h1v5M4 9h2m.5 11H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"></path></svg> Tout (2 racines)</span>
+    <span class="st-spacer"></span>
+    <span class="total">160,1 Go <span class="em">occupés</span></span>
+    <span class="free"><span class="bar"><i style="width:58%"></i></span>214,3 Go libres / 512 Go</span>
+    <button class="btn accent" disabled><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner</button>
+  </div>
+    <div class="st-progress">
+      <span class="lbl" style="color:var(--aih-accent)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M12 2v4m4.2 1.8l2.9-2.9M18 12h4m-5.8 4.2l2.9 2.9M12 18v4m-7.1-2.9l2.9-2.9M2 12h4M4.9 4.9l2.9 2.9"></path></svg></span>
+      <span class="lbl">Analyse de</span>
+      <span class="pth">/mnt/data/models/loras/wan2.1_t2v_14B_lightning_4step.safetensors</span>
+      <span class="pbar"><i style="width:68%"></i></span>
+      <span class="pct">68 %</span>
+      <span class="stat">33 lus · 108,9 Go · 1,9 s</span>
+      <button class="btn sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="10"></circle><path d="M4.929 4.929L19.07 19.071"></path></svg> Annuler</button>
+    </div>
+    <div class="st-main">
+      <div class="st-tm">
+        <div class="st-tm-wrap"><svg viewBox="0 0 960 800" preserveAspectRatio="xMidYMid meet"><rect x="0" y="0" width="960" height="800" rx="4" fill="#191919" stroke="#3F3F3F"/>
+<rect x="5.0" y="5.0" width="265.4" height="434.5" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="5.0" y="441.5" width="265.4" height="353.5" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="272.4" y="5.0" width="358.3" height="238.0" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="632.7" y="5.0" width="322.3" height="238.0" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="272.4" y="245.0" width="185.7" height="292.2" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="272.4" y="539.3" width="185.7" height="255.7" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="460.2" y="245.0" width="181.8" height="219.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="644.0" y="245.0" width="160.0" height="219.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="805.9" y="245.0" width="149.1" height="219.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="460.2" y="466.2" width="150.3" height="191.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="460.2" y="659.3" width="150.3" height="135.7" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="612.5" y="466.2" width="109.6" height="166.2" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="612.5" y="634.3" width="109.6" height="160.7" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="724.1" y="466.2" width="135.8" height="122.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="861.9" y="466.2" width="93.1" height="122.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="724.1" y="590.2" width="87.3" height="122.6" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="724.1" y="714.8" width="87.3" height="80.2" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="813.4" y="590.2" width="70.6" height="98.7" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="886.0" y="590.2" width="69.0" height="98.7" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="813.4" y="690.9" width="64.5" height="104.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="880.0" y="690.9" width="46.4" height="104.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="928.3" y="690.9" width="26.7" height="104.1" rx="2" fill="#2E2E2E" stroke="#3C3C3C" stroke-width="1"/>
+<rect x="6.0" y="6" width="236.9" height="250.0" rx="2" fill="#4CAF50" fill-opacity=".55" stroke="rgba(0,0,0,.45)"/>
+<text x="12.0" y="22" class="tm-dirlab">checkpoints/</text>
+<rect x="248.9" y="6" width="134.2" height="250.0" rx="2" fill="#4CAF50" fill-opacity=".55" stroke="rgba(0,0,0,.45)"/>
+<text x="254.9" y="22" class="tm-dirlab">diffusion_models/</text>
+<rect x="389.1" y="6" width="63.2" height="250.0" rx="2" fill="#4C82D8" fill-opacity=".55" stroke="rgba(0,0,0,.45)"/>
+<text x="395.1" y="22" class="tm-dirlab">loras/</text>
+<rect x="6" y="262" width="940" height="530" rx="2" fill="none" stroke="#D8700D" stroke-width="1.2" stroke-dasharray="6 5" stroke-opacity=".75"/>
+<text x="476" y="530" text-anchor="middle" class="tm-tip" style="font-size:13px;fill:#C8C8C8">Analyse en cours — les blocs non lus apparaissent en gris</text></svg></div>
+        <div class="st-legend"><span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Scan des racines : models/ (terminé) · /mnt/data/models (en cours)</span></div>
+      </div>
+      <aside class="st-list">
+        <div class="st-list-head"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13"></path></svg> Arborescence<span class="cnt">construction…</span></div>
+        <div class="st-cols">
+          <span><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg></span><span class="n">Nom</span>
+          <span class="s">Taille</span><span class="s">%</span><span class="s">Date</span>
+        </div>
+        <div class="st-rows"><div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:90px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:127px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:164px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:201px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:118px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:155px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:192px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:109px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:146px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:183px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:100px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:137px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:174px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:91px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div>
+<div class="st-row"><span class="cb"></span><span class="st-name" style="padding-left:10px"><span class="chev-ph"></span><span class="sk" style="width:128px"></span></span><span class="st-size sk" style="width:46px"></span><span class="st-pct sk" style="width:34px"></span><span class="st-date sk" style="width:58px"></span></div></div>
+        <div class="st-list-actions">
+          <span class="selcount">0 sélectionné <em>· actions indisponibles pendant le scan</em></span>
+          <span class="push"></span>
+          <button class="btn danger sm" disabled><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 11v6m4-6v6m5-11v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg> Supprimer</button>
+          <button class="btn sm" disabled><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg> Déplacer</button>
+          <button class="btn ghost sm" disabled><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3"></path></svg> Révéler</button>
+        </div>
+      </aside>
+    </div>
+    <div class="st-status">
+      <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></svg> Scan profond (stat + taille réelle de chaque fichier)</span>
+      <span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg> Racines : <code style="font-family:monospace">models/</code>, <code style="font-family:monospace">/mnt/data/models</code></span>
+      <span class="push i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="10"></circle><path d="M4.929 4.929L19.07 19.071"></path></svg> Annulation possible à tout moment</span>
+    </div>
+  </div>
+  <div class="holaf-resize-se"></div>
+</div>
+</div>
+<div class="board-note">Le scan est incrémental : les racines déjà lues sont colorées, la suivante se remplit à mesure.</div>
+</section>
+<section class="board">
+<div class="board-head"><span class="num">5</span><h2>États vide et erreur</h2><span class="sub">Panneau réduit · <b>vide</b> : dossier sans modèle, avec actions Choisir une racine / Rescanner · <b>erreur</b> : permission refusée (EACCES) sur une racine issue d’<code>extra_model_paths.yaml</code>, avec Réessayer / Ouvrir la config / Ignorer la racine.</span></div>
+<div class="scene">
+  <div class="comfy-topbar">
+    <span class="brand">ComfyUI</span>
+    <span class="mi">File</span><span class="mi">Edit</span><span class="mi">View</span>
+    <span class="mi">Workflow</span><span class="mi">Help</span>
+    <span class="right"><span class="mi">0 nodes</span><span class="mi">Queue: 0</span></span>
+  </div>
+  <div class="comfy-canvas">
+    <div class="fnode" style="left:1.5%; top:9%; width:150px; height:120px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:70%"></div></div>
+    </div>
+    <div class="fnode" style="left:93%; top:30%; width:150px; height:150px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot"></div><div class="slot" style="width:60%"></div></div>
+    </div>
+    <div class="fnode" style="left:2%; top:78%; width:170px; height:110px">
+      <div class="bar"></div><div class="bd"><div class="slot"></div><div class="slot" style="width:80%"></div></div>
+    </div>
+  </div>
+<div class="holaf-utility-panel mini a active" id="holaf-storage-panel-p5a">
+  <div class="holaf-utility-header">
+    <span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg>Stockage</span>
+    <div class="holaf-header-button-group">
+      <button class="holaf-header-button" title="Thème"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg></button>
+      <button class="holaf-header-button" title="Plein écran (double-clic sur l'en-tête)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg></button>
+    </div>
+    <span class="aih-zoom-controls" role="group">
+      <button class="aih-dialog-zoom" title="Zoom −">−</button>
+      <button class="aih-dialog-zoom" title="Zoom +">+</button>
+    </span>
+    <button class="holaf-utility-close-button" title="Fermer"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+  </div>
+  
+
+  <div class="st-content">
+    <div class="st-toolbar">
+    <span class="sel"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span><b>models/embeddings/</b></span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="chip extra" title="2e racine"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg> /mnt/data/models</span>
+    <span class="st-spacer"></span>
+    <span class="total">0 o <span class="em">occupés</span></span>
+    <button class="btn accent sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner</button>
+  </div>
+    <div class="state-view">
+      <span class="ico"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path><path d="m9.5 10.5 5 5"></path><path d="m14.5 10.5-5 5"></path></svg></span>
+      <h3>Aucun modèle dans ce dossier</h3>
+      <p>Le dossier <code>models/embeddings/</code> est vide — ou ne contient que des fichiers ignorés
+      (moins de 1 Mo, extensions inconnues).</p>
+      <div class="acts">
+        <button class="btn accent"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg> Choisir une autre racine</button>
+        <button class="btn"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner</button>
+      </div>
+    </div>
+    <div class="st-status"><span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg> Aucun fichier analysé dans cette vue</span><span class="push i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg> 2 racines détectées (extra_model_paths.yaml lu)</span></div>
+  </div>
+  <div class="holaf-resize-se"></div>
+</div>
+<div class="holaf-utility-panel mini b" id="holaf-storage-panel-p5b">
+  <div class="holaf-utility-header">
+    <span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg>Stockage</span>
+    <div class="holaf-header-button-group">
+      <button class="holaf-header-button" title="Thème"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg></button>
+      <button class="holaf-header-button" title="Plein écran (double-clic sur l'en-tête)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg></button>
+    </div>
+    <span class="aih-zoom-controls" role="group">
+      <button class="aih-dialog-zoom" title="Zoom −">−</button>
+      <button class="aih-dialog-zoom" title="Zoom +">+</button>
+    </span>
+    <button class="holaf-utility-close-button" title="Fermer"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+  </div>
+  
+
+  <div class="st-content">
+    <div class="st-toolbar">
+    <span class="sel"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg><span><b>/mnt/data/models</b></span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+    <span class="chip extra"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg> 1 erreur de lecture</span>
+    <span class="st-spacer"></span>
+    <span class="total">160,1 Go <span class="em">occupés</span></span>
+    <button class="btn accent sm"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner</button>
+  </div>
+    <div class="state-view">
+      <span class="ico" style="color:var(--aih-warning)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg></span>
+      <h3>Lecture impossible du dossier</h3>
+      <p><code>/mnt/data/models/vae/</code> — permission refusée (EACCES) sur l’entrée
+      <code>extra_model_paths.yaml</code> «&nbsp;data&nbsp;».</p>
+      <div class="acts">
+        <button class="btn accent"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M3 12a9 9 0 1 0 9-9a9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg> Réessayer</button>
+        <button class="btn"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg> Ouvrir extra_model_paths.yaml</button>
+        <button class="btn ghost"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><circle cx="12" cy="12" r="10"></circle><path d="M4.929 4.929L19.07 19.071"></path></svg> Ignorer cette racine</button>
+      </div>
+    </div>
+    <div class="st-status"><span class="i" style="color:var(--aih-warning)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg> 1 racine en erreur sur 2 — 48,7 Go non analysés</span><span class="push i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> models/ analysé : 111,4 Go · 43 fichiers</span></div>
+  </div>
+  <div class="holaf-resize-se"></div>
+</div>
+</div>
+<div class="board-note">L’erreur est localisée à la racine concernée : le reste de l’analyse (models/) reste exploitable.</div>
+</section>
+<div class="board-note" style="margin-top:10px">Mockup uniquement — aucune fonctionnalité implémentée, aucun fichier du pack modifié. Le treemap est calculé par un algorithme de squarification (rectangles proportionnels à la taille).</div>
+</div>
+</body>
+</html>

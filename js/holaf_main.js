@@ -251,6 +251,7 @@ const HolafUtilitiesMenu = {
             // Groupe « Outils & Dev » (items WIP pilotés individuellement)
             { type: 'subtitle', label: t('menu.sectionTools') },
             { label: t("menu.modelManager"), handlerName: "holafModelManager", wipFeature: 'model_manager' },
+            { label: t("menu.storage"), handlerName: "holafStorage" },
             { label: t("menu.nodesManager"), handlerName: "holafNodesManager", wipFeature: 'custom_nodes_manager' },
             { label: t("menu.workflowProfiler"), special: "profiler_standalone", wipFeature: 'workflow_profiler' },
             { label: t("menu.repairWorkflow"), icon: "wrench", special: "aih_repair_workflow" },
@@ -1151,6 +1152,7 @@ const HolafUtilitiesMenu = {
             "holaf_main_button.css",
             "holaf_model_manager_styles.css",
             "holaf_terminal_styles.css",
+            "holaf_storage_styles.css",
             "holaf_nodes_manager_styles.css",
             "holaf_settings_panel_styles.css",
             "holaf_profiler.css",

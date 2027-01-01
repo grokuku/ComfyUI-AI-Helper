@@ -93,6 +93,13 @@ Groupes (ordre historique des commits du chantier C) :
      preview, last_runs}``, caches par ressource) et GET /aih/monitor/preview
      (dernière trame de prévisualisation, ``no-store``) — monitoring agrégé
      consommé par l'app compagnon ; logique dans ``aih/monitor.py``.
+ 11. ``storage``     : outil « Stockage » (équivalent WinDirStat) — GET
+     /aih/storage/roots (racines ``models/`` + ``extra_model_paths.yaml``),
+     POST /aih/storage/scan (+ GET /aih/storage/scan/status, POST
+     /aih/storage/scan/cancel : scan par THREAD avec progression et cache
+     court), POST /aih/storage/delete, POST /aih/storage/move, POST
+     /aih/storage/reveal et GET /aih/storage/view (page autonome, même
+     mécanisme que GET /holaf/view) — logique dans ``aih/storage.py``.
 
 Non portés volontairement :
   - GET /aih/terminal (WebSocket PTY **sans mot de passe**) : ABANDONNÉ —
@@ -3789,6 +3796,18 @@ def _register_monitor_group(r):
     return 2
 
 
+def _register_storage_group(r):
+    """Outil « Stockage » (équivalent WinDirStat) — délègue à ``aih/storage.py``.
+
+    Le groupe entier (découverte des racines, scan, suppression, déplacement,
+    révéler, page autonome) vit dans ``aih/storage.py`` : ce module ne porte
+    que le câblage, comme pour ``minipaint``.
+    """
+    from aih import storage
+
+    return storage.enregistrer_routes(r)
+
+
 def register(server_routes):
     """Enregistre toutes les routes AIH sur l'objet routes du PromptServer.
 
@@ -3825,6 +3844,7 @@ def register(server_routes):
     _safe("phone-draw", _register_phone_draw_group, r)
     _safe("draw-config", _register_draw_config_group, r)
     _safe("monitor", _register_monitor_group, r)
+    _safe("storage", _register_storage_group, r)
     if _safe("local", _register_local_group, r):
         # Comportement d'origine de la source : le moteur de synchronisation
         # daemon du mode miroir démarre avec le chargement des routes local.

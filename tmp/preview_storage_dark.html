@@ -1,0 +1,2000 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Aperçu statique — panneau Stockage (code réel)</title>
+<style>/*
+ * Copyright (C) 2025 Holaf
+ * Holaf Utilities - Theme Definitions
+ *
+ * THEMING en 4 AXES orthogonaux :
+ *   1. MODE   (clair / foncé)  → classes `aih-mode-dark` / `aih-mode-light`
+ *      définies sur <body> : variables de SURFACE en GRIS (fond principal,
+ *      secondaire, textes, bordures, input, scrollbar) indépendantes de
+ *      l'accent. Fenêtres & dialogues restent grises selon le mode.
+ *   2. ACCENT (couleur de marque) → classes `aih-accent-{orange,blue,green,
+ *      purple}` sur <body> : `--aih-accent` (variante dark) + `--aih-accent-light`
+ *      (variante light, plus sombre pour rester lisible). La variable résolue
+ *      `--aih-accent-active` est dérivée du mode.
+ *   3. HALO   (lueur activable) → `--aih-halo` (box-shadow des fenêtres actives)
+ *      + classe `.aih-halo-off` qui la neutralise.
+ *   4. HIGHLIGHT (contour coloré activable) → `--aih-highlight` (border-color
+ *      de la fenêtre active) + classe `.aih-highlight-off` qui la neutralise.
+ *      INDÉPENDANT du halo : on peut couper l'un sans l'autre.
+ *
+ * UNIFICATION --holaf-* / --aih-* : les classes body définissent `--aih-*`
+ * (source de vérité) ET aliassent `--holaf-*` vers les mêmes valeurs. Les
+ * panneaux holaf et les dialogues AIH partagent ainsi la même palette.
+ *
+ * Les anciennes classes combinées `.holaf-theme-*` sont conservées (backward
+ * compat) pour les consommateurs qui choisissent encore un thème par composant.
+ */
+
+:root {
+    /* ───────────── MODE par défaut : FONCÉ (surface en GRIS) ───────────── */
+    --aih-bg: #1E1E1E;
+    --aih-bg-secondary: #2B2B2B;
+    --aih-bg-input: #1A1A1A;
+    --aih-bg-hover: #353535;
+    --aih-text: #E0E0E0;
+    --aih-text-secondary: #A0A0A0;
+    --aih-border: #3F3F3F;
+    --aih-border-strong: #555555;
+    --aih-overlay-bg: rgba(0, 0, 0, 0.55);
+    --aih-busy-bg: rgba(30, 30, 30, 0.72);
+    --aih-btn-bg: #3A3A3E;
+    --aih-btn-bg-hover: #4A4A4E;
+    --aih-btn-border: #555555;
+    --aih-close-color: #999999;
+    --aih-close-hover: #F87171;
+    --aih-resize-handle: #555555;
+    --aih-scrollbar-thumb: #555555;
+    --aih-scrollbar-track: #2B2B2B;
+    --aih-tag-background: #4F4F4F;
+    --aih-tag-text: #DADADA;
+    --aih-family-tag-background: #5A3E1E;
+    --aih-family-tag-text: #E8D8C8;
+    --aih-header-button-bg: rgba(255, 255, 255, 0.08);
+    --aih-header-button-hover-bg: rgba(255, 255, 255, 0.15);
+    --aih-header-button-text: #B0B0B0;
+    --aih-header-button-hover-text: #E0E0E0;
+
+    /* ───────────── ACCENT par défaut : ORANGE ───────────── */
+    --aih-accent: #D8700D;              /* variante dark */
+    --aih-accent-hover: #F08020;
+    --aih-accent-light: #B45A08;        /* variante light (plus sombre) */
+    --aih-accent-light-hover: #9A4D06;
+    --aih-accent-text: #FFFFFF;
+    --aih-halo-intensity: 50;
+    --aih-highlight-intensity: 100;
+    --aih-halo-color: color-mix(in srgb, var(--aih-accent) calc(var(--aih-halo-intensity) * 1%), transparent);
+
+    /* Accent résolu selon le mode (dérivé par .aih-mode-*) */
+    --aih-accent-active: var(--aih-accent);
+    --aih-accent-hover-active: var(--aih-accent-hover);
+    --aih-input-focus: var(--aih-accent);
+
+    /* ───────────── HALO (lueur des fenêtres actives) ───────────── */
+    --aih-halo: 0 0 0 1px var(--aih-halo-color), 0 0 22px 2px var(--aih-halo-color);
+
+    /* ───────────── HIGHLIGHT (contour coloré de la fenêtre active) ─────────────
+       Par défaut = accent actif (dérivé du mode). Neutralisée par .aih-highlight-off. */
+    --aih-highlight: color-mix(in srgb, var(--aih-accent-active) calc(var(--aih-highlight-intensity) * 1%), transparent);
+
+    /* ───────────── Formes & ombres ───────────── */
+    --aih-radius: 10px;
+    --aih-radius-footer: 8px;
+    --aih-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+    --aih-shadow-active: var(--aih-halo);
+
+    /* ───────────── Sémantique ───────────── */
+    --aih-danger: #F44336;
+    --aih-danger-hover: #E53935;
+    --aih-danger-text: #FFFFFF;
+    --aih-success: #4CAF50;
+    --aih-warning: #FF9800;             /* dark (light : #E65100 dans .aih-mode-light) */
+
+    /* ───────────── Typographie ───────────── */
+    --aih-font-size: 13px;
+    --aih-title-size: 14px;
+    --aih-title-weight: 600;
+
+    /* ───────────── Aliases --holaf-* (même source de vérité) ───────────── */
+    --holaf-background-primary: var(--aih-bg);
+    --holaf-background-secondary: var(--aih-bg-secondary);
+    --holaf-text-primary: var(--aih-text);
+    --holaf-text-secondary: var(--aih-text-secondary);
+    --holaf-border-color: var(--aih-border);
+    --holaf-input-background: var(--aih-bg-input);
+    --holaf-button-text: var(--aih-accent-text);
+    --holaf-accent-color: var(--aih-accent-active);
+    --holaf-button-background: var(--aih-accent-active);
+    --holaf-scrollbar-thumb: var(--aih-scrollbar-thumb);
+    --holaf-scrollbar-track: var(--aih-scrollbar-track);
+    --holaf-tag-background: var(--aih-tag-background);
+    --holaf-tag-text: var(--aih-tag-text);
+    --holaf-family-tag-background: var(--aih-family-tag-background);
+    --holaf-family-tag-text: var(--aih-family-tag-text);
+    --holaf-header-button-bg: var(--aih-header-button-bg);
+    --holaf-header-button-hover-bg: var(--aih-header-button-hover-bg);
+    --holaf-header-button-text: var(--aih-header-button-text);
+    --holaf-header-button-hover-text: var(--aih-header-button-hover-text);
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.7);
+    --holaf-success-color: #4CAF50;
+    --holaf-error-color: #F44336;
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   AXE 1 — MODE (surfaces GRISES, indépendantes de l'accent)
+   ════════════════════════════════════════════════════════════════════════ */
+.aih-mode-dark {
+    --aih-bg: #1E1E1E;
+    --aih-bg-secondary: #2B2B2B;
+    --aih-bg-input: #1A1A1A;
+    --aih-bg-hover: #353535;
+    --aih-text: #E0E0E0;
+    --aih-text-secondary: #A0A0A0;
+    --aih-border: #3F3F3F;
+    --aih-border-strong: #555555;
+    --aih-overlay-bg: rgba(0, 0, 0, 0.55);
+    --aih-busy-bg: rgba(30, 30, 30, 0.72);
+    --aih-btn-bg: #3A3A3E;
+    --aih-btn-bg-hover: #4A4A4E;
+    --aih-btn-border: #555555;
+    --aih-close-color: #999999;
+    --aih-close-hover: #F87171;
+    --aih-resize-handle: #555555;
+    --aih-scrollbar-thumb: #555555;
+    --aih-scrollbar-track: #2B2B2B;
+    --aih-tag-background: #4F4F4F;
+    --aih-tag-text: #D9D9D9;
+    --aih-family-tag-background: #5A3E1E;
+    --aih-family-tag-text: #E8D8C8;
+    --aih-header-button-bg: rgba(255, 255, 255, 0.08);
+    --aih-header-button-hover-bg: rgba(255, 255, 255, 0.15);
+    --aih-header-button-text: #B0B0B0;
+    --aih-header-button-hover-text: #E0E0E0;
+
+    --aih-accent-active: var(--aih-accent);
+    --aih-accent-hover-active: var(--aih-accent-hover);
+    --aih-input-focus: var(--aih-accent);
+    --aih-halo: 0 0 0 1px var(--aih-halo-color), 0 0 22px 2px var(--aih-halo-color);
+
+    --holaf-background-primary: var(--aih-bg);
+    --holaf-background-secondary: var(--aih-bg-secondary);
+    --holaf-text-primary: var(--aih-text);
+    --holaf-text-secondary: var(--aih-text-secondary);
+    --holaf-border-color: var(--aih-border);
+    --holaf-input-background: var(--aih-bg-input);
+    --holaf-button-text: var(--aih-accent-text);
+    --holaf-accent-color: var(--aih-accent-active);
+    --holaf-button-background: var(--aih-accent-active);
+    --holaf-scrollbar-thumb: var(--aih-scrollbar-thumb);
+    --holaf-scrollbar-track: var(--aih-scrollbar-track);
+    --holaf-tag-background: var(--aih-tag-background);
+    --holaf-tag-text: var(--aih-tag-text);
+    --holaf-family-tag-background: var(--aih-family-tag-background);
+    --holaf-family-tag-text: var(--aih-family-tag-text);
+    --holaf-header-button-bg: var(--aih-header-button-bg);
+    --holaf-header-button-hover-bg: var(--aih-header-button-hover-bg);
+    --holaf-header-button-text: var(--aih-header-button-text);
+    --holaf-header-button-hover-text: var(--aih-header-button-hover-text);
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.7);
+    --holaf-success-color: #4CAF50;
+    --holaf-error-color: #F44336;
+}
+
+.aih-mode-light {
+    --aih-bg: #EAEAEA;
+    --aih-bg-secondary: #F0F0F0;
+    --aih-bg-input: #FFFFFF;
+    --aih-bg-hover: #E0E0E0;
+    --aih-text: #263238;
+    --aih-text-secondary: #546E7A;
+    --aih-border: #CDCDCD;
+    --aih-border-strong: #9AA5AD;
+    --aih-overlay-bg: rgba(0, 0, 0, 0.35);
+    --aih-busy-bg: rgba(240, 240, 240, 0.78);
+    --aih-btn-bg: #E4E4E4;
+    --aih-btn-bg-hover: #D6D6D6;
+    --aih-btn-border: #B0B8BE;
+    --aih-close-color: #6B7680;
+    --aih-close-hover: #C62828;
+    --aih-resize-handle: #9AA5AD;
+    --aih-scrollbar-thumb: #B0BEC5;
+    --aih-scrollbar-track: var(--aih-bg-secondary);
+    --aih-tag-background: #E0E0E0;
+    --aih-tag-text: #37474F;
+    --aih-family-tag-background: #CFD8DC;
+    --aih-family-tag-text: #37474F;
+    --aih-header-button-bg: rgba(0, 0, 0, 0.05);
+    --aih-header-button-hover-bg: rgba(0, 0, 0, 0.1);
+    --aih-header-button-text: #546E7A;
+    --aih-header-button-hover-text: #263238;
+
+    --aih-accent-active: var(--aih-accent-light);
+    --aih-accent-hover-active: var(--aih-accent-light-hover);
+    --aih-input-focus: var(--aih-accent-light);
+    --aih-halo: 0 0 0 1px var(--aih-halo-color), 0 0 16px 1px var(--aih-halo-color);
+
+    --holaf-background-primary: var(--aih-bg);
+    --holaf-background-secondary: var(--aih-bg-secondary);
+    --holaf-text-primary: var(--aih-text);
+    --holaf-text-secondary: var(--aih-text-secondary);
+    --holaf-border-color: var(--aih-border);
+    --holaf-input-background: var(--aih-bg-input);
+    --holaf-button-text: var(--aih-accent-text);
+    --holaf-accent-color: var(--aih-accent-active);
+    --holaf-button-background: var(--aih-accent-active);
+    --holaf-scrollbar-thumb: var(--aih-scrollbar-thumb);
+    --holaf-scrollbar-track: var(--aih-scrollbar-track);
+    --holaf-tag-background: var(--aih-tag-background);
+    --holaf-tag-text: var(--aih-tag-text);
+    --holaf-family-tag-background: var(--aih-family-tag-background);
+    --holaf-family-tag-text: var(--aih-family-tag-text);
+    --holaf-header-button-bg: var(--aih-header-button-bg);
+    --holaf-header-button-hover-bg: var(--aih-header-button-hover-bg);
+    --holaf-header-button-text: var(--aih-header-button-text);
+    --holaf-header-button-hover-text: var(--aih-header-button-hover-text);
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+    --holaf-success-color: #2E7D32;
+    --holaf-error-color: #C62828;
+
+    /* Warning sémantique déclinée en mode light (material orange 900) —
+       lue sur le <body> par aih_toast_bridge.js pour teinter les toasts. */
+    --aih-warning: #E65100;
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   AXE 2 — ACCENT (couleur de marque ; 2 variantes par accent : dark + light)
+   ════════════════════════════════════════════════════════════════════════ */
+.aih-accent-orange {
+    --aih-accent: #D8700D;
+    --aih-accent-hover: #F08020;
+    --aih-accent-light: #B45A08;
+    --aih-accent-light-hover: #9A4D06;
+    --aih-accent-text: #FFFFFF;
+    --aih-halo-color: color-mix(in srgb, var(--aih-accent) calc(var(--aih-halo-intensity) * 1%), transparent);
+}
+
+.aih-accent-blue {
+    --aih-accent: #4682B4;
+    --aih-accent-hover: #5A96C8;
+    --aih-accent-light: #2F6B96;
+    --aih-accent-light-hover: #285C80;
+    --aih-accent-text: #FFFFFF;
+    --aih-halo-color: rgba(70, 130, 180, 0.5);
+}
+
+.aih-accent-green {
+    --aih-accent: #228B22;
+    --aih-accent-hover: #2EA52E;
+    --aih-accent-light: #1B6E1B;
+    --aih-accent-light-hover: #165C16;
+    --aih-accent-text: #FFFFFF;
+    --aih-halo-color: rgba(34, 139, 34, 0.5);
+}
+
+.aih-accent-purple {
+    --aih-accent: #8A2BE2;
+    --aih-accent-hover: #A64BEE;
+    --aih-accent-light: #6A1FB0;
+    --aih-accent-light-hover: #591B99;
+    --aih-accent-text: #FFFFFF;
+    --aih-halo-color: rgba(138, 43, 226, 0.5);
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   AXE 3 — HALO (lueur activable autour des fenêtres actives)
+   ════════════════════════════════════════════════════════════════════════ */
+.aih-halo-off {
+    --aih-halo: 0 0 0 0 transparent;
+    --aih-shadow-active: var(--aih-shadow);
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   AXE 4 — HIGHLIGHT (contour coloré de la fenêtre active, indépendant du halo)
+   ════════════════════════════════════════════════════════════════════════ */
+.aih-highlight-off {
+    --aih-highlight: transparent;
+}
+
+/* ════════════════════════════════════════════════════════════════════════
+   LÉGACY — classes combinées `.holaf-theme-*` (backward compat)
+   Conservées pour les consommateurs qui choisissent encore un thème complet
+   par composant (terminal, model manager, image viewer, nodes manager…).
+   ════════════════════════════════════════════════════════════════════════ */
+
+/* Graphite Orange Theme (Dark) - BASE THEME */
+.holaf-theme-graphite-orange {
+    --holaf-accent-color: #D8700D;
+    --holaf-background-primary: #1E1E1E;
+    --holaf-background-secondary: #2B2B2B;
+    --holaf-text-primary: #E0E0E0;
+    --holaf-text-secondary: #A0A0A0;
+    --holaf-border-color: #3F3F3F;
+    --holaf-button-background: var(--holaf-accent-color);
+    --holaf-button-text: #FFFFFF;
+    --holaf-input-background: #1A1A1A;
+    --holaf-tag-background: #4F4F4F;
+    --holaf-tag-text: #DADADA;
+    --holaf-family-tag-background: #5A3E1E;
+    --holaf-family-tag-text: #E8D8C8;
+    --holaf-header-button-bg: rgba(255, 255, 255, 0.08);
+    --holaf-header-button-hover-bg: rgba(255, 255, 255, 0.15);
+    --holaf-header-button-text: #B0B0B0;
+    --holaf-header-button-hover-text: #E0E0E0;
+    --holaf-scrollbar-thumb: #555555;
+    --holaf-scrollbar-track: var(--holaf-background-secondary);
+    --holaf-success-color: #4CAF50;
+    --holaf-error-color: #F44336;
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.7);
+}
+
+/* Midnight Purple Theme (Dark) */
+.holaf-theme-midnight-purple {
+    --holaf-accent-color: #8A2BE2;
+    --holaf-background-primary: #1C1C2E;
+    --holaf-background-secondary: #2A2A40;
+    --holaf-text-primary: #E0D8F0;
+    --holaf-text-secondary: #9890B0;
+    --holaf-border-color: #383850;
+    --holaf-button-background: var(--holaf-accent-color);
+    --holaf-button-text: #FFFFFF;
+    --holaf-input-background: #181828;
+    --holaf-tag-background: #4A3A5E;
+    --holaf-tag-text: #E0D8F0;
+    --holaf-family-tag-background: #4A2A60;
+    --holaf-family-tag-text: #E8D8F8;
+    --holaf-header-button-bg: rgba(224, 216, 240, 0.08);
+    --holaf-header-button-hover-bg: rgba(224, 216, 240, 0.15);
+    --holaf-header-button-text: #B0A8C0;
+    --holaf-header-button-hover-text: #E0D8F0;
+    --holaf-scrollbar-thumb: #4A3A5E;
+    --holaf-scrollbar-track: var(--holaf-background-secondary);
+    --holaf-success-color: #4CAF50;
+    --holaf-error-color: #F44336;
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.7);
+}
+
+/* Forest Green Theme (Dark) */
+.holaf-theme-forest-green {
+    --holaf-accent-color: #228B22;
+    --holaf-background-primary: #1A241A;
+    --holaf-background-secondary: #283A28;
+    --holaf-text-primary: #D0E0D0;
+    --holaf-text-secondary: #809080;
+    --holaf-border-color: #304830;
+    --holaf-button-background: var(--holaf-accent-color);
+    --holaf-button-text: #FFFFFF;
+    --holaf-input-background: #162016;
+    --holaf-tag-background: #3A5E3A;
+    --holaf-tag-text: #D0E0D0;
+    --holaf-family-tag-background: #2A4A2A;
+    --holaf-family-tag-text: #D8E8D8;
+    --holaf-header-button-bg: rgba(208, 224, 208, 0.08);
+    --holaf-header-button-hover-bg: rgba(208, 224, 208, 0.15);
+    --holaf-header-button-text: #A0B0A0;
+    --holaf-header-button-hover-text: #D0E0D0;
+    --holaf-scrollbar-thumb: #3A5E3A;
+    --holaf-scrollbar-track: var(--holaf-background-secondary);
+    --holaf-success-color: #4CAF50;
+    --holaf-error-color: #F44336;
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.7);
+}
+
+/* Steel Blue Theme (Dark) */
+.holaf-theme-steel-blue {
+    --holaf-accent-color: #4682B4;
+    --holaf-background-primary: #1C2024;
+    --holaf-background-secondary: #2A3038;
+    --holaf-text-primary: #D0D8E0;
+    --holaf-text-secondary: #808890;
+    --holaf-border-color: #36404A;
+    --holaf-button-background: var(--holaf-accent-color);
+    --holaf-button-text: #FFFFFF;
+    --holaf-input-background: #181C20;
+    --holaf-tag-background: #3A4E5E;
+    --holaf-tag-text: #D0D8E0;
+    --holaf-family-tag-background: #304050;
+    --holaf-family-tag-text: #D8E0E8;
+    --holaf-header-button-bg: rgba(208, 216, 224, 0.08);
+    --holaf-header-button-hover-bg: rgba(208, 216, 224, 0.15);
+    --holaf-header-button-text: #A0A8B0;
+    --holaf-header-button-hover-text: #D0D8E0;
+    --holaf-scrollbar-thumb: #3A4E5E;
+    --holaf-scrollbar-track: var(--holaf-background-secondary);
+    --holaf-success-color: #4CAF50;
+    --holaf-error-color: #F44336;
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.7);
+}
+
+/* Ashy Light Theme (Light) */
+.holaf-theme-ashy-light {
+    --holaf-accent-color: #607D8B;
+    --holaf-background-primary: #EAEAEA;
+    --holaf-background-secondary: #F0F0F0;
+    --holaf-text-primary: #263238;
+    --holaf-text-secondary: #546E7A;
+    --holaf-border-color: #CDCDCD;
+    --holaf-button-background: var(--holaf-accent-color);
+    --holaf-button-text: #FFFFFF;
+    --holaf-input-background: #FFFFFF;
+    --holaf-tag-background: #E0E0E0;
+    --holaf-tag-text: #37474F;
+    --holaf-family-tag-background: #CFD8DC;
+    --holaf-family-tag-text: #37474F;
+    --holaf-header-button-bg: rgba(0, 0, 0, 0.05);
+    --holaf-header-button-hover-bg: rgba(0, 0, 0, 0.1);
+    --holaf-header-button-text: #546E7A;
+    --holaf-header-button-hover-text: #263238;
+    --holaf-scrollbar-thumb: #B0BEC5;
+    --holaf-scrollbar-track: var(--holaf-background-secondary);
+    --holaf-success-color: #2E7D32;
+    --holaf-error-color: #C62828;
+    --holaf-box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+}
+
+/*
+ * Copyright (C) 2025 Holaf
+ * Holaf Utilities - Shared Panel Styles
+ *
+ * Unified glass/frosted style for all floating utility panels and modals.
+ * Inspired by the Remote Comparer / Shortcuts visual language:
+ *   - Semi-transparent backgrounds with backdrop-filter blur
+ *   - Subtle header overlay
+ *   - Minimalist close button
+ *   - Deep shadows
+ *   - SVG-based resize handle
+ */
+
+/* ==========================================================================
+   Base floating window — minimal contract
+   ========================================================================== */
+
+.holaf-floating-window {
+    position: fixed;
+}
+
+/* ==========================================================================
+   Base floating panel — glass style
+   ========================================================================== */
+
+.holaf-utility-panel {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    min-width: 300px !important;
+    min-height: 200px !important;
+    width: 700px;
+    height: 550px;
+    max-width: 90vw !important;
+    max-height: 90vh !important;
+    background-color: color-mix(in srgb, var(--holaf-background-primary) 95%, transparent) !important;
+    backdrop-filter: blur(4px) !important;
+    -webkit-backdrop-filter: blur(4px) !important;
+    border: 1px solid var(--holaf-border-color) !important;
+    border-radius: 8px !important;
+    box-shadow: var(--holaf-box-shadow, 0 10px 40px rgba(0, 0, 0, 0.7)) !important;
+    z-index: 1001;
+    display: flex;
+    flex-direction: column !important;
+    font-family: sans-serif !important;
+    overflow: hidden !important;
+    color: var(--holaf-text-primary) !important;
+    /* --aih-zoom-factor (taille du contenu) est appliqué sur le conteneur de
+       contenu par le mécanisme de zoom unifié (boutons standard dans le header). */
+}
+
+/* Fenêtre ACTIVE : halo piloté par la variable canonique --aih-halo et contour
+   coloré piloté par --aih-highlight. La classe .aih-halo-off (sur body/ancêtre)
+   neutralise le halo ; la classe .aih-highlight-off neutralise le contour. Les
+   deux axes sont indépendants (on coupe l'un sans l'autre). */
+.holaf-utility-panel.active,
+.holaf-floating-window.active {
+    border-color: var(--aih-highlight, var(--aih-accent-active, var(--holaf-accent-color, #D8700D))) !important;
+    box-shadow: var(--aih-halo, var(--holaf-box-shadow, 0 10px 40px rgba(0, 0, 0, 0.7))) !important;
+}
+
+/* ==========================================================================
+   Header — glass overlay, compact, draggable
+   ========================================================================== */
+
+.holaf-utility-header {
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 5%, transparent) !important;
+    color: var(--holaf-text-primary) !important;
+    padding: 8px !important;
+    cursor: move !important;
+    user-select: none !important;
+    border-bottom: 1px solid var(--holaf-border-color) !important;
+    border-top-left-radius: 8px !important;
+    border-top-right-radius: 8px !important;
+    display: flex !important;
+    align-items: center !important;
+    font-weight: bold !important;
+    font-size: 12px !important;
+    flex-shrink: 0 !important;
+    gap: 8px;
+}
+
+.holaf-utility-header > span:first-of-type { /* Title span */
+    flex-grow: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   Close button — minimalist ✕ style
+   ========================================================================== */
+
+.holaf-utility-close-button {
+    background: none !important;
+    color: var(--holaf-text-secondary) !important;
+    border: none !important;
+    border-radius: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    line-height: 1 !important;
+    text-align: center !important;
+    cursor: pointer !important;
+    font-size: 14px !important;
+    font-weight: normal !important;
+    padding: 2px 4px !important;
+    transition: color 0.2s !important;
+    flex-shrink: 0;
+    margin-left: auto !important;
+}
+
+.holaf-utility-close-button:hover {
+    color: #ff5555 !important;
+    background: none !important;
+}
+
+/* ==========================================================================
+   Boutons zoom standard (− / +) dans la barre de titre
+   ========================================================================== */
+
+.holaf-utility-header .aih-zoom-controls {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 2px !important;
+    margin-right: 4px !important;
+    flex-shrink: 0 !important;
+}
+
+.holaf-utility-header .aih-dialog-zoom {
+    background: var(--holaf-header-button-bg) !important;
+    border: 1px solid var(--holaf-border-color) !important;
+    color: var(--holaf-header-button-text) !important;
+    border-radius: 4px !important;
+    cursor: pointer !important;
+    padding: 0 !important;
+    width: 24px !important;
+    height: 24px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: 12px !important;
+    line-height: 1 !important;
+    flex-shrink: 0 !important;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s !important;
+}
+
+.holaf-utility-header .aih-dialog-zoom:hover {
+    background: var(--holaf-header-button-hover-bg) !important;
+    color: var(--holaf-header-button-hover-text) !important;
+    border-color: var(--holaf-accent-color) !important;
+}
+
+/* ==========================================================================
+   Zoom du contenu — `.holaf-zoom-content` (contenu des panneaux autonomes)
+   ==========================================================================
+   Applique le facteur de zoom canonique `--aih-zoom-factor` (posé par
+   makeContentZoomable) sur le conteneur de CONTENU. `zoom` met à l'échelle le
+   rendu ET la mise en page (contrairement à transform) : les enfants px se
+   mettent à l'échelle, le header (hors conteneur) reste à taille fixe.
+   Repli 1 = aucun zoom si la variable n'est pas posée. */
+.holaf-zoom-content {
+    zoom: var(--aih-zoom-factor, 1);
+}
+
+/* ==========================================================================
+   Resize handles — 8 directions (N, S, E, W, NE, NW, SE, SW)
+   ========================================================================== */
+
+.holaf-resize-handle {
+    position: absolute;
+    z-index: 3;
+}
+
+/* --- Edge handles --- */
+
+.holaf-resize-n {
+    top: 0; left: 0; right: 0; height: 7px;
+    cursor: n-resize;
+}
+.holaf-resize-s {
+    bottom: 0; left: 0; right: 0; height: 7px;
+    cursor: s-resize;
+}
+.holaf-resize-e {
+    top: 0; right: 0; bottom: 0; width: 7px;
+    cursor: e-resize;
+}
+.holaf-resize-w {
+    top: 0; left: 0; bottom: 0; width: 7px;
+    cursor: w-resize;
+}
+
+/* --- Corner handles (higher z-index takes priority over edges) --- */
+
+.holaf-resize-ne {
+    top: 0; right: 0; width: 14px; height: 14px;
+    cursor: ne-resize;
+    z-index: 4;
+}
+.holaf-resize-nw {
+    top: 0; left: 0; width: 14px; height: 14px;
+    cursor: nw-resize;
+    z-index: 4;
+}
+.holaf-resize-se {
+    bottom: 0; right: 0; width: 14px; height: 14px;
+    cursor: se-resize;
+    z-index: 4;
+}
+.holaf-resize-sw {
+    bottom: 0; left: 0; width: 14px; height: 14px;
+    cursor: sw-resize;
+    z-index: 4;
+}
+
+/* SE corner visual grip indicator (discoverability) */
+.holaf-resize-se::after {
+    content: '';
+    position: absolute;
+    bottom: 0; right: 0;
+    width: 15px; height: 15px;
+    opacity: 0.3;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M22 22H12v-2h10v-10h2v12z'/%3E%3C/svg%3E");
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+    transition: opacity 0.2s;
+    pointer-events: none;
+}
+
+.holaf-resize-se:hover::after {
+    opacity: 0.6;
+}
+
+/* ==========================================================================
+   Header button group (Theme, Fullscreen, Zoom)
+   ========================================================================== */
+
+.holaf-header-button-group {
+    display: flex !important;
+    gap: 4px !important;
+    margin-left: 10px !important;
+    align-items: center !important;
+}
+
+.holaf-header-button {
+    background: var(--holaf-header-button-bg) !important;
+    border: 1px solid var(--holaf-border-color) !important;
+    color: var(--holaf-header-button-text) !important;
+    border-radius: 4px !important;
+    cursor: pointer !important;
+    padding: 2px !important;
+    width: 24px !important;
+    height: 24px !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    font-size: 12px !important;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s !important;
+}
+
+.holaf-header-button:hover {
+    background: var(--holaf-header-button-hover-bg) !important;
+    color: var(--holaf-header-button-hover-text) !important;
+    border-color: var(--holaf-accent-color) !important;
+}
+
+/* ==========================================================================
+   Theme dropdown menu inside panels
+   ========================================================================== */
+
+.holaf-theme-menu {
+    position: absolute !important;
+    top: 100% !important;
+    right: 0 !important;
+    background-color: color-mix(in srgb, var(--holaf-background-primary) 98%, transparent) !important;
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+    border: 1px solid var(--holaf-border-color) !important;
+    border-radius: 4px !important;
+    z-index: 1002 !important;
+    display: none;
+    list-style: none !important;
+    padding: 5px !important;
+    margin: 2px 0 0 !important;
+    min-width: 150px !important;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4) !important;
+}
+
+.holaf-theme-menu li {
+    color: var(--holaf-text-secondary);
+    padding: 6px 10px;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: background-color 0.15s, color 0.15s;
+}
+
+.holaf-theme-menu li:hover {
+    background-color: var(--holaf-accent-color) !important;
+    color: var(--holaf-button-text) !important;
+}
+
+/* ==========================================================================
+   Buttons inside panels (ComfyUI-like)
+   ========================================================================== */
+
+.holaf-utility-panel .comfy-button {
+    background-color: var(--holaf-button-background) !important;
+    color: var(--holaf-button-text) !important;
+    border: 1px solid transparent !important;
+    padding: 6px 12px !important;
+    text-align: center !important;
+    text-decoration: none !important;
+    display: inline-block !important;
+    font-size: 13px !important;
+    border-radius: 3px !important;
+    cursor: pointer !important;
+    transition: opacity 0.2s !important;
+}
+
+.holaf-utility-panel .comfy-button:hover {
+    opacity: 0.85;
+}
+
+.holaf-utility-panel .comfy-button:active {
+    opacity: 0.7;
+}
+
+.holaf-utility-panel .comfy-button:disabled {
+    background-color: var(--holaf-background-secondary) !important;
+    color: var(--holaf-text-secondary) !important;
+    cursor: not-allowed !important;
+    opacity: 0.6 !important;
+}
+
+/* ==========================================================================
+   Scrollbar — unified base style
+   ========================================================================== */
+
+.holaf-utility-panel ::-webkit-scrollbar {
+    width: 10px;
+}
+
+.holaf-utility-panel ::-webkit-scrollbar-track {
+    background: var(--holaf-scrollbar-track);
+}
+
+.holaf-utility-panel ::-webkit-scrollbar-thumb {
+    background-color: var(--holaf-scrollbar-thumb);
+    border-radius: 5px;
+    border: 2px solid var(--holaf-scrollbar-track);
+}
+
+.holaf-utility-panel ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--holaf-scrollbar-thumb) 70%, var(--holaf-accent-color) 30%);
+}
+
+/* Dialog keyboard focus */
+.holaf-utility-panel .comfy-button.dialog-button-focused,
+.holaf-dialog-item-focused.comfy-button,
+.holaf-dialog-item-focused label {
+    outline: 2px solid var(--holaf-accent-color) !important;
+    outline-offset: 2px !important;
+}
+
+/* ==========================================================================
+   Inline dialog (createDialog) — positioned relative within overlay
+   ========================================================================== */
+
+.holaf-dialog-inline {
+    /* Fenêtre déplaçable. Le centrage est fait en PIXELS par JS (createDialog,
+       mesure après insertion) — ce CSS n'est qu'un fallback si le JS était
+       absent : centré, sans !important sur position/transform pour permettre
+       le drag (inline > CSS pendant le déplacement). */
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: auto;
+    min-width: 320px;
+    max-width: 560px;
+    height: auto;
+    /* Keep footer visible by constraining height to viewport */
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.holaf-dialog-content {
+    padding: 15px 20px;
+    color: var(--holaf-text-primary);
+    white-space: pre-wrap;
+    /* Scroll content area when too long */
+    overflow-y: auto;
+    flex-shrink: 1;
+    min-height: 0;
+}
+
+.holaf-dialog-footer {
+    padding: 10px 20px;
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    background-color: var(--holaf-background-secondary);
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
+    /* Keep footer visible when content scrolls */
+    flex-shrink: 0;
+}
+
+.holaf-dialog-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 110000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* ==========================================================================
+   Fullscreen panel
+   ========================================================================== */
+
+.holaf-panel-fullscreen {
+    top: 30px !important; /* ComfyUI top menu bar */
+    left: 0 !important;
+    width: 100vw !important;
+    height: calc(100vh - 30px) !important;
+    max-width: 100vw !important;
+    max-height: calc(100vh - 30px) !important;
+    transform: none !important;
+    border-radius: 0 !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.holaf-panel-fullscreen .holaf-resize-handle {
+    display: none !important;
+}
+
+.holaf-panel-fullscreen .holaf-utility-header {
+    border-top-left-radius: 0 !important;
+    border-top-right-radius: 0 !important;
+}
+
+/* ==========================================================================
+   Glass-compatible internal sections
+   Panels may use these classes for toolbars, sidebars, and status bars
+   to maintain visual consistency inside a glass panel.
+   ========================================================================== */
+
+.holaf-panel-section {
+    background-color: var(--holaf-background-secondary);
+}
+
+.holaf-panel-section-deep {
+    background-color: var(--holaf-input-background);
+}
+
+.holaf-panel-border-top {
+    border-top: 1px solid var(--holaf-border-color);
+}
+
+.holaf-panel-border-bottom {
+    border-bottom: 1px solid var(--holaf-border-color);
+}
+
+.holaf-panel-border-left {
+    border-left: 1px solid var(--holaf-border-color);
+}
+
+.holaf-panel-border-right {
+    border-right: 1px solid var(--holaf-border-color);
+}
+/*
+ * Copyright (C) Holaf — ComfyUI-AI-Helper.
+ * Holaf Utilities — panneau « Stockage » (équivalent WinDirStat).
+ *
+ * TOUT est scopé sous `#holaf-storage-panel` : la page autonome
+ * (`GET /aih/storage/view`) charge la MÊME feuille et le MÊME module que le
+ * panneau overlay — c'est ce qui garantit un skin identique dans les deux cas.
+ *
+ * Les variables viennent de `holaf_themes.css` (mode clair/sombre + accent
+ * #D8700D) ; la fenêtre, son en-tête et ses boutons de `holaf_shared_panel.css`.
+ * Rien n'est recopié en dur ici : basculer le mode suffit à retourner le panneau.
+ */
+
+/* ─── Conteneur ─────────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .st-content {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+    color: var(--holaf-text-primary);
+    overflow: hidden;
+}
+
+/* ─── Barres (outils + filtres) ─────────────────────────────────────────── */
+
+#holaf-storage-panel .st-toolbar,
+#holaf-storage-panel .st-filterbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    flex-shrink: 0;
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 5%, transparent);
+}
+
+#holaf-storage-panel .st-toolbar {
+    border-bottom: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .st-filterbar {
+    border-bottom: 1px solid var(--holaf-border-color);
+    padding: 6px 12px;
+    gap: 8px;
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 2%, transparent);
+}
+
+#holaf-storage-panel .st-toolbar .lbl,
+#holaf-storage-panel .st-filterbar .lbl {
+    font-size: 11.5px;
+    color: var(--holaf-text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-spacer {
+    flex: 1;
+}
+
+#holaf-storage-panel .sel {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 8px;
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--holaf-text-primary);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+#holaf-storage-panel .sel.sm {
+    height: 24px;
+    font-size: 11.5px;
+}
+
+#holaf-storage-panel .sel.disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+#holaf-storage-panel .sel .em {
+    color: var(--holaf-text-secondary);
+    font-size: 11px;
+}
+
+#holaf-storage-panel .sel .car {
+    margin-left: 2px;
+    color: var(--holaf-text-secondary);
+    display: inline-flex;
+}
+
+#holaf-storage-panel .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    border-radius: 12px;
+    border: 1px solid var(--holaf-border-color);
+    color: var(--holaf-text-secondary);
+    background: color-mix(in srgb, var(--holaf-text-primary) 4%, transparent);
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .chip.extra {
+    border-color: color-mix(in srgb, var(--holaf-accent-color) 55%, transparent);
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .chip.extra .ic {
+    color: var(--holaf-accent-color);
+}
+
+#holaf-storage-panel .chip.warn {
+    border-color: color-mix(in srgb, var(--aih-warning, #FF9800) 55%, transparent);
+    color: var(--aih-warning, #FF9800);
+}
+
+#holaf-storage-panel .total {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .total .em {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .free {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    color: var(--holaf-text-secondary);
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .free .bar {
+    width: 78px;
+    height: 6px;
+    border-radius: 3px;
+    overflow: hidden;
+    display: inline-block;
+    background: color-mix(in srgb, #000 45%, transparent);
+    border: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .free .bar i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, #8C6A4A, var(--holaf-accent-color));
+}
+
+/* ─── Boutons ───────────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    cursor: pointer;
+    font-size: 12px;
+    font-family: inherit;
+    border-radius: 4px;
+    white-space: nowrap;
+    background: var(--aih-btn-bg, #3A3A3E);
+    color: var(--holaf-text-primary);
+    border: 1px solid var(--aih-border-strong, #555555);
+}
+
+#holaf-storage-panel .btn.accent {
+    background: var(--holaf-button-background);
+    color: var(--holaf-button-text, #FFFFFF);
+    border-color: transparent;
+    font-weight: 600;
+}
+
+#holaf-storage-panel .btn.danger {
+    background: #c04040;
+    border-color: #a03030;
+    color: #fff;
+}
+
+#holaf-storage-panel .btn.ghost {
+    background: transparent;
+}
+
+#holaf-storage-panel .btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+#holaf-storage-panel .btn.sm {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+}
+
+/* ─── Recherche + case « < 1 Mo » ───────────────────────────────────────── */
+
+#holaf-storage-panel .searchbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 26px;
+    padding: 0 9px;
+    min-width: 230px;
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 4px;
+    color: var(--holaf-text-secondary);
+    font-size: 11.5px;
+}
+
+#holaf-storage-panel .searchbox input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--holaf-text-primary);
+    font-size: 11.5px;
+    font-family: inherit;
+}
+
+#holaf-storage-panel .chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--holaf-text-secondary);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+/* ─── Zone principale : treemap + liste ─────────────────────────────────── */
+
+#holaf-storage-panel .st-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+#holaf-storage-panel .st-tm {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 10px 8px;
+    gap: 8px;
+}
+
+#holaf-storage-panel .st-crumb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    flex-shrink: 0;
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .st-crumb .sep {
+    color: var(--holaf-text-secondary);
+    opacity: 0.6;
+}
+
+#holaf-storage-panel .st-crumb .cur {
+    color: var(--holaf-text-primary);
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-crumb .link {
+    color: var(--holaf-text-primary);
+    cursor: pointer;
+    text-decoration: underline dotted;
+}
+
+#holaf-storage-panel .st-tm-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+}
+
+#holaf-storage-panel .st-tm-wrap svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+#holaf-storage-panel .tm-dirlab {
+    font-size: 11px;
+    font-weight: 700;
+    fill: #CFCFCF;
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-filelab {
+    font-size: 10px;
+    fill: #FFFFFF;
+    fill-opacity: 0.92;
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-filesz {
+    font-size: 9.5px;
+    fill: #FFFFFF;
+    fill-opacity: 0.72;
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-file {
+    cursor: pointer;
+}
+
+#holaf-storage-panel .st-tip {
+    position: absolute;
+    z-index: 4;
+    pointer-events: none;
+    max-width: 320px;
+    padding: 7px 10px;
+    background: #101010;
+    border: 1px solid var(--holaf-accent-color);
+    border-radius: 6px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+#holaf-storage-panel .st-tip .t1 {
+    font-size: 11px;
+    font-weight: 700;
+    color: #FFFFFF;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-tip .t2 {
+    font-size: 10px;
+    color: #D8D8D8;
+}
+
+#holaf-storage-panel .st-tip .t3 {
+    font-size: 9.5px;
+    color: #A0A0A0;
+}
+
+#holaf-storage-panel .tm-tip text {
+    font-family: sans-serif;
+}
+
+#holaf-storage-panel .tm-tip text.t1 {
+    font-size: 11px;
+    font-weight: 700;
+    fill: #FFFFFF;
+}
+
+#holaf-storage-panel .tm-tip text.t2 {
+    font-size: 10px;
+    fill: #D8D8D8;
+}
+
+#holaf-storage-panel .tm-tip text.t3 {
+    font-size: 9.5px;
+    fill: #A0A0A0;
+}
+
+#holaf-storage-panel .st-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 12px;
+    font-size: 11px;
+    flex-shrink: 0;
+    color: var(--holaf-text-secondary);
+    align-items: center;
+}
+
+#holaf-storage-panel .st-legend .lg {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-legend .lg i {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+}
+
+#holaf-storage-panel .st-legend .lg b {
+    color: var(--holaf-text-primary);
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-legend .ttl {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+/* ─── Panneau liste ─────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .st-list {
+    flex: 0 0 470px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-background-secondary) 45%, transparent);
+    position: relative;
+}
+
+#holaf-storage-panel .st-list-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--holaf-border-color);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .st-list-head .cnt {
+    color: var(--holaf-text-secondary);
+    font-weight: 400;
+    font-size: 11px;
+    margin-left: auto;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-cols,
+#holaf-storage-panel .st-row {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 62px 50px 72px;
+    gap: 6px;
+    align-items: center;
+    padding: 0 10px;
+}
+
+#holaf-storage-panel .st-cols {
+    height: 24px;
+    flex-shrink: 0;
+    font-size: 10.5px;
+    color: var(--holaf-text-secondary);
+    border-bottom: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 3%, transparent);
+}
+
+#holaf-storage-panel .st-cols .s {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    justify-content: flex-end;
+    cursor: pointer;
+    user-select: none;
+}
+
+#holaf-storage-panel .st-cols .s.act {
+    color: var(--holaf-accent-color);
+    font-weight: 700;
+}
+
+#holaf-storage-panel .st-cols .n {
+    cursor: pointer;
+    user-select: none;
+}
+
+#holaf-storage-panel .st-rows {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+#holaf-storage-panel .st-rows::-webkit-scrollbar {
+    width: 10px;
+}
+
+#holaf-storage-panel .st-rows::-webkit-scrollbar-track {
+    background: var(--holaf-scrollbar-track);
+}
+
+#holaf-storage-panel .st-rows::-webkit-scrollbar-thumb {
+    background-color: var(--holaf-scrollbar-thumb);
+    border-radius: 5px;
+    border: 2px solid var(--holaf-scrollbar-track);
+}
+
+#holaf-storage-panel .st-row {
+    height: 24px;
+    font-size: 12px;
+    border-left: 2px solid transparent;
+    cursor: default;
+}
+
+#holaf-storage-panel .st-row.hov {
+    background: color-mix(in srgb, var(--holaf-accent-color) 7%, transparent);
+    border-left-color: color-mix(in srgb, var(--holaf-accent-color) 55%, transparent);
+}
+
+#holaf-storage-panel .st-row.sel {
+    background: color-mix(in srgb, var(--holaf-accent-color) 13%, transparent);
+    border-left-color: var(--holaf-accent-color);
+}
+
+#holaf-storage-panel .st-name {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+#holaf-storage-panel .st-name .txt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .st-name .cnt {
+    color: var(--holaf-text-secondary);
+    font-size: 10px;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .st-dir .txt {
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-dir .fic {
+    color: var(--holaf-accent-color);
+}
+
+#holaf-storage-panel .st-file .fic {
+    color: var(--holaf-text-secondary);
+}
+
+#holaf-storage-panel .chev {
+    color: var(--holaf-text-secondary);
+    flex-shrink: 0;
+    cursor: pointer;
+}
+
+#holaf-storage-panel .chev-ph {
+    width: 13px;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .st-size,
+#holaf-storage-panel .st-pct,
+#holaf-storage-panel .st-date {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+#holaf-storage-panel .st-pct {
+    color: var(--holaf-text-secondary);
+    font-size: 11px;
+}
+
+#holaf-storage-panel .st-date {
+    color: var(--holaf-text-secondary);
+    font-size: 10.5px;
+}
+
+#holaf-storage-panel .cb {
+    width: 13px;
+    height: 13px;
+    border-radius: 2px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--aih-border-strong, #555555);
+    background: var(--holaf-input-background);
+    color: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .cb.on {
+    background: var(--holaf-accent-color);
+    border-color: var(--holaf-accent-color);
+    color: #181818;
+}
+
+#holaf-storage-panel .cb.off {
+    cursor: default;
+    opacity: 0.35;
+}
+
+#holaf-storage-panel .cb-dash {
+    width: 7px;
+    height: 2px;
+    background: #181818;
+    border-radius: 1px;
+}
+
+#holaf-storage-panel .st-list-actions {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-top: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-background-secondary) 65%, transparent);
+}
+
+#holaf-storage-panel .st-list-actions .selcount {
+    font-size: 11.5px;
+    color: var(--holaf-text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#holaf-storage-panel .st-list-actions .selcount em {
+    font-style: normal;
+    color: var(--holaf-text-secondary);
+    font-weight: 400;
+}
+
+#holaf-storage-panel .st-list-actions .push {
+    margin-left: auto;
+}
+
+/* ─── Barre d'état ──────────────────────────────────────────────────────── */
+
+#holaf-storage-panel .st-status {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 5px 12px;
+    border-top: 1px solid var(--holaf-border-color);
+    font-size: 10.5px;
+    color: var(--holaf-text-secondary);
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 3%, transparent);
+}
+
+#holaf-storage-panel .st-status .i {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#holaf-storage-panel .st-status .push {
+    margin-left: auto;
+}
+
+#holaf-storage-panel .st-status code {
+    font-family: monospace;
+    font-size: 10.5px;
+}
+
+/* ─── Modale de confirmation (dans le panneau) ──────────────────────────── */
+
+#holaf-storage-panel .st-dim {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 5;
+}
+
+#holaf-storage-panel .st-dialog {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 520px;
+    max-width: 86%;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    background-color: color-mix(in srgb, var(--holaf-background-primary) 97%, transparent);
+    border: 1px solid var(--aih-highlight, var(--holaf-accent-color));
+    border-radius: 8px;
+    box-shadow: var(--aih-halo, 0 16px 48px rgba(0, 0, 0, 0.7));
+}
+
+#holaf-storage-panel .st-dialog .dlg-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 14px;
+    font-weight: 700;
+    font-size: 13px;
+    background-color: color-mix(in srgb, var(--holaf-text-primary) 5%, transparent);
+    border-bottom: 1px solid var(--holaf-border-color);
+    border-radius: 8px 8px 0 0;
+}
+
+#holaf-storage-panel .st-dialog .dlg-head .warn {
+    color: var(--aih-warning, #FF9800);
+    display: inline-flex;
+}
+
+#holaf-storage-panel .st-dialog .dlg-head .x {
+    margin-left: auto;
+    color: var(--holaf-text-secondary);
+    display: inline-flex;
+    cursor: pointer;
+}
+
+#holaf-storage-panel .st-dialog .dlg-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+}
+
+#holaf-storage-panel .st-dialog .dlg-body .lead {
+    font-size: 12.5px;
+    color: var(--holaf-text-primary);
+    line-height: 1.5;
+}
+
+#holaf-storage-panel .st-dialog .dlg-body .lead b {
+    color: #FF6B6B;
+}
+
+#holaf-storage-panel .dlg-list {
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 6px;
+    overflow: hidden;
+    background: color-mix(in srgb, #000 25%, transparent);
+}
+
+#holaf-storage-panel .dlg-list .it {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) 74px;
+    gap: 8px;
+    align-items: center;
+    padding: 5px 10px;
+    font-size: 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+#holaf-storage-panel .dlg-list .it:last-child {
+    border-bottom: none;
+}
+
+#holaf-storage-panel .dlg-list .it .pth {
+    color: var(--holaf-text-secondary);
+    font-size: 10.5px;
+}
+
+#holaf-storage-panel .dlg-list .it .sz {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+#holaf-storage-panel .dlg-list .it .nm {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+#holaf-storage-panel .dlg-list .it .nm .txt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#holaf-storage-panel .dlg-list .tot {
+    display: flex;
+    justify-content: space-between;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    border-top: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, var(--holaf-accent-color) 8%, transparent);
+}
+
+#holaf-storage-panel .dlg-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--holaf-text-secondary);
+    line-height: 1.45;
+}
+
+#holaf-storage-panel .dlg-opt .cb {
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
+#holaf-storage-panel .dlg-opt code,
+#holaf-storage-panel .dlg-body code {
+    font-family: monospace;
+    font-size: 11px;
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .st-dialog .dlg-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--holaf-border-color);
+    border-radius: 0 0 8px 8px;
+    background-color: var(--holaf-background-secondary);
+}
+
+/* ─── Barre de progression (scan) ───────────────────────────────────────── */
+
+#holaf-storage-panel .st-progress {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--holaf-border-color);
+    background-color: color-mix(in srgb, #000 22%, transparent);
+}
+
+#holaf-storage-panel .st-progress .pth {
+    font-family: monospace;
+    font-size: 11px;
+    color: var(--holaf-text-primary);
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 3px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 40%;
+}
+
+#holaf-storage-panel .pbar {
+    flex: 1;
+    height: 9px;
+    border-radius: 5px;
+    overflow: hidden;
+    position: relative;
+    background: color-mix(in srgb, #000 50%, transparent);
+    border: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .pbar i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, #8C5A1A, var(--holaf-accent-color));
+    border-radius: 5px;
+    transition: width 0.2s linear;
+}
+
+#holaf-storage-panel .st-progress .pct {
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 38px;
+    text-align: right;
+}
+
+#holaf-storage-panel .st-progress .stat {
+    font-size: 10.5px;
+    color: var(--holaf-text-secondary);
+    white-space: nowrap;
+}
+
+/* ─── Squelettes (scan en cours) ────────────────────────────────────────── */
+
+#holaf-storage-panel .sk {
+    display: inline-block;
+    height: 8px;
+    border-radius: 3px;
+    background: linear-gradient(90deg, #2C2C2C, #383838 55%, #2C2C2C);
+}
+
+#holaf-storage-panel .st-row .st-size.sk,
+#holaf-storage-panel .st-row .st-pct.sk,
+#holaf-storage-panel .st-row .st-date.sk {
+    align-self: center;
+}
+
+/* ─── États vide / erreur ───────────────────────────────────────────────── */
+
+#holaf-storage-panel .state-view {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 26px;
+    text-align: center;
+    min-height: 0;
+}
+
+#holaf-storage-panel .state-view .ico {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--holaf-text-secondary);
+    background: color-mix(in srgb, var(--holaf-text-primary) 6%, transparent);
+    border: 1px solid var(--holaf-border-color);
+}
+
+#holaf-storage-panel .state-view.warn .ico {
+    color: var(--aih-warning, #FF9800);
+}
+
+#holaf-storage-panel .state-view h3 {
+    margin: 2px 0 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#holaf-storage-panel .state-view p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--holaf-text-secondary);
+    max-width: 420px;
+    line-height: 1.55;
+}
+
+#holaf-storage-panel .state-view code {
+    font-family: monospace;
+    font-size: 11.5px;
+    background: var(--holaf-input-background);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 3px;
+    padding: 1px 5px;
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .state-view .acts {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+/* ─── Liste déroulante (racines, coloriage) ─────────────────────────────── */
+
+#holaf-storage-panel .st-menu {
+    position: absolute;
+    z-index: 8;
+    min-width: 240px;
+    max-width: 460px;
+    max-height: 50%;
+    overflow-y: auto;
+    padding: 4px;
+    background-color: color-mix(in srgb, var(--holaf-background-primary) 97%, transparent);
+    border: 1px solid var(--holaf-border-color);
+    border-radius: 6px;
+    box-shadow: var(--holaf-box-shadow, 0 10px 40px rgba(0, 0, 0, 0.7));
+}
+
+#holaf-storage-panel .st-menu .it {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    cursor: pointer;
+    color: var(--holaf-text-primary);
+}
+
+#holaf-storage-panel .st-menu .it:hover {
+    background: color-mix(in srgb, var(--holaf-accent-color) 12%, transparent);
+}
+
+#holaf-storage-panel .st-menu .it.on {
+    color: var(--holaf-accent-color);
+    font-weight: 600;
+}
+
+#holaf-storage-panel .st-menu .it .em {
+    color: var(--holaf-text-secondary);
+    font-size: 11px;
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 60%;
+}
+
+/* ─── Mode onglet autonome (page /aih/storage/view) ─────────────────────── */
+
+body.holaf-standalone-mode #holaf-storage-panel .st-list {
+    flex: 0 0 520px;
+}
+</style>
+<style>
+html, body { margin: 0; padding: 0; height: 100%; }
+body { background: #2A2A2A; }
+#holaf-storage-panel { position: fixed !important; left: 20px; top: 20px; width: 1340px !important; height: 760px !important; transform: none !important; max-width: none !important; max-height: none !important; }
+</style></head>
+<body class="aih-mode-dark aih-accent-orange">
+<div id="holaf-storage-panel" class="holaf-utility-panel holaf-floating-window active aih-mode-dark aih-accent-orange" style="width: 1340px; height: 760px; left: 20px; top: 20px; transform: none; z-index: 1001; --aih-halo-intensity: 50; --aih-highlight-intensity: 100;"><div class="holaf-resize-handle holaf-resize-n" data-dir="n"></div><div class="holaf-resize-handle holaf-resize-s" data-dir="s"></div><div class="holaf-resize-handle holaf-resize-e" data-dir="e"></div><div class="holaf-resize-handle holaf-resize-w" data-dir="w"></div><div class="holaf-resize-handle holaf-resize-ne" data-dir="ne"></div><div class="holaf-resize-handle holaf-resize-nw" data-dir="nw"></div><div class="holaf-resize-handle holaf-resize-se" data-dir="se"></div><div class="holaf-resize-handle holaf-resize-sw" data-dir="sw"></div><div class="holaf-utility-header"><span style="flex-grow: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><span class="st-title-icon" style="color: var(--holaf-accent-color); margin-right: 6px; display: inline-flex; vertical-align: -3px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="17" height="17" aria-hidden="true" focusable="false"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg></span>Stockage</span><div style="display: flex; align-items: center;"><div class="holaf-header-button-group"><button class="holaf-header-button" id="holaf-storage-popout" title="Ouvrir dans un nouvel onglet" data-role="popout"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15" aria-hidden="true" focusable="false"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3"></path></svg></button><button class="holaf-header-button" id="holaf-storage-theme" title="Thème"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg></button></div></div><span class="aih-zoom-controls" role="group"><button type="button" class="aih-dialog-zoom aih-zoom-out" title="Réduire le zoom" aria-label="Réduire le zoom">−</button><button type="button" class="aih-dialog-zoom aih-zoom-in" title="Agrandir le zoom" aria-label="Agrandir le zoom">+</button></span><button class="holaf-utility-close-button" title="Fermer" style="display: inline-flex; align-items: center; margin-left: 10px;"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></div><div style="flex-grow: 1; display: flex; flex-direction: column; overflow: hidden; position: relative;">
+            <div class="st-content">
+                <div class="st-toolbar" data-el="toolbar">
+            <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> Racine</span>
+            <span class="sel" data-action="root" role="button" tabindex="0">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                <span><b>Tout (1 racines)</b></span>
+                <span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span>
+            </span>
+            
+            <span class="st-spacer"></span>
+            <span class="total">107,5 Go <span class="em">occupés</span></span>
+            <span class="free"><span class="bar"><i style="width:42%"></i></span>214,3 Go libres / 512,0 Go</span>
+            <button class="btn accent" data-action="rescan">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg> Rescanner
+            </button></div>
+                <div class="st-filterbar" data-el="filterbar">
+            <span class="searchbox">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" data-el="query" placeholder="Filtrer par nom, extension…">
+            </span>
+            <span class="chk" data-el="includeSmall" role="checkbox" aria-checked="false" tabindex="0">
+                <span class="cb" data-el="includeSmallCb"></span>
+                <span>Inclure les fichiers &lt; 1 Mo</span>
+            </span>
+            <span class="st-spacer"></span>
+            <span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg><span>Coloriage :</span></span>
+            <span class="sel sm" data-el="colorBy" role="button" tabindex="0"><span>catégorie / type</span><span class="car"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span></span>
+            <span class="lbl" data-el="counts"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><rect x="3" y="10" width="4" height="10" rx="1" ry="1"></rect><rect x="10" y="6" width="4" height="14" rx="1" ry="1"></rect><rect x="17" y="13" width="4" height="7" rx="1" ry="1"></rect></svg> 28 fichiers · 10 dossiers</span></div>
+                <div class="st-progress" data-el="progress" style="display:none"></div>
+                <div class="st-main" data-el="main" style="display: flex;">
+                    <div class="st-tm">
+                        <div class="st-crumb" data-el="crumb"><span class="cur">Tout</span><span class="st-spacer"></span><span class="lbl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg> 107,5 Go · 28 fichiers · 100,0 % du total</span></div>
+                        <div class="st-tm-wrap" data-el="tmwrap"><div class="st-tm-svg" style="position: absolute; inset: 0px;"><svg viewBox="0 0 960 800" preserveAspectRatio="xMidYMid meet" data-total="115473416978.43204"><rect x="0" y="0" width="960" height="800" rx="4" fill="#191919" stroke="#3F3F3F" stroke-width="1"></rect><rect x="5.0" y="5.0" width="950.0" height="790.0" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="10.0" y="18.0" class="tm-dirlab">models// · 107,5 Go</text><rect x="8.0" y="23.0" width="382.7" height="770.0" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="13.0" y="36.0" class="tm-dirlab">checkpoints/ · 43,6 Go</text><rect x="11.0" y="41.0" width="376.7" height="409.4" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/checkpoints/flux1-dev.safetensors"></rect><text x="16.0" y="55.0" class="tm-filelab">flux1-dev.safetensors</text><text x="16.0" y="69.0" class="tm-filesz">23,8 Go</text><rect x="11.0" y="450.4" width="254.9" height="175.4" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/checkpoints/sd_xl_base_1.0.safetensors"></rect><text x="16.0" y="464.4" class="tm-filelab">sd_xl_base_1.0.safetensors</text><text x="16.0" y="478.4" class="tm-filesz">6,9 Go</text><rect x="11.0" y="625.8" width="254.9" height="165.2" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/checkpoints/juggernautXL_v9Rundiffusion.safetensors"></rect><text x="16.0" y="639.8" class="tm-filelab">juggernautXL_v9Rundiffusion.safetensors</text><text x="16.0" y="653.8" class="tm-filesz">6,5 Go</text><rect x="265.9" y="450.4" width="121.8" height="228.8" rx="2" fill="#D8700D" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/checkpoints/sd15_v1-5-pruned-emaonly.ckpt"></rect><text x="270.9" y="464.4" class="tm-filelab">sd15_v1-5-pruned-e…</text><text x="270.9" y="478.4" class="tm-filesz">4,3 Go</text><rect x="265.9" y="679.2" width="121.8" height="111.8" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/checkpoints/realisticVision_v51.safetensors"></rect><text x="270.9" y="693.2" class="tm-filelab">realisticVision_v5…</text><text x="270.9" y="707.2" class="tm-filesz">2,1 Go</text><rect x="390.7" y="23.0" width="561.3" height="295.0" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="395.7" y="36.0" class="tm-dirlab">diffusion_models/ · 24,5 Go</text><rect x="393.7" y="41.0" width="539.4" height="275.0" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/diffusion_models/flux1-schnell.safetensors"></rect><text x="398.7" y="55.0" class="tm-filelab">flux1-schnell.safetensors</text><text x="398.7" y="69.0" class="tm-filesz">23,8 Go</text><rect x="933.1" y="41.0" width="15.9" height="275.0" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/diffusion_models/wan2.1_t2v_14B.safetensors"></rect><rect x="390.7" y="318.0" width="336.3" height="310.2" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="395.7" y="331.0" class="tm-dirlab">loras/ · 15,4 Go</text><rect x="393.7" y="336.0" width="176.2" height="290.2" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="398.7" y="349.0" class="tm-dirlab">sdxl/ · 8,2 Go</text><rect x="396.7" y="354.0" width="170.2" height="203.5" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/sdxl/sdxl_style_collectif_v4.safetensors"></rect><text x="401.7" y="368.0" class="tm-filelab">sdxl_style_collectif_v4.saf…</text><text x="401.7" y="382.0" class="tm-filesz">6,2 Go</text><rect x="396.7" y="557.5" width="71.2" height="66.7" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/sdxl/sdxl_lightning_8step_lora.safetensors"></rect><text x="401.7" y="571.5" class="tm-filelab">sdxl_ligh…</text><text x="401.7" y="585.5" class="tm-filesz">871 Mo</text><rect x="468.0" y="557.5" width="71.2" height="66.7" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/sdxl/lcm_lora_sdxl.safetensors"></rect><text x="473.0" y="571.5" class="tm-filelab">lcm_lora_…</text><text x="473.0" y="585.5" class="tm-filesz">871 Mo</text><rect x="539.2" y="557.5" width="27.7" height="38.5" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/sdxl/pixel_art_xl_v3.safetensors"></rect><rect x="539.2" y="596.0" width="27.7" height="28.2" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/sdxl/add_detail.safetensors"></rect><rect x="569.9" y="336.0" width="154.1" height="290.2" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="574.9" y="349.0" class="tm-dirlab">flux/ · 7,2 Go</text><rect x="572.9" y="354.0" width="148.1" height="127.6" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/flux/flux_realism_v3.safetensors"></rect><text x="577.9" y="368.0" class="tm-filelab">flux_realism_v3.safeten…</text><text x="577.9" y="382.0" class="tm-filesz">3,4 Go</text><rect x="572.9" y="481.6" width="85.7" height="142.6" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/flux/flux_anime_lineart.safetensors"></rect><text x="577.9" y="495.6" class="tm-filelab">flux_anime_l…</text><text x="577.9" y="509.6" class="tm-filesz">2,2 Go</text><rect x="658.7" y="481.6" width="62.4" height="142.6" rx="2" fill="#4C82D8" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/loras/flux/flux_watercolor_v2.safetensors"></rect><text x="663.7" y="495.6" class="tm-filelab">flux_wat…</text><text x="663.7" y="509.6" class="tm-filesz">1,6 Go</text><rect x="390.7" y="628.2" width="336.3" height="164.8" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="395.7" y="641.2" class="tm-dirlab">LLM/ · 8,2 Go</text><rect x="393.7" y="646.2" width="189.3" height="144.8" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/LLM/Qwen2.5-7B-Instruct-Q4_K_M.gguf"></rect><text x="398.7" y="660.2" class="tm-filelab">Qwen2.5-7B-Instruct-Q4_K_M.gguf</text><text x="398.7" y="674.2" class="tm-filesz">4,7 Go</text><rect x="583.0" y="646.2" width="141.0" height="95.2" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/LLM/llama-3.2-3B-Instruct-Q5_K_M.gguf"></rect><text x="588.0" y="660.2" class="tm-filelab">llama-3.2-3B-Instruct-…</text><text x="588.0" y="674.2" class="tm-filesz">2,3 Go</text><rect x="583.0" y="741.4" width="141.0" height="49.6" rx="2" fill="#8B7BF0" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/LLM/mmproj-f16.gguf"></rect><text x="588.0" y="755.4" class="tm-filelab">mmproj-f16.gguf</text><text x="588.0" y="769.4" class="tm-filesz">1,2 Go</text><rect x="727.0" y="318.0" width="225.0" height="186.3" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="732.0" y="331.0" class="tm-dirlab">controlnet/ · 6,2 Go</text><rect x="730.0" y="336.0" width="84.8" height="166.3" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/controlnet/control-lora-canny-rank128.safetensors"></rect><text x="735.0" y="350.0" class="tm-filelab">control-lora…</text><text x="735.0" y="364.0" class="tm-filesz">2,4 Go</text><rect x="814.8" y="336.0" width="134.2" height="105.0" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/controlnet/control-lora-depth-rank128.safetensors"></rect><text x="819.8" y="350.0" class="tm-filelab">control-lora-depth-ra…</text><text x="819.8" y="364.0" class="tm-filesz">2,4 Go</text><rect x="814.8" y="441.0" width="134.2" height="61.3" rx="2" fill="#7A7A7A" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/controlnet/control_v11p_sd15_openpose.pth"></rect><text x="819.8" y="455.0" class="tm-filelab">control_v11p_sd15_ope…</text><text x="819.8" y="469.0" class="tm-filesz">1,4 Go</text><rect x="727.0" y="504.3" width="225.0" height="147.2" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="732.0" y="517.3" class="tm-dirlab">clip/ · 4,9 Go</text><rect x="730.0" y="522.3" width="219.0" height="127.2" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/clip/t5xxl_fp8_e4m3fn.safetensors"></rect><text x="735.0" y="536.3" class="tm-filelab">t5xxl_fp8_e4m3fn.safetensors</text><text x="735.0" y="550.3" class="tm-filesz">4,9 Go</text><rect x="727.0" y="651.5" width="119.4" height="141.5" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="732.0" y="664.5" class="tm-dirlab">clip_vision/ · 2,5 Go</text><rect x="730.0" y="669.5" width="113.4" height="121.5" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="735.0" y="682.5" class="tm-dirlab">CLIP-ViT-H-14-…/ · 2,5 Go</text><rect x="733.0" y="687.5" width="107.4" height="101.5" rx="2" fill="#E0B341" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/clip_vision/CLIP-ViT-H-14-laion2B/pytorch_model.bin"></rect><text x="738.0" y="701.5" class="tm-filelab">pytorch_model.bin</text><text x="738.0" y="715.5" class="tm-filesz">2,5 Go</text><rect x="846.4" y="651.5" width="105.6" height="78.8" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="851.4" y="664.5" class="tm-dirlab">ipadapter/ · 1,2 Go</text><rect x="849.4" y="669.5" width="70.4" height="58.8" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/ipadapter/ip-adapter-plus_sd15.safetensors"></rect><text x="854.4" y="683.5" class="tm-filelab">ip-adapte…</text><text x="854.4" y="697.5" class="tm-filesz">891 Mo</text><rect x="919.9" y="669.5" width="29.1" height="58.8" rx="2" fill="#4CAF50" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/ipadapter/ip-adapter_sd15_light.safetensors"></rect><rect x="846.4" y="730.3" width="105.6" height="62.7" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"></rect><text x="851.4" y="743.3" class="tm-dirlab">vae/ · 1004 Mo</text><rect x="849.4" y="748.3" width="33.5" height="42.7" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/vae/vae-ft-mse-840000-ema-pruned.safetensors"></rect><rect x="883.0" y="748.3" width="33.5" height="42.7" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/vae/ae.safetensors"></rect><rect x="916.5" y="748.3" width="32.5" height="42.7" rx="2" fill="#2E9EB5" fill-opacity="0.68" stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="/srv/ComfyUI/models/vae/sdxl_vae.safetensors"></rect></svg></div><div class="st-tip" data-el="tip" style="display:none"></div></div>
+                        <div class="st-legend" data-el="legend"><span class="ttl"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"></path><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path></svg> Légende</span><span class="lg"><i style="background:#4CAF50"></i>safetensors <b>74,7 Go</b></span><span class="lg"><i style="background:#4C82D8"></i>lora <b>15,4 Go</b></span><span class="lg"><i style="background:#8B7BF0"></i>gguf <b>8,2 Go</b></span><span class="lg"><i style="background:#D8700D"></i>ckpt <b>4,3 Go</b></span><span class="lg"><i style="background:#E0B341"></i>pytorch_model.bin <b>2,5 Go</b></span><span class="lg"><i style="background:#7A7A7A"></i>other <b>1,4 Go</b></span><span class="lg"><i style="background:#2E9EB5"></i>vae <b>1004 Mo</b></span></div>
+                    </div>
+                    <aside class="st-list">
+                        <div class="st-list-head">
+                            <span class="ic" data-el="listicon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><path d="M3 5h.01M3 12h.01M3 19h.01M8 5h13M8 12h13M8 19h13"></path></svg></span>
+                            <span data-el="listtitle">Arborescence</span>
+                            <span class="cnt" data-el="listcnt">28 fichiers · sélection multiple</span>
+                        </div>
+                        <div class="st-cols" data-el="cols">
+            <span><span class="cb off" data-action="select-all" title="Tout cocher / décocher">
+                </span></span>
+            <span class="n" data-sort="name">Nom </span>
+            <span class="s act" data-sort="size">Taille <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="11" height="11" aria-hidden="true" focusable="false"><path d="M12 5v14m7-7l-7 7l-7-7"></path></svg></span>
+            <span class="s" data-sort="size">%</span>
+            <span class="s" data-sort="date">Date </span></div>
+                        <div class="st-rows" data-el="rows"><div class="st-row st-dir sel" data-key="/srv/ComfyUI/models" data-kind="dir"><span class="cb on" data-action="select"></span><span class="st-name" style="padding-left:10px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">models/</span><span class="cnt">28 fichiers</span></span><span class="st-size">107,5 Go</span><span class="st-pct">100,0 %</span><span class="st-date">—</span></div><div class="st-row st-dir sel" data-key="/srv/ComfyUI/models/checkpoints" data-kind="dir"><span class="cb on" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">checkpoints/</span><span class="cnt">5 fichiers</span></span><span class="st-size">43,6 Go</span><span class="st-pct">40,5 %</span><span class="st-date">—</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/checkpoints/flux1-dev.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">flux1-dev.safetensors</span></span><span class="st-size">23,8 Go</span><span class="st-pct">22,1 %</span><span class="st-date">12/03/2025</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/checkpoints/sd_xl_base_1.0.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">sd_xl_base_1.0.safetensors</span></span><span class="st-size">6,9 Go</span><span class="st-pct">6,4 %</span><span class="st-date">08/01/2025</span></div><div class="st-row st-file sel" data-key="/srv/ComfyUI/models/checkpoints/juggernautXL_v9Rundiffusion.safetensors" data-kind="file"><span class="cb on" data-action="select"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="11" height="11" aria-hidden="true" focusable="false"><polyline points="20 6 9 17 4 12"></polyline></svg></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">juggernautXL_v9Rundiffusion.safetensors</span></span><span class="st-size">6,5 Go</span><span class="st-pct">6,0 %</span><span class="st-date">21/11/2024</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/checkpoints/sd15_v1-5-pruned-emaonly.ckpt" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">sd15_v1-5-pruned-emaonly.ckpt</span></span><span class="st-size">4,3 Go</span><span class="st-pct">4,0 %</span><span class="st-date">03/06/2024</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/checkpoints/realisticVision_v51.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">realisticVision_v51.safetensors</span></span><span class="st-size">2,1 Go</span><span class="st-pct">2,0 %</span><span class="st-date">17/09/2024</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/diffusion_models" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">diffusion_models/</span><span class="cnt">2 fichiers</span></span><span class="st-size">24,5 Go</span><span class="st-pct">22,8 %</span><span class="st-date">—</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/diffusion_models/flux1-schnell.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">flux1-schnell.safetensors</span></span><span class="st-size">23,8 Go</span><span class="st-pct">22,1 %</span><span class="st-date">02/02/2025</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/diffusion_models/wan2.1_t2v_14B.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">wan2.1_t2v_14B.safetensors</span></span><span class="st-size">717 Mo</span><span class="st-pct">0,7 %</span><span class="st-date">09/04/2025</span></div><div class="st-row st-dir sel" data-key="/srv/ComfyUI/models/loras" data-kind="dir"><span class="cb on" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">loras/</span><span class="cnt">8 fichiers</span></span><span class="st-size">15,4 Go</span><span class="st-pct">14,4 %</span><span class="st-date">—</span></div><div class="st-row st-dir sel" data-key="/srv/ComfyUI/models/loras/sdxl" data-kind="dir"><span class="cb on" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="9 18 15 12 9 6"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg></span><span class="txt">sdxl/</span><span class="cnt">5 fichiers</span></span><span class="st-size">8,2 Go</span><span class="st-pct">7,7 %</span><span class="st-date">—</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/loras/flux" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="9 18 15 12 9 6"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg></span><span class="txt">flux/</span><span class="cnt">3 fichiers</span></span><span class="st-size">7,2 Go</span><span class="st-pct">6,7 %</span><span class="st-date">—</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/LLM" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">LLM/</span><span class="cnt">3 fichiers</span></span><span class="st-size">8,2 Go</span><span class="st-pct">7,6 %</span><span class="st-date">—</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/LLM/Qwen2.5-7B-Instruct-Q4_K_M.gguf" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">Qwen2.5-7B-Instruct-Q4_K_M.gguf</span></span><span class="st-size">4,7 Go</span><span class="st-pct">4,4 %</span><span class="st-date">07/01/2025</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/LLM/llama-3.2-3B-Instruct-Q5_K_M.gguf" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">llama-3.2-3B-Instruct-Q5_K_M.gguf</span></span><span class="st-size">2,3 Go</span><span class="st-pct">2,1 %</span><span class="st-date">07/01/2025</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/LLM/mmproj-f16.gguf" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">mmproj-f16.gguf</span></span><span class="st-size">1,2 Go</span><span class="st-pct">1,1 %</span><span class="st-date">07/01/2025</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/controlnet" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">controlnet/</span><span class="cnt">3 fichiers</span></span><span class="st-size">6,2 Go</span><span class="st-pct">5,8 %</span><span class="st-date">—</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/controlnet/control-lora-depth-rank128.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">control-lora-depth-rank128.safetensors</span></span><span class="st-size">2,4 Go</span><span class="st-pct">2,2 %</span><span class="st-date">11/02/2025</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/controlnet/control-lora-canny-rank128.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">control-lora-canny-rank128.safetensors</span></span><span class="st-size">2,4 Go</span><span class="st-pct">2,2 %</span><span class="st-date">11/02/2025</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/controlnet/control_v11p_sd15_openpose.pth" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">control_v11p_sd15_openpose.pth</span></span><span class="st-size">1,4 Go</span><span class="st-pct">1,3 %</span><span class="st-date">20/10/2024</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/clip" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">clip/</span><span class="cnt">1 fichiers</span></span><span class="st-size">4,9 Go</span><span class="st-pct">4,6 %</span><span class="st-date">—</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/clip/t5xxl_fp8_e4m3fn.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">t5xxl_fp8_e4m3fn.safetensors</span></span><span class="st-size">4,9 Go</span><span class="st-pct">4,6 %</span><span class="st-date">15/03/2025</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/clip_vision" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">clip_vision/</span><span class="cnt">1 fichiers</span></span><span class="st-size">2,5 Go</span><span class="st-pct">2,3 %</span><span class="st-date">—</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/clip_vision/CLIP-ViT-H-14-laion2B" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="9 18 15 12 9 6"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg></span><span class="txt">CLIP-ViT-H-14-laion2B/</span><span class="cnt">1 fichiers</span></span><span class="st-size">2,5 Go</span><span class="st-pct">2,3 %</span><span class="st-date">—</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/ipadapter" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">ipadapter/</span><span class="cnt">2 fichiers</span></span><span class="st-size">1,2 Go</span><span class="st-pct">1,1 %</span><span class="st-date">—</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/ipadapter/ip-adapter-plus_sd15.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">ip-adapter-plus_sd15.safetensors</span></span><span class="st-size">891 Mo</span><span class="st-pct">0,8 %</span><span class="st-date">09/01/2025</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/ipadapter/ip-adapter_sd15_light.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">ip-adapter_sd15_light.safetensors</span></span><span class="st-size">369 Mo</span><span class="st-pct">0,3 %</span><span class="st-date">09/01/2025</span></div><div class="st-row st-dir" data-key="/srv/ComfyUI/models/vae" data-kind="dir"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:24px"><span class="chev" data-action="expand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"></polyline></svg></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="m5 19l2.757-7.351A1 1 0 0 1 8.693 11H21a1 1 0 0 1 .986 1.164l-.996 5.211A2 2 0 0 1 19.026 19za2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v2"></path></svg></span><span class="txt">vae/</span><span class="cnt">3 fichiers</span></span><span class="st-size">1004 Mo</span><span class="st-pct">0,9 %</span><span class="st-date">—</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/vae/vae-ft-mse-840000-ema-pruned.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">vae-ft-mse-840000-ema-pruned.safetensors</span></span><span class="st-size">338 Mo</span><span class="st-pct">0,3 %</span><span class="st-date">02/07/2024</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/vae/ae.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">ae.safetensors</span></span><span class="st-size">338 Mo</span><span class="st-pct">0,3 %</span><span class="st-date">02/07/2024</span></div><div class="st-row st-file" data-key="/srv/ComfyUI/models/vae/sdxl_vae.safetensors" data-kind="file"><span class="cb" data-action="select"></span><span class="st-name" style="padding-left:38px"><span class="chev-ph"></span><span class="fic"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6m-4 5H8m8 4H8m2-8H8"></path></svg></span><span class="txt">sdxl_vae.safetensors</span></span><span class="st-size">328 Mo</span><span class="st-pct">0,3 %</span><span class="st-date">02/07/2024</span></div></div>
+                        <div class="st-list-actions" data-el="actions">
+            <span class="selcount">3 sélectionnés <em>· 6,8 Go</em></span>
+            <span class="push"></span>
+            <button class="btn danger sm" data-action="delete">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg> Supprimer</button>
+            <button class="btn sm" data-action="move">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg> Déplacer</button>
+            <button class="btn ghost sm" data-action="reveal" title="Session graphique indisponible sur le serveur ComfyUI"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3"></path></svg> Révéler</button></div>
+                    </aside>
+                </div>
+                <div class="state-view" data-el="state" style="display:none"></div>
+                <div class="st-status" data-el="status"><span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg> Dernier scan : 17:51 (il y a 4 min)</span><span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"></path></svg> 107,5 Go · 28 fichiers</span><span class="i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg> 1 racines (models)</span><span class="push i"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12" aria-hidden="true" focusable="false"><path d="M21.801 10A10 10 0 1 1 17 3.335"></path><path d="m9 11 3 3L22 4"></path></svg> Cache model_knowledge synchronisé</span></div>
+            </div></div></div>
+</body></html>

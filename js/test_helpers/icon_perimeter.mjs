@@ -97,10 +97,19 @@ export const PHASES = Object.freeze({
     "2e": Object.freeze([
         "js/comfych/modal_gateway.js",            // boutons du suivi de run (icônes, pas d'emoji)
     ]),
+    /**
+     * PHASE 2f — OUTIL « STOCKAGE » (équivalent WinDirStat) : panneau neuf,
+     * donc NOUVEAU consommateur — toutes ses icônes (disque, dossier, fichier,
+     * corbeille, chevrons, corbeille de sélection, popout, thème…) viennent de
+     * la façade `js/aih_icons.js` (aucun emoji, aucune icône inline).
+     */
+    "2f": Object.freeze([
+        "js/holaf_storage.js",                    // panneau Stockage (treemap + arborescence + actions)
+    ]),
 });
 
 /** Lot en cours (celui dont les fichiers doivent consommer réellement). */
-export const CURRENT_PHASE = "2e";
+export const CURRENT_PHASE = "2f";
 
 /** Alias historique : la phase 2a reste adressable sous son ancien nom. */
 export const PHASE_2A_CONSUMERS = PHASES["2a"];
