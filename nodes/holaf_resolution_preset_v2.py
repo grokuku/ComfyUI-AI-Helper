@@ -16,7 +16,7 @@
 import math
 import random
 import logging
-import torch
+import torch  # noqa: F401  (module.torch reste un attribut attendu par les tests/le chargeur)
 
 # --- Shared-module bootstrap ------------------------------------------------
 # Nodes in this pack are loaded one-file-at-a-time by the extension's dynamic
@@ -31,6 +31,13 @@ import sys as _sys
 _NODE_DIR = _os.path.dirname(_os.path.abspath(__file__))
 if _NODE_DIR not in _sys.path:
     _sys.path.insert(0, _NODE_DIR)
+
+# Racine du pack (socle partagé ``aih/``) : normalement déjà posée par le
+# ``__init__.py`` racine de l'extension, on la garantit ici pour que ce fichier
+# reste importable seul (tests, chargement un-fichier-à-la-fois).
+_PACK_DIR = _os.path.dirname(_NODE_DIR)
+if _PACK_DIR not in _sys.path:
+    _sys.path.insert(0, _PACK_DIR)
 
 # MASTER_RESOLUTIONS / ASPECT_RATIOS are read-only imports from the v1 node.
 # format_ratio_label is the SINGLE ratio-text formatter of the pack (`"16:9
@@ -112,6 +119,24 @@ PIXELS_PER_MP = 1_048_576
 # Default multiple for the megapixels mode (UI combo default).
 DEFAULT_MULTIPLE = 16
 
+# ── Mesure du ratio de l'image d'entrée (``use_image_ratio``) ────────────────
+# SOURCE UNIQUE = ``aih/image_ratio.py``, partagée avec la node v1 (et tout
+# futur consommateur) : rognage des bandes uniformes (letterbox / pillarbox)
+# d'un canevas, formats de tenseurs multiples, mesure sur le CONTENU.
+# Les alias ``_xxx`` conservent les noms historiques de ce module.
+from aih import image_ratio as _image_ratio  # noqa: E402  (racine du pack sur sys.path)
+
+_unwrap_image = _image_ratio.unwrap_image
+_shape_of = _image_ratio.shape_of
+_dims_from_shape = _image_ratio.dims_from_shape
+_frame_array = _image_ratio.frame_array
+_content_box = _image_ratio.content_box
+_trim_axis = _image_ratio.trim_axis
+_measure_image = _image_ratio.measure_image
+BAND_TOLERANCE = _image_ratio.BAND_TOLERANCE
+MIN_CONTENT_FRACTION = _image_ratio.MIN_CONTENT_FRACTION
+MIN_CONTENT_SIDE = _image_ratio.MIN_CONTENT_SIDE
+
 
 class HolafResolutionPresetV2:
     """
@@ -177,30 +202,34 @@ class HolafResolutionPresetV2:
             str(model_type), str(use_hd), str(megapixels), str(multiple_of),
             str(aspect_ratio), str(orientation), str(use_image_ratio),
         ]
-        if use_image_ratio and image is not None and isinstance(image, torch.Tensor):
-            parts.append(str(image.shape))
+        if use_image_ratio and image is not None:
+            # Forme + mesure du CONTENU : deux images de même forme mais de
+            # bandes différentes (letterbox) ne doivent pas partager le cache.
+            parts.append(str(_shape_of(_unwrap_image(image))))
+            parts.append(str(_measure_image(image)))
         return "-".join(parts)
 
     def get_resolution(self, model_type, use_hd, megapixels, multiple_of, aspect_ratio, orientation, use_image_ratio, image=None):
         # 1. Resolve the oriented ratio pair (short, orientation).
-        if use_image_ratio and image is not None and isinstance(image, torch.Tensor) and image.ndim == 4:
-            img_height, img_width = int(image.shape[1]), int(image.shape[2])
-            if img_height > 0 and img_width > 0:
-                image_ratio = img_width / img_height
-                # Match against the 9 oriented values; the closest one also
-                # carries the orientation, so the UI orientation is ignored here.
-                _, short, orientation = min(
-                    RATIO_VALUES_ORIENTED,
-                    key=lambda entry: abs(entry[0] - image_ratio),
-                )
-                logger.info(
-                    "Image ratio ~%.3f matched to '%s' (%s).",
-                    image_ratio, short, "landscape" if orientation else "portrait",
-                )
-            else:
-                # Invalid image dims: fall back to the UI-driven selection.
-                short = random.choice(FIVE_RATIOS) if aspect_ratio == "Random" else aspect_ratio
+        # Mesure du CONTENU de l'image (bandes uniformes rognées) : le ratio de
+        # l'image fait foi quel que soit le format reçu (cf. _measure_image).
+        dims = _measure_image(image) if use_image_ratio else None
+        if dims is not None:
+            img_width, img_height = dims
+            image_ratio = img_width / img_height
+            # Match against the 9 oriented values; the closest one also
+            # carries the orientation, so the UI orientation is ignored here.
+            _, short, orientation = min(
+                RATIO_VALUES_ORIENTED,
+                key=lambda entry: abs(entry[0] - image_ratio),
+            )
+            logger.info(
+                "Image ratio ~%.3f (%dx%d) matched to '%s' (%s).",
+                image_ratio, img_width, img_height, short,
+                "landscape" if orientation else "portrait",
+            )
         else:
+            # Image absente ou illisible : sélection pilotée par les widgets.
             short = random.choice(FIVE_RATIOS) if aspect_ratio == "Random" else aspect_ratio
 
         # Landscape shorts from image matching are reciprocal forms; normalize

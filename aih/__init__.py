@@ -23,7 +23,11 @@ routes ``/aih/*`` :
                          OpenAI, Ollama ; vision multimodale incluse) ;
 - ``music_prompts``    : system prompts & builders du pipeline Music 3.0
                          (miroir du backend AIH distant, consommé par la node
-                         Music en mode local).
+                         Music en mode local) ;
+- ``image_ratio``     : SOURCE UNIQUE de la mesure « ratio de l'image d'entrée »
+                         des DEUX nodes de preset de résolution (``use_image_ratio``
+                         + ``IS_CHANGED``) — rognage des bandes uniformes d'un
+                         canevas (letterbox / pillarbox) avant mesure.
 
 Le dossier ``templates/`` héberge les prompts maîtres de référence MiniMax
 Music 3.0 (``minimax_music3_music_template.txt``,

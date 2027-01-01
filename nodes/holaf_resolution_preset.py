@@ -16,9 +16,29 @@
 import math
 import re
 import sys
+import os as _os
 import random
 import logging
-import torch
+import torch  # noqa: F401  (module.torch reste un attribut attendu par les tests/le chargeur)
+
+# --- Shared-module bootstrap ------------------------------------------------
+# Nodes in this pack are loaded one-file-at-a-time by the extension's dynamic
+# loader (importlib.util.spec_from_file_location), which registers each file
+# under a synthetic "<package>.nodes.<stem>" name WITHOUT importing any parent
+# package: package-relative imports therefore cannot work here. We put this
+# directory AND the pack root on sys.path so the shared modules resolve to the
+# SAME module instance pack-wide.
+_NODE_DIR = _os.path.dirname(_os.path.abspath(__file__))
+if _NODE_DIR not in sys.path:
+    sys.path.insert(0, _NODE_DIR)
+_PACK_DIR = _os.path.dirname(_NODE_DIR)
+if _PACK_DIR not in sys.path:
+    sys.path.insert(0, _PACK_DIR)
+
+# Mesure « ratio de l'image d'entrée » : SOURCE UNIQUE partagée avec la v2
+# (``measure_image`` rogne les bandes uniformes d'un canevas letterbox /
+# pillarbox avant de mesurer — cf. aih/image_ratio.py).
+from aih.image_ratio import measure_image, shape_of  # noqa: E402  (bootstrap ci-dessus)
 
 logger = logging.getLogger("Holaf.ResolutionPreset")
 
@@ -284,23 +304,31 @@ class HolafResolutionPreset:
             return random.random()
 
         image_hash = "no_image"
-        if use_image_ratio and image is not None and isinstance(image, torch.Tensor):
-            image_hash = str(image.shape)
+        if use_image_ratio and image is not None:
+            # Forme + mesure du CONTENU : deux images de même forme mais de
+            # bandes différentes (letterbox) ne doivent pas partager le cache.
+            image_hash = f"{shape_of(image)}-{measure_image(image)}"
 
         return f"{model_type}-{aspect_ratio}-{use_image_ratio}-{image_hash}"
 
     def get_resolution(self, model_type, aspect_ratio, use_image_ratio, image=None):
         target_ratio_name = aspect_ratio
 
-        # If using image ratio, find the closest matching ratio name from our list
-        if use_image_ratio and image is not None and isinstance(image, torch.Tensor) and image.ndim == 4:
-            img_height, img_width = image.shape[1], image.shape[2]
-            if img_height > 0 and img_width > 0:
-                image_ratio = img_width / img_height
-                # Find the aspect ratio name in ASPECT_RATIOS that is closest to image_ratio
-                closest_ratio_name = min(ASPECT_RATIOS.keys(), key=lambda name: abs(ASPECT_RATIOS[name] - image_ratio))
-                target_ratio_name = closest_ratio_name
-                logger.info(f"Detected image ratio ~{image_ratio:.2f}. Matched to '{target_ratio_name}'.")
+        # If using image ratio, find the closest matching ratio name from our list.
+        # Mesure du CONTENU de l'image (bandes uniformes rognées) : le ratio de
+        # l'image fait foi QUEL QUE SOIT le format reçu (tenseur 4D, 3D, lot
+        # Python, ndarray), jamais le ratio du widget.
+        dims = measure_image(image) if use_image_ratio else None
+        if dims is not None:
+            img_width, img_height = dims
+            image_ratio = img_width / img_height
+            # Find the aspect ratio name in ASPECT_RATIOS that is closest to image_ratio
+            closest_ratio_name = min(ASPECT_RATIOS.keys(), key=lambda name: abs(ASPECT_RATIOS[name] - image_ratio))
+            target_ratio_name = closest_ratio_name
+            logger.info(
+                f"Detected image ratio ~{image_ratio:.3f} ({img_width}x{img_height}). "
+                f"Matched to '{target_ratio_name}'."
+            )
 
         # Handle random selection
         if target_ratio_name == "Random":
