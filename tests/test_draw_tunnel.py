@@ -13,8 +13,9 @@
 #      (Content-Type seul) ; query bornée aux clés de la route ; corps borné ;
 #   2. EXÉCUTION LOCALE : une frame ``GET /aih/draw/<jeton>`` est jouée sur la
 #      BOUCLE LOCALE du pack (jamais sur un hôte tiers) ;
-#   3. BOUCLE : 204 → re-poll, 401 → arrêt, 5xx → repli progressif, 1 seul poll
-#      à la fois, arrêt après la grâce quand la dernière session disparaît ;
+#   3. BOUCLE PERMANENTE : 204 → re-poll, 401 → arrêt, 5xx → repli progressif,
+#      1 seul poll à la fois ; le tunnel démarre SANS session de dessin (chargement
+#      du pack ou réveil) et la fin d'une session ne l'arrête PLUS ;
 #   4. AUCUN SECRET dans les logs ;
 #   5. ``aih/draw_relay.py`` : le corps de ``POST /comfy/draw-links`` porte
 #      ``tunnel: true`` + ``pack_id`` (stable, persisté) et AUCUN ``lan_bases``.
@@ -29,6 +30,7 @@ import os
 import struct
 import sys
 import time
+import types
 import zlib
 from pathlib import Path
 
@@ -522,8 +524,7 @@ class _Relay:
         return web.json_response({"ok": True})
 
 
-def _run_loop(relay, calls, scenario, wait=DT.POLL_WAIT_S, grace=0.3,
-              pack_app=None):
+def _run_loop(relay, calls, scenario, wait=DT.POLL_WAIT_S, pack_app=None):
     """Monte le faux relais + le serveur local, puis joue ``scenario``.
 
     ``pack_app`` remplace le serveur local par défaut (tests qui veulent un
@@ -542,7 +543,7 @@ def _run_loop(relay, calls, scenario, wait=DT.POLL_WAIT_S, grace=0.3,
             pack_base = str(pack_client.make_url("/")).rstrip("/")
             _write_credentials(server_url=relay_base, api_key="clef-test")
             DT.loopback_base = lambda: pack_base
-            tunnel = DT.DrawTunnel(wait=wait, grace=grace)
+            tunnel = DT.DrawTunnel(wait=wait)
             return await scenario(tunnel, relay, calls)
         finally:
             DT.loopback_base = previous_base
@@ -683,23 +684,31 @@ class TestTunnelLoop:
 
         assert _run_loop(relay, calls, scenario) == 1
 
-    def test_the_loop_stops_after_the_grace_when_the_last_session_is_gone(self):
+    def test_the_loop_keeps_running_after_the_last_session_is_released(self):
+        """RÉGRESSION : le tunnel est PERMANENT, la fin des sessions ne l'arrête plus.
+
+        Il n'est plus piloté par ``aih.phone_draw.REGISTRY`` : sans session de
+        dessin, le pack continue de long-poller, ce qui permet au monitoring
+        de l'app compagnon de passer par le tunnel hors dessin.
+        """
         relay = _Relay()
         calls = []
 
         async def scenario(tunnel, relay_, calls_):
             token = _new_session()
-            tunnel.session_started(token)
+            tunnel.start()
             await _wait_for(lambda: len(relay_.polls) >= 1)
             PD.REGISTRY.delete(token)
-            tunnel.session_released(token)
-            started = time.monotonic()
-            stopped = await _wait_for(lambda: not tunnel.is_running(), timeout=3.0)
-            return stopped, time.monotonic() - started
+            before = len(relay_.polls)
+            # Nouveau poll APRÈS la disparition de la session : la boucle vit.
+            alive = await _wait_for(lambda: len(relay_.polls) > before, timeout=3.0)
+            running = tunnel.is_running()
+            await tunnel.stop()
+            return alive, running
 
-        stopped, elapsed = _run_loop(relay, calls, scenario)
-        assert stopped is True, "la boucle doit s'éteindre après la grâce"
-        assert elapsed >= 0.2, "la grâce (0.3 s ici) doit être respectée"
+        alive, running = _run_loop(relay, calls, scenario)
+        assert alive is True, "la boucle doit repoller après la fin des sessions"
+        assert running is True, "le tunnel ne doit PAS s'éteindre tout seul"
 
     def test_a_session_still_alive_keeps_the_loop_running(self):
         relay = _Relay()
@@ -720,7 +729,7 @@ class TestTunnelLoop:
         monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
 
         async def scenario():
-            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            tunnel = DT.DrawTunnel(wait=0.05)
             token = _new_session()
             tunnel.session_started(token)
             await asyncio.sleep(0.2)
@@ -785,7 +794,7 @@ class TestTunnelDiagnosis:
         monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
 
         async def scenario():
-            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            tunnel = DT.DrawTunnel(wait=0.05)
             token = _new_session()
             with caplog.at_level(logging.INFO, logger="Holaf.DrawTunnel"):
                 state = tunnel.session_started(token)
@@ -804,7 +813,7 @@ class TestTunnelDiagnosis:
         monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
 
         async def scenario():
-            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            tunnel = DT.DrawTunnel(wait=0.05)
             return tunnel.session_started(_new_session())
 
         assert asyncio.run(scenario()) == {"running": False,
@@ -815,7 +824,7 @@ class TestTunnelDiagnosis:
         monkeypatch.setattr(DT, "loopback_base", lambda: "")
 
         async def scenario():
-            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            tunnel = DT.DrawTunnel(wait=0.05)
             return tunnel.session_started(_new_session())
 
         assert asyncio.run(scenario()) == {"running": False,
@@ -869,12 +878,230 @@ class TestTunnelDiagnosis:
         monkeypatch.setattr(DT, "loopback_base", lambda: "")
 
         async def scenario():
-            tunnel = DT.DrawTunnel(wait=0.05, grace=0.2)
+            tunnel = DT.DrawTunnel(wait=0.05)
             return tunnel.session_started(""), tunnel.session_started(None)
 
         vides = asyncio.run(scenario())
         assert all(state == {"running": False, "reason": DT.REASON_NO_LOOPBACK}
                    for state in vides)
+
+
+class TestPermanentTunnel:
+    """Le tunnel ne dépend PLUS d'une session de dessin.
+
+    Avant : il ne démarrait qu'au ``POST /aih/draw-session`` et s'éteignait
+    60 s après le ``DELETE`` de la dernière session — hors dessin, AI-Helper
+    n'avait AUCUN chemin vers le pack (derrière un NAT son URL http privée est
+    refusée → 403 ``host_forbidden``) et le monitoring de l'app compagnon
+    tombait en panne.
+    """
+
+    def test_the_tunnel_starts_without_any_draw_session(self):
+        """Aucune session dans le registre → la boucle sort et sert le monitoring."""
+        relay = _Relay()
+        calls = []
+
+        async def scenario(tunnel, relay_, calls_):
+            # Aucune session de dessin n'est créée dans ce test.
+            relay_.responses = [
+                (204, None),
+                (200, _frame("GET", path="/aih/monitor", query={},
+                             frame_id="22222222-2222-3333-4444-555555555555")),
+            ]
+            etat = tunnel.start()
+            got = await _wait_for(lambda: len(relay_.result_frames) >= 1)
+            await tunnel.stop()
+            return etat, got
+
+        etat, got = _run_loop(relay, calls, scenario)
+        assert etat == {"running": True, "reason": ""}
+        assert got is True, "le monitoring doit être servi par le tunnel"
+        frame = relay.result_frames[0]
+        assert frame["error"] is None and frame["status"] == 200
+        assert json.loads(base64.b64decode(frame["body_b64"])) == {"queue": 0}
+
+    def test_start_is_idempotent_single_task_and_single_poll(self):
+        relay = _Relay(delay=0.05)
+        calls = []
+
+        async def scenario(tunnel, relay_, calls_):
+            for _ in range(5):
+                etat = tunnel.start()
+            first = tunnel._task
+            await _wait_for(lambda: len(relay_.polls) >= 2)
+            same = tunnel._task is first
+            await tunnel.stop()
+            return etat, same, relay_.max_active
+
+        etat, same, max_active = _run_loop(relay, calls, scenario)
+        assert etat == {"running": True, "reason": ""}
+        assert same is True, "« start » répété ne recrée pas la tâche"
+        assert max_active == 1, "un seul long-poll à la fois"
+
+    def test_the_pack_load_hook_starts_the_permanent_tunnel(self):
+        """Chargement du pack (``aih.routes.register``) → tunnel vivant, sans session."""
+        from aih import routes as AIH_ROUTES
+
+        relay = _Relay()
+        calls = []
+
+        async def scenario(tunnel, relay_, calls_):
+            ok = AIH_ROUTES.start_draw_tunnel_if_available()
+            started = await _wait_for(lambda: DT.TUNNEL.is_running())
+            polled = await _wait_for(lambda: len(relay_.polls) >= 1)
+            etat = DT.TUNNEL.status()
+            await DT.TUNNEL.stop()
+            return ok, started, polled, etat
+
+        ok, started, polled, etat = _run_loop(relay, calls, scenario)
+        assert ok is True, "le crochet de chargement ne doit jamais lever"
+        assert started is True, "le tunnel démarre avec le pack, sans session"
+        assert polled is True, "un long-poll sortant doit partir"
+        assert etat == {"running": True, "reason": ""}
+
+    def test_the_credentials_route_wakes_the_tunnel(self, monkeypatch):
+        """Enregistrer la clé API réveille le tunnel (sans redémarrer Python)."""
+        from aih import routes as AIH_ROUTES
+
+        monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
+        _write_credentials(server_url="", api_key="")
+        app = web.Application()
+        table = web.RouteTableDef()
+        AIH_ROUTES._register_credentials_group(table)
+        app.add_routes(table)
+
+        async def scenario():
+            client = TestClient(TestServer(app))
+            await client.start_server()
+            tunnel = DT.DrawTunnel(wait=0.2)
+            monkeypatch.setattr(DT, "TUNNEL", tunnel)
+            try:
+                resp = await client.post("/aih/credentials", json={
+                    "api_key": "clef-test",
+                    "server_url": "https://aih.invalid",
+                })
+                assert resp.status == 200
+                return await _wait_for(lambda: tunnel.is_running())
+            finally:
+                await tunnel.stop()
+                await client.close()
+
+        assert asyncio.run(scenario()) is True
+
+    def test_missing_credentials_logs_once_and_starts_nothing(self, monkeypatch, caplog):
+        _write_credentials(server_url="", api_key="")
+        monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
+
+        async def scenario():
+            tunnel = DT.DrawTunnel(wait=0.05)
+            with caplog.at_level(logging.INFO, logger="Holaf.DrawTunnel"):
+                etats = [tunnel.start(), tunnel.start(), tunnel.start()]
+            await asyncio.sleep(0.05)
+            return etats, tunnel.is_running()
+
+        etats, running = asyncio.run(scenario())
+        assert all(e == {"running": False, "reason": DT.REASON_NO_SERVER} for e in etats)
+        assert running is False, "aucune tâche ne doit partir sans credentials"
+        avertissements = [rec for rec in caplog.records
+                          if "tunnel NON démarré (no_server)" in rec.getMessage()]
+        assert len(avertissements) == 1, "un seul avertissement, pas un par appel"
+
+    def test_no_event_loop_at_load_arms_a_bounded_retry(self, monkeypatch):
+        """Hors boucle (chargement du pack), on retente un peu puis on rend la main."""
+        _write_credentials(server_url="https://aih.invalid", api_key="clef-test")
+        monkeypatch.setattr(DT, "loopback_base", lambda: "http://127.0.0.1:8188")
+        monkeypatch.setattr(DT, "server_loop", lambda: None)
+        monkeypatch.setattr(DT, "AUTOSTART_RETRY_S", 0.02)
+        monkeypatch.setattr(DT, "AUTOSTART_MAX_ATTEMPTS", 2)
+
+        tunnel = DT.DrawTunnel(wait=0.05)
+        assert tunnel.start() == {"running": False, "reason": DT.REASON_NO_LOOP}
+        assert tunnel._retry_thread is not None
+        tunnel._retry_thread.join(timeout=3.0)
+        assert tunnel._retry_thread.is_alive() is False, "le veilleur doit être borné"
+        assert tunnel.is_running() is False
+
+    def test_start_from_a_foreign_thread_creates_the_task_on_the_server_loop(self):
+        from aih import mcp_comfy
+
+        relay = _Relay()
+        calls = []
+
+        async def scenario():
+            relay_client = TestClient(TestServer(relay.app()))
+            await relay_client.start_server()
+            previous_base = DT.loopback_base
+            previous_instance = mcp_comfy._instance_serveur
+            try:
+                _write_credentials(
+                    server_url=str(relay_client.make_url("/")).rstrip("/"),
+                    api_key="clef-test")
+                DT.loopback_base = lambda: "http://127.0.0.1:8188"
+                loop = asyncio.get_running_loop()
+                mcp_comfy._instance_serveur = lambda: types.SimpleNamespace(
+                    loop=loop, app=None)
+                tunnel = DT.DrawTunnel(wait=0.05)
+                await asyncio.to_thread(tunnel.start)
+                started = await _wait_for(lambda: tunnel.is_running())
+                polled = await _wait_for(lambda: len(relay.polls) >= 1)
+                await tunnel.stop()
+                return started, polled
+            finally:
+                DT.loopback_base = previous_base
+                mcp_comfy._instance_serveur = previous_instance
+                await relay_client.close()
+
+        started, polled = asyncio.run(scenario())
+        assert started is True, "la tâche doit être créée DANS la boucle du serveur"
+        assert polled is True
+
+    def test_a_node_reload_reuses_the_same_tunnel_instance(self, monkeypatch):
+        """Recharger les nodes ne doit pas créer un SECOND tunnel (deux polls)."""
+        from aih import mcp_comfy
+
+        fake = types.SimpleNamespace(app=None, loop=None)
+        monkeypatch.setattr(mcp_comfy, "_instance_serveur", lambda: fake)
+        first = DT._process_tunnel()
+        second = DT._process_tunnel()          # module rejoué
+        assert first is second
+        assert getattr(fake, DT._TUNNEL_ATTR) is first
+        # Un autre serveur (nouveau process logique) repart d'un tunnel neuf.
+        other = types.SimpleNamespace(app=None, loop=None)
+        monkeypatch.setattr(mcp_comfy, "_instance_serveur", lambda: other)
+        assert DT._process_tunnel() is not first
+
+    def test_server_loop_is_unknown_off_runtime(self):
+        """Hors runtime ComfyUI (tests), aucune boucle de serveur n'est exposée."""
+        assert DT.server_loop() is None
+
+    def test_the_loop_waits_instead_of_stopping_when_credentials_vanish(
+            self, monkeypatch, caplog):
+        """Credentials effacés en cours de route : la boucle ATTEND, elle ne s'arrête pas."""
+        from aih import credentials as CREDS_MOD
+
+        monkeypatch.setattr(DT, "BACKOFF_SECONDS", (0.05,))
+        monkeypatch.setattr(DT, "BACKOFF_JITTER_RATIO", 0.0)
+        relay = _Relay()
+        calls = []
+
+        async def scenario(tunnel, relay_, calls_):
+            tunnel.start()
+            await _wait_for(lambda: len(relay_.polls) >= 1)
+            url = CREDS_MOD._load_aih_credentials(use_cache=False).get("server_url", "")
+            with caplog.at_level(logging.INFO, logger="Holaf.DrawTunnel"):
+                _write_credentials(server_url="", api_key="")
+                await asyncio.sleep(0.3)
+                running = tunnel.is_running()
+                gel = len(relay_.polls)
+                # Les credentials reviennent : la boucle repart d'elle-même.
+                _write_credentials(server_url=url, api_key="clef-test")
+                resume = await _wait_for(lambda: len(relay_.polls) > gel, timeout=3.0)
+            await tunnel.stop()
+            return running, resume
+
+        running, resume = _run_loop(relay, calls, scenario)
+        assert running is True, "credentials absents : la boucle attend, elle ne meurt pas"
+        assert resume is True, "credentials revenus : les polls reprennent seuls"
 
 
 # ══════════════════ 3 bis. Envoi d'un dessin par le tunnel ══════════════
@@ -984,7 +1211,7 @@ class TestUploadThroughTheTunnel:
             await tunnel.stop()
             return got, duree, token
 
-        got, duree, token = _run_loop(relay, calls, scenario, grace=0.3,
+        got, duree, token = _run_loop(relay, calls, scenario,
                                       pack_app=_upload_pack_app(calls))
         assert got is True, "la frame d'envoi doit être exécutée et son résultat déposé"
         assert duree < 5.0, f"l'envoi par le tunnel a pris {duree:.1f} s"

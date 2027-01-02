@@ -5,12 +5,12 @@
 # under the terms of the GNU General Public License, version 3 or any later
 # version. <https://www.gnu.org/licenses/>
 
-"""draw_tunnel.py — TUNNEL INVERSE du dessin (le pack POLL AI-Helper).
+"""draw_tunnel.py — TUNNEL INVERSE PERMANENT du pack (le pack POLL AI-Helper).
 
 Quand le pack ComfyUI est derrière un NAT (AI-Helper ne peut PAS le joindre),
-le dessin sur téléphone doit quand même fonctionner. Le pack prend donc
-l'INITIATIVE d'une connexion SORTANTE vers AI-Helper et exécute LOCALEMENT les
-requêtes que le relais lui confie :
+le dessin sur téléphone ET le monitoring de l'app compagnon doivent quand même
+fonctionner. Le pack prend donc l'INITIATIVE d'une connexion SORTANTE vers
+AI-Helper et exécute LOCALEMENT les requêtes que le relais lui confie :
 
     GET  {api_url}/comfy/tunnel/poll?wait=25&pack_id=<id>   Bearer <api_key>
          → 200 + FRAME de requête, ou 204 (rien à faire), ou 401/403 ;
@@ -44,12 +44,20 @@ Règles (verrouillées par ``tests/test_draw_tunnel.py``) :
      1…60 s ;
   4. **aucun secret dans les logs** : ni la clé API, ni le jeton de session, ni
      le corps des frames — seulement des types d'erreur et des codes HTTP ;
-  5. **cycle de vie** : la boucle démarre au ``POST /aih/draw-session``, vit
-     tant qu'au moins une session existe (+ :data:`GRACE_S` de grâce après la
-     disparition de la dernière) et s'arrête sur 401/403, sur credentials
-     absents ou sur :func:`stop`. **UN SEUL poll à la fois** (une seule tâche) ;
+  5. **cycle de vie PERMANENT** : la boucle ne dépend PLUS d'une session de
+     dessin. Elle démarre au CHARGEMENT du pack (``aih.routes.register`` →
+     :func:`start`) ou au premier réveil, vit tant que le pack tourne et ne
+     s'arrête que sur 401/403 (clé API refusée) ou sur :func:`stop` ;
+     ``POST /aih/draw-session`` n'est plus qu'un RÉVEIL et
+     ``DELETE /aih/draw-session/{jeton}`` n'arrête PLUS rien. C'est ce qui
+     permet au MONITORING de l'app compagnon de passer par le tunnel HORS
+     dessin (sinon AI-Helper retombe en HTTP direct vers une URL http privée
+     → 403 ``host_forbidden``). **UN SEUL poll à la fois** (une seule tâche),
+     y compris après un rechargement des nodes (instance partagée par le
+     ``PromptServer``) ;
   6. **repli progressif** : 1 → 2 → 5 → 10 → 30 s (+ jitter) sur erreur
-     réseau / 5xx / frame illisible.
+     réseau / 5xx / frame illisible, et tant que les credentials ou le serveur
+     local manquent (la boucle attend, elle ne s'éteint pas).
 
 Ce module n'importe ni ``aiohttp`` ni ``torch`` au niveau module : il est
 chargeable seul (tests isolés).
@@ -62,7 +70,7 @@ import json
 import logging
 import random
 import re
-import time
+import threading
 import uuid
 from typing import NamedTuple
 
@@ -91,9 +99,14 @@ RESULT_TIMEOUT_S = 10.0
 #: Micro-pause après un 204 (évite de tourner à vide si le relais ne
 #: long-polll pas réellement).
 IDLE_S = 0.1
-#: Grâce : la boucle survit ``GRACE_S`` secondes à la disparition de la
-#: dernière session (le temps qu'une session revienne ou qu'un envoi finisse).
-GRACE_S = 60.0
+#: Délai (secondes) entre deux tentatives de démarrage DIFFÉRÉ, quand la boucle
+#: d'événements du serveur n'existe pas encore au chargement du pack (les nodes
+#: sont importés avant ``asyncio.run``).
+AUTOSTART_RETRY_S = 2.0
+#: Nombre maximal de tentatives de démarrage différé
+#: (= :data:`AUTOSTART_RETRY_S` × 30 ≈ 60 s). Au-delà, le veilleur s'arrête : la
+#: prochaine requête utile (credentials, monitoring, session) réveille le tunnel.
+AUTOSTART_MAX_ATTEMPTS = 30
 
 # ── Motifs pour lesquels le tunnel NE TOURNE PAS (valeurs STABLES) ────────
 #: Serveur local ComfyUI inconnu (``PromptServer.instance`` absent) : il n'y a
@@ -103,10 +116,9 @@ REASON_NO_LOOPBACK = "no_loopback"
 REASON_NO_SERVER = "no_server"
 #: Clé API AI-Helper absente (ou masquée) dans les credentials du pack.
 REASON_NO_API_KEY = "no_api_key"
-#: Clé API refusée par AI-Helper (401/403) : la boucle s'est arrêtée.
+#: Clé API refusée par AI-Helper (401/403) : la boucle s'est arrêtée (elle ne
+#: repartira qu'à un réveil, par exemple après réenregistrement de la clé).
 REASON_API_REFUSED = "api_refused"
-#: Plus aucune session de dessin ouverte (la boucle s'est éteinte après la grâce).
-REASON_IDLE = "idle"
 #: Aucune boucle d'événements disponible pour créer la tâche.
 REASON_NO_LOOP = "no_loop"
 
@@ -116,7 +128,6 @@ BLOCKER_HELP = {
     REASON_NO_SERVER: "URL du serveur AI-Helper non configurée (Paramètres ▸ AIH · Compte)",
     REASON_NO_API_KEY: "clé API AI-Helper absente (Paramètres ▸ AIH · Compte)",
     REASON_API_REFUSED: "clé API refusée par AI-Helper",
-    REASON_IDLE: "plus aucune session de dessin",
     REASON_NO_LOOP: "aucune boucle d'événements",
 }
 #: Échelle de repli (secondes) sur erreur réseau / 5xx, plafonnée au dernier.
@@ -231,6 +242,41 @@ def _is_loopback(base):
     """Vrai si ``base`` est une origine de boucle locale (jamais un hôte tiers)."""
     text = str(base or "").strip().lower()
     return any(text.startswith(prefix) for prefix in LOOPBACK_PREFIXES)
+
+
+def server_loop():
+    """Boucle d'événements du serveur ComfyUI, ou ``None`` (hors runtime).
+
+    Sert UNIQUEMENT à confier la création de la tâche à la bonne boucle quand
+    le démarrage vient d'un fil étranger (chargement du pack, worker) : une
+    tâche ``asyncio`` doit être créée DANS sa boucle. Source :
+    ``PromptServer.instance.loop`` (``PromptServer.__init__`` la reçoit), ou à
+    défaut la boucle de son ``app`` aiohttp.
+    """
+    try:
+        from aih import mcp_comfy
+
+        instance = mcp_comfy._instance_serveur()
+    except Exception:  # pragma: no cover - défense
+        return None
+    if instance is None:
+        return None
+    for holder in (instance, getattr(instance, "app", None)):
+        if holder is None:
+            continue
+        try:
+            loop = getattr(holder, "loop", None)
+        except Exception:  # pragma: no cover - défense
+            continue
+        if loop is None:
+            continue
+        try:
+            if loop.is_closed():
+                continue
+        except Exception:  # pragma: no cover - défense
+            continue
+        return loop
+    return None
 
 
 # ── Validation d'une frame (liste blanche) ──────────────────────────────
@@ -484,23 +530,27 @@ async def _read_all_bounded(resp, limit):
 
 
 class DrawTunnel:
-    """Tunnel inverse : UNE tâche, UN poll à la fois, pilotée par les sessions.
+    """Tunnel inverse PERMANENT : UNE tâche, UN poll à la fois.
 
-    La boucle est créée par :meth:`session_started` (route ``POST
-    /aih/draw-session``) sur la boucle d'événements courante. Elle vit tant
-    qu'une session enregistrée existe dans ``aih.phone_draw.REGISTRY``
-    (+ :data:`GRACE_S` de grâce), et s'arrête d'elle-même sur 401/403, sur
-    credentials absents ou quand il n'y a plus rien à servir.
+    La boucle ne dépend plus d'une session de dessin : elle est créée par
+    :meth:`start` (chargement du pack, credentials enregistrés, requête utile)
+    sur la boucle d'événements du serveur, reste vivante tant que le pack tourne
+    et ne s'arrête que sur 401/403 (clé API refusée) ou sur :meth:`stop`.
+    :meth:`session_started` n'est plus qu'un RÉVEIL.
     """
 
-    def __init__(self, wait=POLL_WAIT_S, grace=GRACE_S):
+    def __init__(self, wait=POLL_WAIT_S):
         self._wait = float(wait)
-        self._grace = float(grace)
         self._task = None
-        self._sessions = set()
         self._stop_event = None
         self._stopping = False
         self._reason = ""
+        #: Dernier motif journalisé (un motif = UN avertissement, pas un par tour).
+        self._logged_blocker = ""
+        self._retry_thread = None
+        self._retry_left = 0
+        self._retry_stop = threading.Event()
+        self._retry_lock = threading.Lock()
 
     # ── Diagnostic (état PUBLIC, aucun secret) ───────────────────────────
 
@@ -508,54 +558,85 @@ class DrawTunnel:
         """État PUBLIC du tunnel : ``{running, reason}`` (jamais un secret).
 
         ``reason`` dit POURQUOI la boucle ne tourne pas (``no_loopback``,
-        ``no_api_key``, ``no_server``, ``api_refused``, ``idle``…), ou ``""``
-        quand elle tourne. Sans ce motif, un tunnel qui ne démarre pas est
-        totalement SILENCIEUX : la node et AI-Helper ne peuvent que constater
-        l'absence de réponse (et répondre un 504 incompréhensible).
+        ``no_api_key``, ``no_server``, ``api_refused``…), ou ``""`` quand elle
+        tourne. Sans ce motif, un tunnel qui ne démarre pas est totalement
+        SILENCIEUX : la node et AI-Helper ne peuvent que constater l'absence de
+        réponse (et répondre un 504 incompréhensible).
         """
         running = self.is_running()
         return {"running": running, "reason": "" if running else self._reason}
 
-    # ── Cycle de vie (appelé par les routes : JAMAIS bloquant) ───────────
+    # ── Cycle de vie (appelé par le chargement du pack et les routes) ────
 
-    def session_started(self, token):
-        """Une session vient d'être créée : (re)démarre la boucle si besoin.
+    def start(self):
+        """Démarre la boucle si elle ne tourne pas — idempotent, jamais bloquant.
 
-        Appelable même si une tâche précédente s'est arrêtée (erreur, 401/403,
-        plus de session) : une tâche morte est recréée, une tâche vivante est
-        laissée telle quelle (« un seul poll à la fois »).
+        Aucune session de dessin n'est requise : le tunnel est PERMANENT et
+        porte aussi le monitoring. Appelable depuis n'importe quel fil :
+        - dans la boucle d'événements (route aiohttp) la tâche est créée tout
+          de suite ;
+        - depuis un fil étranger (chargement du pack, worker) elle est confiée
+          à la boucle du serveur ComfyUI (``call_soon_threadsafe``) ;
+        - si la boucle n'existe pas encore, un veilleur borné
+          (:data:`AUTOSTART_RETRY_S` × :data:`AUTOSTART_MAX_ATTEMPTS`) retente ;
+        - si les credentials manquent, on ne fait RIEN et on journalise UNE
+          fois (:meth:`_log_blocker_once`).
 
         Returns:
             dict: :meth:`status` — ``{running, reason}`` (le motif est renseigné
             quand la boucle n'a PAS pu démarrer).
         """
-        token_text = str(token or "").strip()
-        if token_text:
-            self._sessions.add(token_text)
-        self._stopping = False
+        if self.is_running():
+            return self.status()
         blocker = self._start_blocker()
         if blocker:
             self._reason = blocker
-            logger.warning(
-                "[AIH draw tunnel] tunnel NON démarré (%s) : %s",
-                blocker, BLOCKER_HELP.get(blocker, "condition manquante"))
+            self._log_blocker_once(blocker)
+            return self.status()
+        self._stopping = False
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            loop = server_loop()
+            if loop is None:
+                self._reason = REASON_NO_LOOP
+                self._log_blocker_once(REASON_NO_LOOP)
+                self._arm_retry()
+                return self.status()
+            try:
+                loop.call_soon_threadsafe(self._start_in_loop)
+            except RuntimeError:  # boucle fermée entre-temps
+                self._reason = REASON_NO_LOOP
+                self._arm_retry()
+                return self.status()
             return self.status()
         self._ensure_task()
         return self.status()
 
-    def session_released(self, token):
-        """La session est jetée : la boucle s'éteindra après la grâce."""
-        token_text = str(token or "").strip()
-        if token_text:
-            self._sessions.discard(token_text)
+    def session_started(self, token=None):
+        """RÉVEIL : une session vient d'être créée → démarre le tunnel s'il dort.
+
+        La session ne PILOTE plus le tunnel (il est permanent) : elle ne fait
+        que le réveiller s'il s'était arrêté (401/403, credentials corrigés
+        depuis…). Appelable sans session : voir :meth:`start`.
+
+        Args:
+            token: jeton de session — IGNORÉ (compatibilité des appelants : le
+                tunnel ne dépend plus des sessions de dessin).
+
+        Returns:
+            dict: :meth:`status` — ``{running, reason}``.
+        """
+        del token
+        return self.start()
 
     def is_running(self):
         """Vrai si la boucle tourne (une seule tâche à la fois)."""
         return self._task is not None and not self._task.done()
 
     async def stop(self):
-        """Arrête la boucle tout de suite (annulation) et vide les sessions."""
-        self._sessions.clear()
+        """Arrête la boucle tout de suite (annulation) — tests et arrêt du pack."""
+        self._retry_stop.set()
         self._stopping = True
         if self._stop_event is not None:
             self._stop_event.set()
@@ -589,6 +670,57 @@ class DrawTunnel:
         """Y a-t-il un serveur local ET des credentials utilisables ?"""
         return not self._start_blocker()
 
+    def _log_blocker_once(self, blocker):
+        """Journalise un motif de non-démarrage UNE fois par épisode.
+
+        Sans cela, un pack sans credentials écrirait un avertissement par tour
+        de boucle (ou par requête) — le journal devient illisible.
+        """
+        if not blocker or blocker == self._logged_blocker:
+            return
+        self._logged_blocker = blocker
+        logger.warning(
+            "[AIH draw tunnel] tunnel NON démarré (%s) : %s",
+            blocker, BLOCKER_HELP.get(blocker, "condition manquante"))
+
+    def _start_in_loop(self):
+        """Crée la tâche DANS la boucle d'événements (callback thread-safe)."""
+        try:
+            self._ensure_task()
+        except Exception:  # pragma: no cover - défense
+            logger.warning("[AIH draw tunnel] démarrage dans la boucle impossible")
+
+    def _arm_retry(self):
+        """Arme UNE relance différée du démarrage (thread daemon, bornée).
+
+        Au chargement du pack, la boucle d'événements du serveur n'existe pas
+        toujours (ComfyUI importe les nodes avant de lancer sa boucle) : on
+        retente plutôt que d'abandonner. Passé
+        :data:`AUTOSTART_MAX_ATTEMPTS`, le veilleur s'arrête : la prochaine
+        requête utile (credentials, monitoring, session de dessin) réveille le
+        tunnel.
+        """
+        with self._retry_lock:
+            if self._retry_thread is not None and self._retry_thread.is_alive():
+                return
+            self._retry_left = AUTOSTART_MAX_ATTEMPTS
+            self._retry_stop.clear()
+
+            def _watch():
+                while not self._retry_stop.wait(AUTOSTART_RETRY_S):
+                    if self.is_running():
+                        return
+                    with self._retry_lock:
+                        if self._retry_left <= 0:
+                            return
+                        self._retry_left -= 1
+                    self.start()
+
+            thread = threading.Thread(target=_watch, name="aih-draw-tunnel-start",
+                                      daemon=True)
+            self._retry_thread = thread
+            thread.start()
+
     def _ensure_task(self):
         """Crée la tâche de la boucle si elle ne tourne pas déjà.
 
@@ -606,24 +738,9 @@ class DrawTunnel:
         self._stop_event = asyncio.Event()
         self._task = loop.create_task(self._loop())
         self._reason = ""
+        self._logged_blocker = ""
+        logger.info("[AIH draw tunnel] boucle de long-poll permanente démarrée")
         return True
-
-    # ── Session vivante ? ────────────────────────────────────────────────
-
-    def _has_live_session(self):
-        """Vrai si au moins une session enregistrée vit encore (purge le reste)."""
-        if not self._sessions:
-            return False
-        try:
-            from aih import phone_draw
-
-            registry = phone_draw.REGISTRY
-        except Exception:  # pragma: no cover - défense
-            return bool(self._sessions)
-        for token in list(self._sessions):
-            if registry.get(token) is None:
-                self._sessions.discard(token)
-        return bool(self._sessions)
 
     async def _sleep(self, delay):
         """Attente interruptible ; rend ``True`` si la boucle doit s'arrêter."""
@@ -694,38 +811,38 @@ class DrawTunnel:
     # ── La boucle ─────────────────────────────────────────────────────────
 
     async def _loop(self):
-        """Boucle de long-poll : poll → exécution locale → résultat → repos."""
+        """Boucle de long-poll PERMANENTE : poll → exécution locale → résultat.
+
+        Elle ne s'éteint JAMAIS d'elle-même, sauf sur 401/403 (clé API
+        refusée). La fin d'une session de dessin ne l'arrête plus, et des
+        credentials ou un serveur local momentanément absents la font
+        seulement patienter (repli progressif) : le monitoring de l'app
+        compagnon emprunte le même tunnel.
+        """
         from aih import draw_relay
 
         attempt = 0
-        idle_since = None
         try:
             while not self._stopping:
-                # Une session vit-elle encore ? Sinon on éteint après la grâce.
-                if self._has_live_session():
-                    idle_since = None
-                else:
-                    now = time.monotonic()
-                    if idle_since is None:
-                        idle_since = now
-                    if now - idle_since >= self._grace:
-                        logger.info("[AIH draw tunnel] plus aucune session : tunnel arrêté")
-                        self._reason = REASON_IDLE
-                        break
-
                 api_url, api_key = draw_relay.api_credentials()
                 if not api_url or not api_key:
-                    logger.warning(
-                        "[AIH draw tunnel] arrêt : %s",
-                        "URL du serveur AI-Helper absente" if not api_url
-                        else "clé API AI-Helper absente")
-                    self._reason = REASON_NO_SERVER if not api_url else REASON_NO_API_KEY
-                    break
+                    # Credentials absents : on ATTEND (jamais d'arrêt) — le
+                    # tunnel repart dès qu'ils sont renseignés (au plus le
+                    # repli courant, ≤ 30 s).
+                    self._log_blocker_once(
+                        REASON_NO_SERVER if not api_url else REASON_NO_API_KEY)
+                    attempt += 1
+                    if await self._sleep(backoff_delay(attempt)):
+                        break
+                    continue
                 base = loopback_base()
                 if not base:
-                    logger.warning("[AIH draw tunnel] arrêt : serveur local inconnu")
-                    self._reason = REASON_NO_LOOPBACK
-                    break
+                    self._log_blocker_once(REASON_NO_LOOPBACK)
+                    attempt += 1
+                    if await self._sleep(backoff_delay(attempt)):
+                        break
+                    continue
+                self._logged_blocker = ""
 
                 try:
                     status, frame = await self._poll(api_url, api_key)
@@ -772,7 +889,7 @@ class DrawTunnel:
                     logger.info("[AIH draw tunnel] résultat non transmis (%s)",
                                 type(exc).__name__)
         finally:
-            # Ne remet à zéro QUE notre propre tâche : une nouvelle session a pu
+            # Ne remet à zéro QUE notre propre tâche : un réveil a pu
             # (re)démarrer une boucle pendant l'arrêt de celle-ci — écraser
             # ``_task`` alors ferait croire que rien ne tourne et lancerait un
             # SECOND poll concurrent.
@@ -781,20 +898,61 @@ class DrawTunnel:
                 self._stop_event = None
 
 
-#: Tunnel du process (piloté par les routes ``phone-draw``).
-TUNNEL = DrawTunnel()
+#: Attribut du ``PromptServer`` qui porte le tunnel du process (voir
+#: :func:`_process_tunnel`).
+_TUNNEL_ATTR = "_aih_draw_tunnel"
 
 
-def session_started(token):
-    """Raccourci : la session ``token`` vient d'être créée (jamais bloquant).
+def _process_tunnel():
+    """Tunnel du PROCESS : réutilise celui du chargement précédent du pack.
+
+    ComfyUI peut RÉEXÉCUTER ce module (rechargement des nodes) : le code est
+    rejoué et un NOUVEAU singleton naîtrait alors que la tâche de l'ancien
+    tourne encore dans la boucle d'événements — deux long-polls concurrents
+    pour la même clé, et AI-Helper ne saurait plus qui sert quoi. On range donc
+    l'instance sur ``PromptServer.instance`` (objet stable du process) et on la
+    reprend au rechargement. Hors runtime ComfyUI (tests) : instance neuve.
+    (Corollaire : après une mise à jour du pack, la boucle qui tourne est
+    encore celle de l'ancien code jusqu'au redémarrage — le pack demande déjà
+    un redémarrage après ``POST /aih/update``.)
+    """
+    try:
+        from aih import mcp_comfy
+
+        instance = mcp_comfy._instance_serveur()
+    except Exception:  # pragma: no cover - défense
+        instance = None
+    if instance is not None:
+        existing = getattr(instance, _TUNNEL_ATTR, None)
+        if existing is not None and hasattr(existing, "is_running"):
+            return existing
+        tunnel = DrawTunnel()
+        try:
+            setattr(instance, _TUNNEL_ATTR, tunnel)
+        except Exception:  # pragma: no cover - défense
+            pass
+        return tunnel
+    return DrawTunnel()
+
+
+#: Tunnel du process (démarré au chargement du pack, réveillé par les routes).
+TUNNEL = _process_tunnel()
+
+
+def start():
+    """Raccourci : démarre (ou laisse tourner) le tunnel PERMANENT.
 
     Returns:
         dict: :meth:`DrawTunnel.status` — ``{running, reason}`` (le motif est
         renseigné quand la boucle n'a PAS pu démarrer).
     """
+    return TUNNEL.start()
+
+
+def session_started(token=None):
+    """Raccourci : RÉVEIL du tunnel (une session vient d'être créée).
+
+    Returns:
+        dict: :meth:`DrawTunnel.status` — ``{running, reason}``.
+    """
     return TUNNEL.session_started(token)
-
-
-def session_released(token):
-    """Raccourci : la session ``token`` a été jetée (jamais bloquant)."""
-    TUNNEL.session_released(token)

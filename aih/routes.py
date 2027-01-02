@@ -79,11 +79,12 @@ Groupes (ordre historique des commits du chantier C) :
      « Dessiner sur le téléphone » de la node ``AIHImageCanvas`` (session
      éphémère à jeton, registre dans ``aih/phone_draw.py``, consommée par
      l'APPLICATION native de dessin : il n'y a AUCUNE page web de dessin dans
-     le pack). La création de session DÉMARRE le TUNNEL INVERSE
-     (``aih/draw_tunnel.py`` : long-poll sortant vers AI-Helper, le dessin
-     marche même quand AI-Helper ne peut pas joindre le pack) et sa
-     suppression le libère ; GET /aih/draw-session/{token} reste une SONDE
-     sans effet de bord.
+     le pack). Le TUNNEL INVERSE (``aih/draw_tunnel.py`` : long-poll sortant
+     vers AI-Helper) est PERMANENT : il démarre avec le pack
+     (``start_draw_tunnel_if_available``) et ne dépend plus des sessions —
+     ``POST /aih/draw-session`` ne fait que le RÉVEILLER et
+     ``DELETE /aih/draw-session/{token}`` ne l'arrête plus ;
+     GET /aih/draw-session/{token} reste une SONDE sans effet de bord.
   9. ``draw-config`` : GET /aih/draw-config → ``{base_url}`` — base du QR de la
      même node : l'URL du serveur AI-Helper déjà configurée pour la source
      « Serveur » de la galerie (``credentials.json``, ``server_url``), pour que
@@ -92,7 +93,9 @@ Groupes (ordre historique des commits du chantier C) :
  10. ``monitor``     : GET /aih/monitor (instantané unique ``{queue, system, gpu,
      preview, last_runs}``, caches par ressource) et GET /aih/monitor/preview
      (dernière trame de prévisualisation, ``no-store``) — monitoring agrégé
-     consommé par l'app compagnon ; logique dans ``aih/monitor.py``.
+     consommé par l'app compagnon ; logique dans ``aih/monitor.py``. Ces deux
+     routes RÉVEILLENT le tunnel inverse (elles sont justement appelées par
+     AI-Helper quand le pack n'est joignable que par lui).
  11. ``storage``     : outil « Stockage » (équivalent WinDirStat) — GET
      /aih/storage/roots (racines ``models/`` + ``extra_model_paths.yaml``),
      POST /aih/storage/scan (+ GET /aih/storage/scan/status, POST
@@ -439,6 +442,18 @@ def _register_credentials_group(r):
 
             # Invalider le cache pour que les nodes lisent la nouvelle valeur
             credentials.invalidate_cache()
+
+            # Le TUNNEL INVERSE PERMANENT démarre dès que les credentials
+            # existent : sans lui, AI-Helper n'a aucun chemin vers le pack
+            # (derrière un NAT, l'URL http privée est refusée) et le
+            # monitoring de l'app compagnon tombe en panne hors dessin.
+            # Best-effort : jamais bloquant, jamais d'échec de la route.
+            try:
+                from aih import draw_tunnel
+
+                draw_tunnel.start()
+            except Exception:
+                logging.info("[AIH-Credentials] réveil du tunnel inverse ignoré")
 
             return web.json_response({
                 "status": "ok",
@@ -3026,6 +3041,32 @@ def start_sync_engine_if_available():
         return False
 
 
+def start_draw_tunnel_if_available():
+    """Démarre le TUNNEL INVERSE PERMANENT dès le chargement du pack.
+
+    Le tunnel (long-poll sortant vers AI-Helper, ``aih/draw_tunnel.py``) ne
+    dépend PLUS d'une session de dessin : sans lui, AI-Helper n'a aucun chemin
+    vers le pack (derrière un NAT son URL http privée est refusée → 403
+    ``host_forbidden``) et le monitoring de l'app compagnon tombait en panne
+    hors dessin. Idempotent (une seule tâche, même après un rechargement des
+    nodes), JAMAIS bloquant : si les credentials manquent, on ne démarre rien
+    et on journalise une fois ; si la boucle du serveur n'existe pas encore,
+    un veilleur borné retente.
+    """
+    try:
+        from aih import draw_tunnel
+        etat = draw_tunnel.start()
+        if etat.get("running"):
+            logging.info("[AIH-Routes] Tunnel inverse permanent démarré")
+        else:
+            logging.info("[AIH-Routes] Tunnel inverse non démarré (%s)",
+                         etat.get("reason") or "?")
+        return True
+    except Exception as e:
+        logging.warning(f"[AIH-Routes] Tunnel inverse non démarré : {e}")
+        return False
+
+
 
 # POINT D'ENTRÉE — appelé une fois par le __init__.py racine
 # ══════════════════════════════════════════════════════════════════════
@@ -3292,16 +3333,18 @@ def _register_phone_draw_group(r):
         relay_base, relay_error, tunnel, seed, ...}``), ASSOCIE à la session
         l'image courante de la node (``seed`` : le fichier ``image_file`` existe
         déjà → l'app le retouchera au lieu de partir d'un canvas vierge),
-        DÉMARRE le TUNNEL INVERSE (``aih/draw_tunnel.py`` : long-poll sortant
-        vers AI-Helper, best-effort, jamais bloquant) ET ENREGISTRE le jeton
-        auprès du relais AI-Helper (``aih/draw_relay.py``, best-effort) en
-        DÉCLARANT l'état du tunnel (``tunnel_ready``/``tunnel_reason``) ;
+        RÉVEILLE le TUNNEL INVERSE PERMANENT (``aih/draw_tunnel.py`` : long-poll
+        sortant vers AI-Helper, best-effort, jamais bloquant — il tourne déjà
+        depuis le chargement du pack) ET ENREGISTRE le jeton auprès du relais
+        AI-Helper (``aih/draw_relay.py``, best-effort) en DÉCLARANT l'état du
+        tunnel (``tunnel_ready``/``tunnel_reason``) ;
       * ``GET    /aih/draw-session/{token}`` → état pour le polling de la node
         (``pending`` / ``connected`` / ``expired``) + ``uploads`` (nombre
         d'images déjà reçues) + la cible et les settings — LECTURE SEULE, sans
         aucun effet de bord : c'est la SONDE du mode direct ;
-      * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic), le
-        retire du relais (best-effort) et LIBÈRE le tunnel ;
+      * ``DELETE /aih/draw-session/{token}`` → jette le jeton (re-clic) et le
+        retire du relais (best-effort). ⚠️ N'ARRÊTE PLUS le tunnel inverse :
+        il est permanent (le monitoring de l'app passe par lui) ;
       * ``POST   /aih/draw/{token}/connect`` → l'APP se CONNECTE (idempotent) ;
         la session passe ``connected`` et le QR disparaît dans la node ;
       * ``GET    /aih/draw/{token}/image``  → l'IMAGE COURANTE de la session
@@ -3389,9 +3432,11 @@ def _register_phone_draw_group(r):
             name=name, width=width, height=height, mode=mode, settings=settings,
             seed=seed,
         )
-        # TUNNEL INVERSE : la boucle de long-poll sortante vers AI-Helper
-        # démarre AVANT l'enregistrement du jeton (le registre auprès du relais
-        # DÉCLARE ensuite si le tunnel a pu être ouvert). BEST-EFFORT et JAMAIS
+        # TUNNEL INVERSE : la boucle de long-poll sortante vers AI-Helper est
+        # PERMANENTE (démarrée au chargement du pack) ; la session ne fait que
+        # la RÉVEILLER si elle s'était arrêtée (401/403, credentials corrigés).
+        # La création du jeton précède l'enregistrement auprès du relais, qui
+        # DÉCLARE ensuite si le tunnel a pu être ouvert. BEST-EFFORT et JAMAIS
         # bloquant : simple création de tâche, aucune exception propagée.
         tunnel_state = {"running": False, "reason": ""}
         try:
@@ -3485,12 +3530,9 @@ def _register_phone_draw_group(r):
                 await draw_relay.unregister_draw_link(token)
             except Exception:
                 logging.info("[AIH-PhoneDraw] retrait du relais ignoré")
-        # Le tunnel est LIBÉRÉ (best-effort) : la boucle s'éteint dès qu'il ne
-        # reste plus aucune session (après la grâce de 60 s).
-        try:
-            draw_tunnel.session_released(token)
-        except Exception:
-            logging.info("[AIH-PhoneDraw] libération du tunnel ignorée")
+        # Le tunnel inverse n'est PAS libéré : il est PERMANENT (il porte
+        # aussi le monitoring de l'app compagnon hors dessin). La suppression
+        # de la session ne retire que le jeton et son lien au relais.
         return web.json_response({"deleted": deleted}, headers={"Cache-Control": "no-store"})
 
     # ── 4. Connexion de l'app (le QR disparaît dans la node) ──────────
@@ -3751,10 +3793,14 @@ def _register_monitor_group(r):
     Le groupe POSE aussi l'espion de prévisualisation sur
     ``PromptServer.instance.send_sync`` (chaînage : le hook du profiler reste
     appelé).
+
+    Les deux routes RÉVEILLENT le tunnel inverse permanent : elles sont
+    justement appelées par AI-Helper (relaisées par le tunnel) quand le pack
+    n'est joignable que par lui.
     """
     import asyncio
 
-    from aih import monitor
+    from aih import draw_tunnel, monitor
 
     def _json_error(message, status):
         """Erreur JSON du groupe : jamais de corps mis en cache."""
@@ -3762,10 +3808,18 @@ def _register_monitor_group(r):
             {"error": message}, status=status, headers={"Cache-Control": "no-store"}
         )
 
+    def _wake_tunnel():
+        """Réveille le tunnel inverse s'il dort (no-op s'il tourne déjà)."""
+        try:
+            draw_tunnel.start()
+        except Exception:  # pragma: no cover - défense
+            logging.info("[AIH-Monitor] réveil du tunnel inverse ignoré")
+
     # ── 1. Instantané unique ────────────────────────────────────────────
     @r.get("/aih/monitor")
     async def aih_monitor_route(request):
         """Instantané ``{queue, system, gpu, preview, last_runs}`` (no-store)."""
+        _wake_tunnel()
         try:
             # Bloqant (HTTP local + collecte perf) : hors de la boucle d'événements.
             instantane = await asyncio.get_running_loop().run_in_executor(
@@ -3780,6 +3834,7 @@ def _register_monitor_group(r):
     @r.get("/aih/monitor/preview")
     async def aih_monitor_preview_route(request):
         """Dernière trame de preview (octets + type mime), ou 404."""
+        _wake_tunnel()
         courante = monitor.preview_courante()
         if courante is None:
             return _json_error("aucune image de prévisualisation", 404)
@@ -3850,6 +3905,11 @@ def register(server_routes):
         # daemon du mode miroir démarre avec le chargement des routes local.
         # Idempotent ; sans api_key configurée les cycles sont simplement ignorés.
         start_sync_engine_if_available()
+
+    # TUNNEL INVERSE PERMANENT : il ne dépend plus d'une session de dessin — il
+    # démarre avec le pack (tâche de fond sur la boucle du serveur, jamais
+    # bloquant) et porte aussi le monitoring de l'app compagnon.
+    start_draw_tunnel_if_available()
 
     for method, path in log:
         print(f"  • [AIH] {method:<4} {path}")
