@@ -260,8 +260,9 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 10px 10px 8px;
-    gap: 8px;
+    /* Marges minimales : le treemap occupe TOUTE la place allouée. */
+    padding: 6px 8px 6px 8px;
+    gap: 6px;
 }
 
 #holaf-storage-panel .st-crumb {
@@ -296,6 +297,13 @@
     overflow: hidden;
 }
 
+/* Conteneur du SVG : colle aux 4 bords de la zone allouée. Le SVG est construit
+   À LA TAILLE MESURÉE du conteneur (measureTreemapBox) : pas de bande morte. */
+#holaf-storage-panel .st-tm-svg {
+    position: absolute;
+    inset: 0;
+}
+
 #holaf-storage-panel .st-tm-wrap svg {
     display: block;
     width: 100%;
@@ -325,6 +333,52 @@
 
 #holaf-storage-panel .tm-file {
     cursor: pointer;
+    transition: fill-opacity 0.1s ease;
+}
+
+/* Survol : éclaircissement + filet blanc fin (DISTINCT de la sélection). */
+#holaf-storage-panel .tm-file.hov {
+    fill-opacity: 0.94;
+    stroke: #ffffff;
+    stroke-width: 1.4;
+}
+
+/* Sélection d'une cellule : `tm-sel` (et NON `sel`, réservé aux listes
+   déroulantes du panneau : `.sel` impose une hauteur fixe de 28 px, ce qui
+   écraserait la géométrie du rectangle SVG). */
+#holaf-storage-panel .tm-file.tm-sel {
+    fill-opacity: 1;
+}
+
+/* Sélection : voile de contraste + liseré ÉPAIS de la couleur d'accent, dessinés
+   au-dessus de tout, + pastille et coche (voir buildTreemapSvg → overlays). */
+#holaf-storage-panel .tm-selover {
+    fill: #ffffff;
+    fill-opacity: 0.14;
+}
+
+#holaf-storage-panel .tm-selring {
+    fill: none;
+    stroke: var(--holaf-accent-color);
+    stroke-width: 3;
+    stroke-linejoin: round;
+    /* ombre SOMBRE : le liseré reste lisible même sur une cellule de la couleur
+       de l'accent (catégorie « ckpt ») */
+    filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.85));
+}
+
+#holaf-storage-panel .tm-selbadge {
+    fill: var(--holaf-accent-color);
+    stroke: #ffffff;
+    stroke-width: 1;
+}
+
+#holaf-storage-panel .tm-selcheck {
+    fill: none;
+    stroke: #ffffff;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
 }
 
 #holaf-storage-panel .st-tip {
@@ -416,14 +470,73 @@
     gap: 5px;
 }
 
+/* ─── Séparateur redimensionnable treemap / liste ───────────────────────── */
+
+#holaf-storage-panel .st-splitter {
+    flex: 0 0 7px;
+    position: relative;
+    cursor: col-resize;
+    background: transparent;
+    /* tactile : le glisser horizontal ne fait pas défiler le panneau */
+    touch-action: none;
+    user-select: none;
+    outline: none;
+}
+
+#holaf-storage-panel .st-splitter::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1px;
+    transform: translateX(-1px);
+    background: var(--holaf-border-color);
+    transition: width 0.12s ease, background-color 0.12s ease;
+}
+
+#holaf-storage-panel .st-splitter .grip {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 4px;
+    height: 40px;
+    transform: translate(-50%, -50%);
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--holaf-text-secondary) 70%, transparent);
+    transition: background-color 0.12s ease, height 0.12s ease;
+}
+
+#holaf-storage-panel .st-splitter:hover::before,
+#holaf-storage-panel .st-splitter:focus-visible::before,
+#holaf-storage-panel .st-splitter.dragging::before {
+    width: 3px;
+    background: var(--holaf-accent-color);
+}
+
+#holaf-storage-panel .st-splitter:hover .grip,
+#holaf-storage-panel .st-splitter:focus-visible .grip,
+#holaf-storage-panel .st-splitter.dragging .grip {
+    background: var(--holaf-accent-color);
+    height: 52px;
+}
+
+/* Glisser en cours : curseur et sélection verrouillés sur tout le panneau. */
+#holaf-storage-panel.st-dragging,
+#holaf-storage-panel.st-dragging * {
+    cursor: col-resize !important;
+    user-select: none !important;
+}
+
 /* ─── Panneau liste ─────────────────────────────────────────────────────── */
 
 #holaf-storage-panel .st-list {
-    flex: 0 0 470px;
+    /* Largeur pilotée par la variable posée sur .st-main (séparateur) ; le
+       défaut ci-dessous sert tant que l'utilisateur n'a rien choisi. */
+    flex: 0 0 var(--st-list-width, 470px);
     min-width: 0;
     display: flex;
     flex-direction: column;
-    border-left: 1px solid var(--holaf-border-color);
     background-color: color-mix(in srgb, var(--holaf-background-secondary) 45%, transparent);
     position: relative;
 }
@@ -512,6 +625,10 @@
 #holaf-storage-panel .st-row {
     height: 24px;
     font-size: 12px;
+    /* le liseré gauche est le SEUL cadre de la ligne : on neutralise celui que
+       `.sel` (style des listes déroulantes du panneau) imposerait aux lignes
+       sélectionnées */
+    border: 0;
     border-left: 2px solid transparent;
     cursor: default;
 }
@@ -1012,5 +1129,5 @@
 /* ─── Mode onglet autonome (page /aih/storage/view) ─────────────────────── */
 
 body.holaf-standalone-mode #holaf-storage-panel .st-list {
-    flex: 0 0 520px;
+    flex: 0 0 var(--st-list-width, 520px);
 }

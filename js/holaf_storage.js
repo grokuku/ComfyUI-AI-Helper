@@ -106,7 +106,85 @@ const FOLDER_COLORS = [
 /** Profondeur maximale de descente du treemap (lisibilité). */
 export const TREEMAP_MAX_DEPTH = 4;
 
+/** Marge interne (px) entre le cadre du treemap et ses cellules : minimale,
+ *  le treemap doit occuper TOUT l'espace alloué. */
+export const TREEMAP_PADDING = 2;
+
+/** Dimensions de repli quand le conteneur n'est pas mesurable (panneau masqué,
+ *  jsdom) — le rendu réel utilise TOUJOURS la taille mesurée du conteneur. */
+export const TREEMAP_FALLBACK = { width: 960, height: 800 };
+
+/** Largeur de la colonne de droite (liste arborescente) : défaut + bornes. */
+export const LIST_WIDTH_KEY = "holaf_storage_list_width";
+export const LIST_WIDTH_DEFAULT = 470;
+export const LIST_WIDTH_MIN = 220;
+export const LIST_WIDTH_MAX_RATIO = 0.5;
+
 // ── Helpers PURS (testables sans DOM) ────────────────────────────────────
+
+/**
+ * Mesure la boîte du treemap : le SVG est construit À LA TAILLE EXACTE du
+ * conteneur (aucune lettre morte autour), donc il faut la connaître AVANT le
+ * rendu. `clientWidth/clientHeight` d'abord (le plus fiable), puis
+ * `getBoundingClientRect`, puis les dimensions de repli.
+ *
+ * @returns {{width: number, height: number}} tailles entières > 0
+ */
+export function measureTreemapBox(el) {
+    let width = Number(el && el.clientWidth) || 0;
+    let height = Number(el && el.clientHeight) || 0;
+    if ((width <= 0 || height <= 0) && el && typeof el.getBoundingClientRect === "function") {
+        const box = el.getBoundingClientRect() || {};
+        width = width > 0 ? width : Number(box.width) || 0;
+        height = height > 0 ? height : Number(box.height) || 0;
+    }
+    return {
+        width: width > 0 ? Math.round(width) : TREEMAP_FALLBACK.width,
+        height: height > 0 ? Math.round(height) : TREEMAP_FALLBACK.height,
+    };
+}
+
+/**
+ * Borne la largeur de la colonne de droite : `LIST_WIDTH_MIN` au minimum,
+ * `LIST_WIDTH_MAX_RATIO` de la largeur du panneau au maximum (le treemap garde
+ * donc toujours la moitié de la place). Une largeur `mainWidth` inconnue
+ * (0 : panneau masqué, mesure impossible) n'applique AUCUNE borne haute.
+ */
+export function clampListWidth(width, mainWidth) {
+    // Absent/illisible → largeur par défaut ; une valeur numérique (même 0 ou
+    // négative après un glisser extrême) est simplement BORNÉE.
+    const raw = width === null || width === undefined || width === "" ? NaN : Number(width);
+    const value = Number.isFinite(raw) ? raw : LIST_WIDTH_DEFAULT;
+    const avail = Number(mainWidth) || 0;
+    const max = avail > 0
+        ? Math.max(LIST_WIDTH_MIN, Math.floor(avail * LIST_WIDTH_MAX_RATIO))
+        : Number.POSITIVE_INFINITY;
+    return Math.round(Math.max(LIST_WIDTH_MIN, Math.min(max, value)));
+}
+
+/** Largeur de liste persistée (localStorage), ou `null` si absente/illisible. */
+export function loadListWidth() {
+    try {
+        const store = typeof localStorage !== "undefined" ? localStorage : null;
+        if (!store) return null;
+        const value = Number(store.getItem(LIST_WIDTH_KEY));
+        return Number.isFinite(value) && value > 0 ? value : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/** Persiste la largeur de liste (silencieux si localStorage est indisponible). */
+export function saveListWidth(width) {
+    try {
+        const store = typeof localStorage !== "undefined" ? localStorage : null;
+        const value = Number(width);
+        if (!store || !Number.isFinite(value) || value <= 0) return;
+        store.setItem(LIST_WIDTH_KEY, String(Math.round(value)));
+    } catch (e) {
+        /* navigation privée / quota : la largeur reste simplement éphémère */
+    }
+}
 
 /** Échappe une valeur pour toute interpolation `innerHTML` (texte ET attribut). */
 export function escapeHtml(value) {
@@ -299,18 +377,34 @@ function sizedChildren(node) {
 /**
  * Construit le SVG du treemap (chaîne) pour le nœud `node` (dossier de vue).
  *
- * `options` : `{ width, height, total, colorBy ("category"|"folder") }`.
- * `total` est le total de la VUE (pour l'infobulle) ; `width`/`height` sont le
- * `viewBox` (le SVG s'adapte ensuite en CSS avec `preserveAspectRatio`).
+ * `options` : `{ width, height, total, colorBy ("category"|"folder"), selected, padding }`.
+ * `width`/`height` sont la taille RÉELLE du conteneur (mesurée par
+ * `measureTreemapBox`) : le `viewBox` a donc exactement les proportions de la
+ * zone allouée et les cellules la remplissent entièrement (aucune marge vide).
+ * `selected` (Set|Array de chemins) marque les cellules sélectionnées : classe
+ * `tm-sel` (+ `data-selected="1"`) sur le rectangle, liseré d'accent et coche
+ * dessinés EN DERNIER (donc toujours au-dessus des cellules voisines).
+ * NB : la classe est `tm-sel` et NON `sel` — `#holaf-storage-panel .sel` est le
+ * style des listes déroulantes (hauteur fixe 28 px) et écraserait la géométrie
+ * du rectangle (les propriétés CSS `height`/`width` priment sur les attributs
+ * SVG).
  */
 export function buildTreemapSvg(node, options = {}) {
-    const width = Number(options.width) || 960;
-    const height = Number(options.height) || 800;
+    const width = Math.max(1, Math.round(Number(options.width) || TREEMAP_FALLBACK.width));
+    const height = Math.max(1, Math.round(Number(options.height) || TREEMAP_FALLBACK.height));
     const colorBy = options.colorBy === "folder" ? "folder" : "category";
     const total = Number(options.total) || Number(node && node.size) || 0;
+    const padRaw = Number(options.padding);
+    const padding = Number.isFinite(padRaw) && padRaw >= 0 ? padRaw : TREEMAP_PADDING;
+    const selected = options.selected instanceof Set
+        ? options.selected
+        : new Set(Array.isArray(options.selected) ? options.selected : []);
     const parts = [
         `<rect x="0" y="0" width="${width}" height="${height}" rx="4" fill="#191919" stroke="#3F3F3F" stroke-width="1"/>`,
     ];
+    // Liserés + coches des cellules sélectionnées : dessinés APRÈS tout le reste
+    // pour rester visibles même si un voisin est rendu plus tard.
+    const overlays = [];
 
     const fillOf = (item) =>
         colorBy === "folder"
@@ -319,11 +413,38 @@ export function buildTreemapSvg(node, options = {}) {
 
     const renderFile = (item, cell) => {
         const color = fillOf(item);
+        const isSelected = selected.has(item.path);
         parts.push(
             `<rect x="${cell.x.toFixed(1)}" y="${cell.y.toFixed(1)}" width="${Math.max(0, cell.w).toFixed(1)}" ` +
                 `height="${Math.max(0, cell.h).toFixed(1)}" rx="2" fill="${color}" fill-opacity="0.68" ` +
-                `stroke="rgba(0,0,0,.5)" stroke-width="0.8" class="tm-file" data-key="${escapeHtml(item.path)}"/>`
+                `stroke="rgba(0,0,0,.5)" stroke-width="0.8" ` +
+                `class="tm-file${isSelected ? " tm-sel" : ""}" data-key="${escapeHtml(item.path)}" ` +
+                `data-selected="${isSelected ? "1" : "0"}"/>`
         );
+        // Liseré épais (couleur d'accent) + voile de contraste + coche : la
+        // sélection doit sauter aux yeux, quelle que soit la couleur de la cellule.
+        if (isSelected) {
+            overlays.push(
+                `<rect x="${(cell.x + 2).toFixed(1)}" y="${(cell.y + 2).toFixed(1)}" ` +
+                    `width="${Math.max(0, cell.w - 4).toFixed(1)}" ` +
+                    `height="${Math.max(0, cell.h - 4).toFixed(1)}" rx="2" ` +
+                    `class="tm-selover" pointer-events="none"/>`,
+                `<rect x="${(cell.x + 1).toFixed(1)}" y="${(cell.y + 1).toFixed(1)}" ` +
+                    `width="${Math.max(0, cell.w - 2).toFixed(1)}" ` +
+                    `height="${Math.max(0, cell.h - 2).toFixed(1)}" rx="2" ` +
+                    `class="tm-selring" pointer-events="none"/>`
+            );
+            if (cell.w > 24 && cell.h > 24) {
+                const r = 7;
+                const cx = cell.x + cell.w - r - 4;
+                const cy = cell.y + r + 4;
+                overlays.push(
+                    `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" class="tm-selbadge" pointer-events="none"/>` +
+                        `<path d="M ${(cx - 3.2).toFixed(1)} ${cy.toFixed(1)} l 2.3 2.4 l 4 -4.8" ` +
+                        `class="tm-selcheck" pointer-events="none"/>`
+                );
+            }
+        }
         if (cell.w > 62 && cell.h > 16) {
             const chars = Math.max(3, Math.floor((cell.w - 10) / 5.6));
             parts.push(
@@ -342,7 +463,8 @@ export function buildTreemapSvg(node, options = {}) {
     const renderDir = (item, cell, depth) => {
         parts.push(
             `<rect x="${cell.x.toFixed(1)}" y="${cell.y.toFixed(1)}" width="${Math.max(0, cell.w).toFixed(1)}" ` +
-                `height="${Math.max(0, cell.h).toFixed(1)}" rx="2" fill="#232323" stroke="#4E4E4E" stroke-width="1"/>`
+                `height="${Math.max(0, cell.h).toFixed(1)}" rx="2" fill="#232323" stroke="#4E4E4E" ` +
+                `stroke-width="1" class="tm-dir"/>`
         );
         const labelHeight = 16;
         const labelled = cell.w > 44 && cell.h > 34;
@@ -375,10 +497,14 @@ export function buildTreemapSvg(node, options = {}) {
         }
     };
 
-    renderChildren(node, { x: 5, y: 5, w: width - 10, h: height - 10 }, 1);
+    renderChildren(
+        node,
+        { x: padding, y: padding, w: width - padding * 2, h: height - padding * 2 },
+        1
+    );
     return (
         `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet" ` +
-        `data-total="${escapeHtml(total)}">${parts.join("")}</svg>`
+        `class="tm-svg" data-total="${escapeHtml(total)}">${parts.join("")}${overlays.join("")}</svg>`
     );
 }
 
@@ -520,6 +646,9 @@ export const holafStorage = {
         expanded: new Set(),
         selected: new Set(),
         hoverPath: null,
+        // Largeur de la colonne de droite (px) : `null` = défaut de la feuille
+        // de style ; sinon valeur de l'utilisateur (persistée en localStorage).
+        listWidth: null,
         scanning: false,
         progress: null,
         jobId: null,
@@ -661,6 +790,12 @@ export const holafStorage = {
         this.contentEl = this.panelElements.contentEl;
         this._buildSkeleton();
         this._bindEvents();
+        // Largeur de la liste choisie par l'utilisateur (localStorage) ; sans
+        // valeur persistée on laisse le défaut CSS du mode courant (470 panneau
+        // / 520 page autonome).
+        const savedWidth = loadListWidth();
+        if (savedWidth) this._applyListWidth(savedWidth, { persist: false });
+        this._observeResize();
         // Mode clair/sombre + accent : appliqués AUSSI au panneau (les alias
         // --holaf-* sont résolus sur :root : l'héritage depuis <body> ne suffit
         // pas). C'est ce qui rend la page autonome identique au panneau.
@@ -681,7 +816,10 @@ export const holafStorage = {
                         <div class="st-tm-wrap" data-el="tmwrap"><div class="st-tip" data-el="tip" style="display:none"></div></div>
                         <div class="st-legend" data-el="legend"></div>
                     </div>
-                    <aside class="st-list">
+                    <div class="st-splitter" data-el="splitter" role="separator" aria-orientation="vertical"
+                        aria-label="${escapeHtml(t("st.resizeList"))}" title="${escapeHtml(t("st.resizeList"))}"
+                        tabindex="0"><span class="grip"></span></div>
+                    <aside class="st-list" data-el="list">
                         <div class="st-list-head">
                             <span class="ic" data-el="listicon"></span>
                             <span data-el="listtitle"></span>
@@ -706,6 +844,8 @@ export const holafStorage = {
             tmwrap: pick("tmwrap"),
             tip: pick("tip"),
             legend: pick("legend"),
+            splitter: pick("splitter"),
+            list: pick("list"),
             listIcon: pick("listicon"),
             listTitle: pick("listtitle"),
             listCnt: pick("listcnt"),
@@ -804,7 +944,7 @@ export const holafStorage = {
             this.render();
         });
 
-        // Treemap : clic (drill-down / survol) + infobulle.
+        // Treemap : clic (drill-down / sélection) + survol + infobulle.
         this.els.tmwrap.addEventListener("click", (event) => {
             const target = event.target.closest(".tm-file");
             if (!target) return;
@@ -815,8 +955,14 @@ export const holafStorage = {
                 this._resetView({ expandTopLevel: true });
                 this.render();
             } else if (path) {
+                // Sélection depuis le treemap : même état et même surlignage que la
+                // liste (cellule `.tm-sel` + liseré d'accent côté treemap, ligne
+                // `.sel` + case cochée côté liste), dossier parent déplié et ligne
+                // amenée à l'écran — la sélection est TOUJOURS visible.
                 this._toggleSelected(path);
+                this._expandAncestors(path);
                 this.render();
+                this._revealRow(path);
             }
         });
         this.els.tmwrap.addEventListener("mousemove", (event) => this._onTreemapHover(event));
@@ -848,6 +994,9 @@ export const holafStorage = {
             else if (action === "select-all") this._toggleSelectAll();
         });
 
+        // Séparateur treemap / liste : glisser pour redimensionner.
+        this._bindSplitter();
+
         // États (vide / erreur).
         this.els.state.addEventListener("click", (event) => {
             const target = event.target.closest("[data-action]");
@@ -861,6 +1010,181 @@ export const holafStorage = {
                 this._startScan(true);
             }
         });
+    },
+
+    // ── Séparateur redimensionnable + adaptation au resize ───────────────
+
+    /** Branche le séparateur treemap / liste (souris + tactile + clavier). */
+    _bindSplitter() {
+        const handle = this.els.splitter;
+        if (!handle) return;
+        const move = (event) => this._onSplitterMove(event);
+        const end = (event) => this._onSplitterEnd(event, move, end);
+        handle.addEventListener("pointerdown", (event) => {
+            if (event.button !== undefined && event.button !== 0) return;
+            // un glisser déjà en cours (2e doigt, clic perdu) ne remplace pas le geste
+            if (this._drag) return;
+            event.preventDefault();
+            const mainWidth = this._currentMainWidth();
+            const listBox = this.els.list && typeof this.els.list.getBoundingClientRect === "function"
+                ? this.els.list.getBoundingClientRect()
+                : null;
+            const measured = Number(listBox && listBox.width) || 0;
+            const startWidth = clampListWidth(
+                measured > 0 ? measured : this.state.listWidth || LIST_WIDTH_DEFAULT,
+                mainWidth
+            );
+            this._drag = {
+                startX: Number(event.clientX) || 0,
+                startWidth,
+                mainWidth,
+            };
+            handle.classList.add("dragging");
+            if (this.panelElements && this.panelElements.panelEl) {
+                this.panelElements.panelEl.classList.add("st-dragging");
+            }
+            if (event.pointerId !== undefined && typeof handle.setPointerCapture === "function") {
+                try {
+                    handle.setPointerCapture(event.pointerId);
+                } catch (e) {
+                    /* capture impossible : les écouteurs window suffisent */
+                }
+            }
+            window.addEventListener("pointermove", move);
+            window.addEventListener("pointerup", end);
+            window.addEventListener("pointercancel", end);
+        });
+        // Clavier (accessibilité) : le séparateur est focusable.
+        handle.addEventListener("keydown", (event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            const step = event.shiftKey ? 64 : 16;
+            this._nudgeListWidth(event.key === "ArrowLeft" ? step : -step);
+        });
+    },
+
+    /** Largeur courante de la zone principale (0 si non mesurable). */
+    _currentMainWidth() {
+        const main = this.els.main;
+        if (!main || typeof main.getBoundingClientRect !== "function") return 0;
+        const box = main.getBoundingClientRect() || {};
+        return Number(box.width) || 0;
+    },
+
+    /**
+     * Applique une largeur de colonne de droite (bornée), en la publiant dans
+     * la variable CSS `--st-list-width` de `.st-main` — c'est elle que lit
+     * `.st-list { flex: 0 0 var(--st-list-width, …) }`.
+     */
+    _applyListWidth(width, options = {}) {
+        const mainWidth = Number.isFinite(Number(options.mainWidth)) && Number(options.mainWidth) > 0
+            ? Number(options.mainWidth)
+            : this._currentMainWidth();
+        const clamped = clampListWidth(width, mainWidth);
+        this.state.listWidth = clamped;
+        if (this.els.main) {
+            this.els.main.style.setProperty("--st-list-width", `${clamped}px`);
+        }
+        if (options.persist !== false) saveListWidth(clamped);
+        this._scheduleTreemapRender();
+        return clamped;
+    },
+
+    /** Glisser en cours : la largeur de la liste suit le pointeur. */
+    _onSplitterMove(event) {
+        const drag = this._drag;
+        if (!drag) return;
+        const mainWidth = drag.mainWidth > 0 ? drag.mainWidth : this._currentMainWidth();
+        const delta = (Number(event.clientX) || 0) - drag.startX;
+        // Le séparateur est à GAUCHE de la liste : glisser à gauche l'élargit.
+        this._applyListWidth(drag.startWidth - delta, { persist: false, mainWidth });
+    },
+
+    /** Fin du glisser : largeur figée et persistée, treemap recalculé. */
+    _onSplitterEnd(event, move, end) {
+        const drag = this._drag;
+        this._drag = null;
+        if (this.els.splitter) this.els.splitter.classList.remove("dragging");
+        if (this.panelElements && this.panelElements.panelEl) {
+            this.panelElements.panelEl.classList.remove("st-dragging");
+        }
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end);
+        if (drag) {
+            if (event && event.pointerId !== undefined && this.els.splitter &&
+                typeof this.els.splitter.releasePointerCapture === "function") {
+                try {
+                    this.els.splitter.releasePointerCapture(event.pointerId);
+                } catch (e) {
+                    /* déjà relâché */
+                }
+            }
+            const width = this.state.listWidth || drag.startWidth;
+            this.state.listWidth = clampListWidth(width, drag.mainWidth);
+            if (this.els.main) {
+                this.els.main.style.setProperty("--st-list-width", `${this.state.listWidth}px`);
+            }
+            saveListWidth(this.state.listWidth);
+            this._renderTreemap();
+        }
+    },
+
+    /** Décalage clavier du séparateur (flèches gauche/droite). */
+    _nudgeListWidth(delta) {
+        const main = this.els.list && typeof this.els.list.getBoundingClientRect === "function"
+            ? this.els.list.getBoundingClientRect()
+            : null;
+        const current = this.state.listWidth ||
+            clampListWidth(Number(main && main.width) || LIST_WIDTH_DEFAULT, this._currentMainWidth());
+        this._applyListWidth(current + delta);
+    },
+
+    /**
+     * Observe le conteneur du treemap et la zone principale : au resize (fenêtre,
+     * panneau, glisser du séparateur) le layout du treemap est RECALCULÉ.
+     */
+    _observeResize() {
+        if (!this._resizeListener && typeof window !== "undefined") {
+            this._resizeListener = () => this._onResize();
+            window.addEventListener("resize", this._resizeListener);
+        }
+        const target = this.els.tmwrap;
+        if (typeof ResizeObserver === "function" && target && !this._resizeObserver) {
+            try {
+                this._resizeObserver = new ResizeObserver(() => this._onResize());
+                this._resizeObserver.observe(target);
+                if (this.els.main) this._resizeObserver.observe(this.els.main);
+            } catch (e) {
+                console.warn("[Holaf Storage] ResizeObserver:", e);
+                this._resizeObserver = null;
+            }
+        }
+    },
+
+    /** Resize : re-borne la largeur de liste puis recalcule le treemap. */
+    _onResize() {
+        const mainWidth = this._currentMainWidth();
+        if (mainWidth > 0 && this.state.listWidth) {
+            const clamped = clampListWidth(this.state.listWidth, mainWidth);
+            if (clamped !== this.state.listWidth) {
+                this._applyListWidth(clamped, { persist: false, mainWidth });
+                return;
+            }
+        }
+        this._scheduleTreemapRender();
+    },
+
+    /** Recalcule le treemap au prochain frame (jamais à chaque pixel de drag). */
+    _scheduleTreemapRender() {
+        if (this._tmScheduled) return;
+        this._tmScheduled = true;
+        const run = () => {
+            this._tmScheduled = false;
+            this._renderTreemap();
+        };
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+        else setTimeout(run, 0);
     },
 
     _onKeyDown(event) {
@@ -1292,27 +1616,36 @@ export const holafStorage = {
 
     _renderTreemap() {
         const wrap = this.els.tmwrap;
+        if (!wrap) return;
         const tip = this.els.tip;
         const view = this._viewNode();
         const filtered = view ? filterTree(view, this.state.query) : null;
+        this._tmScheduled = false;
         if (!filtered || !(Number(filtered.size) > 0)) {
+            wrap.querySelectorAll(".st-tm-svg").forEach((svg) => svg.remove());
             wrap.querySelectorAll("svg").forEach((svg) => svg.remove());
+            this._tmHolder = null;
             return;
         }
+        // Taille RÉELLE du conteneur : le treemap occupe tout l'espace alloué
+        // (viewBox = proportions du conteneur, aucune bande vide).
+        const box = measureTreemapBox(wrap);
         const svg = buildTreemapSvg(filtered, {
             total: (this.state.scan && this.state.scan.total) || filtered.size,
             colorBy: this.state.colorBy,
-            width: 960,
-            height: 800,
+            width: box.width,
+            height: box.height,
+            selected: this.state.selected,
         });
         wrap.querySelectorAll(".st-tm-svg").forEach((old) => old.remove());
         const holder = document.createElement("div");
         holder.className = "st-tm-svg";
-        holder.style.position = "absolute";
-        holder.style.inset = "0";
         holder.innerHTML = svg;
         wrap.insertBefore(holder, tip);
         this._tmHolder = holder;
+        this._tmBox = box;
+        // Le rendu recrée les rectangles : on réapplique le survol en cours.
+        if (this.state.hoverPath) this._paintHover();
     },
 
     _renderLegend() {
@@ -1557,10 +1890,51 @@ export const holafStorage = {
         for (const row of this.els.rows.querySelectorAll(".st-row")) {
             row.classList.toggle("hov", !!path && row.dataset.key === path);
         }
-        if (this._tmHolder) {
-            for (const rect of this._tmHolder.querySelectorAll(".tm-file")) {
-                rect.setAttribute("fill-opacity", rect.dataset.key === path ? "1" : "0.68");
+        this._paintHover();
+    },
+
+    /** Survool treemap ↔ liste : une seule classe `.hov`, posée des deux côtés. */
+    _paintHover() {
+        if (!this._tmHolder) return;
+        const path = this.state.hoverPath;
+        for (const rect of this._tmHolder.querySelectorAll(".tm-file")) {
+            rect.classList.toggle("hov", !!path && rect.dataset.key === path);
+        }
+    },
+
+    /** Déplie les dossiers ancêtres de `path` (la ligne devient visible). */
+    _expandAncestors(path) {
+        const view = this._viewNode();
+        if (!view || !path) return;
+        const chain = [];
+        const walk = (node, acc) => {
+            for (const child of node.children || []) {
+                if (child.path === path) {
+                    chain.push(...acc);
+                    return true;
+                }
+                if (child.kind === "dir" && walk(child, acc.concat([child]))) return true;
             }
+            return false;
+        };
+        if (walk(view, [])) {
+            for (const dir of chain) {
+                if (dir.path) this.state.expanded.add(dir.path);
+            }
+        }
+    },
+
+    /** Amène à l'écran la ligne `path` de la liste (si elle est rendue). */
+    _revealRow(path) {
+        const rows = this.els && this.els.rows;
+        if (!rows || !path) return;
+        const row = Array.from(rows.querySelectorAll(".st-row"))
+            .find((el) => el.dataset.key === path);
+        if (!row || typeof row.scrollIntoView !== "function") return;
+        try {
+            row.scrollIntoView({ block: "nearest" });
+        } catch (e) {
+            /* jsdom / navigateur sans scrollIntoView : sans effet */
         }
     },
 

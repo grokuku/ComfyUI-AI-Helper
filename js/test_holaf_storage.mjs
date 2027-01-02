@@ -15,12 +15,20 @@
 //      dans la liste et dans la modale de confirmation ;
 //   7. le bouton POPOUT : window.open('/aih/storage/view', '_blank') — même
 //      mécanisme que la galerie (`/holaf/view`) ;
-//   8. les états VIDE et ERREUR (EACCES sur une racine).
+//   8. les états VIDE et ERREUR (EACCES sur une racine) ;
+//   9. le TREEMAP occupe TOUTE la surface du conteneur (viewBox = taille
+//      mesurée) et est RECALCULÉ au resize ;
+//  10. le SÉPARATEUR redimensionne la colonne de droite : largeur bornée
+//      (220 px .. 50 % du panneau) et PERSISTÉE (localStorage) ;
+//  11. la SÉLECTION est visible des DEUX côtés (classe `.sel` sur le rectangle
+//      du treemap ET sur la ligne de la liste, liseré d'accent + coche) et le
+//      SURVOL reste distinct — aucune route destructive sans confirmation.
 //
 // Usage : node js/test_holaf_storage.mjs
 // Code de sortie : 0 = PASS, 2 = SKIP (jsdom absent), 1 = FAIL.
 // ─────────────────────────────────────────────────────────────────────────
 import assert from "node:assert";
+import { readFileSync } from "node:fs";
 import { loadJsdomOrSkip } from "./test_helpers/jsdom_loader.mjs";
 
 const JSDOM = await loadJsdomOrSkip("test_holaf_storage");
@@ -76,6 +84,13 @@ const {
     PANEL_ID,
     STANDALONE_PATH,
     API,
+    measureTreemapBox,
+    clampListWidth,
+    loadListWidth,
+    LIST_WIDTH_KEY,
+    LIST_WIDTH_MIN,
+    LIST_WIDTH_DEFAULT,
+    TREEMAP_PADDING,
 } = mod;
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -442,9 +457,143 @@ holafStorage.state.selected.clear();
 holafStorage.state.scan = SCAN;
 
 // ══════════════════════════════════════════════════════════════════════════
-// 6. États vide / erreur
+// 7. Treemap plein cadre + séparateur + sélection visible
 // ══════════════════════════════════════════════════════════════════════════
-console.log("6. États vide et erreur");
+console.log("7. Treemap plein cadre, séparateur, sélection visible");
+
+const cssSource = readFileSync(new URL("./css/holaf_storage_styles.css", import.meta.url), "utf8");
+
+// ── 7.1 Le treemap occupe TOUTE la surface mesurée du conteneur ──────────
+Object.defineProperty(els.tmwrap, "clientWidth", { value: 640, configurable: true });
+Object.defineProperty(els.tmwrap, "clientHeight", { value: 420, configurable: true });
+assert.deepStrictEqual(measureTreemapBox(els.tmwrap), { width: 640, height: 420 },
+    "la boîte du treemap = la taille mesurée du conteneur");
+holafStorage._renderTreemap();
+const fullSvg = els.tmwrap.querySelector("svg");
+assert.strictEqual(fullSvg.getAttribute("viewBox"), "0 0 640 420",
+    "le viewBox a les proportions EXACTES du conteneur (aucune bande vide)");
+assert.strictEqual(Number(fullSvg.querySelector("rect").getAttribute("width")), 640,
+    "le fond couvre la largeur du conteneur");
+assert.strictEqual(Number(fullSvg.querySelector("rect").getAttribute("height")), 420,
+    "le fond couvre la hauteur du conteneur");
+const topDir = fullSvg.querySelector("rect.tm-dir");
+assert.ok(topDir, "la cellule de dossier est rendue");
+assert.strictEqual(Number(topDir.getAttribute("x")), TREEMAP_PADDING,
+    "marge interne minimale du treemap (2 px)");
+assert.strictEqual(Number(topDir.getAttribute("width")), 640 - TREEMAP_PADDING * 2,
+    "la cellule racine remplit la largeur disponible");
+assert.strictEqual(Number(topDir.getAttribute("height")), 420 - TREEMAP_PADDING * 2,
+    "la cellule racine remplit la hauteur disponible");
+ok("treemap : remplit toute la surface du conteneur");
+
+// ── 7.2 Recalcul au resize (conteneur qui change de taille) ─────────────
+Object.defineProperty(els.tmwrap, "clientWidth", { value: 900, configurable: true });
+Object.defineProperty(els.tmwrap, "clientHeight", { value: 500, configurable: true });
+window.dispatchEvent(new window.Event("resize"));
+await new Promise((r) => setTimeout(r, 80));
+assert.strictEqual(els.tmwrap.querySelector("svg").getAttribute("viewBox"), "0 0 900 500",
+    "le treemap est RECALCULÉ au resize (nouvelle taille du conteneur)");
+assert.strictEqual(els.tmwrap.querySelectorAll(".st-tm-svg").length, 1,
+    "un seul conteneur SVG (pas d'empilement au resize)");
+ok("treemap recalculé au resize");
+
+// ── 7.3 Séparateur redimensionnable : bornes + persistance ──────────────
+assert.strictEqual(clampListWidth(100, 1000), LIST_WIDTH_MIN, "borne basse : 220 px");
+assert.strictEqual(clampListWidth(900, 1000), 500, "borne haute : 50 % du panneau");
+assert.strictEqual(clampListWidth("illisible", 1000), LIST_WIDTH_DEFAULT, "valeur illisible → défaut");
+assert.strictEqual(clampListWidth(900, 0), 900, "panneau non mesurable → aucune borne haute");
+
+assert.ok(els.splitter, "le séparateur existe entre le treemap et la liste");
+assert.strictEqual(els.splitter.getAttribute("role"), "separator", "rôle ARIA de séparateur");
+assert.strictEqual(els.splitter.getAttribute("aria-orientation"), "vertical", "séparateur vertical");
+assert.strictEqual(els.splitter.getAttribute("tabindex"), "0", "séparateur atteignable au clavier");
+assert.ok(els.splitter.querySelector(".grip"), "poignée visible (grip) sur le séparateur");
+assert.ok(els.list, "la colonne de droite est référencée par le panneau");
+assert.ok(/cursor:\s*col-resize/.test(cssSource), "la feuille donne le curseur col-resize au séparateur");
+assert.ok(/touch-action:\s*none/.test(cssSource), "le glisser tactile est capté par le séparateur");
+assert.ok(cssSource.includes("var(--st-list-width"), "la largeur de la liste est pilotée par une variable CSS");
+assert.ok(/flex:\s*0 0 var\(--st-list-width/.test(cssSource),
+    "la colonne droite lit la largeur persistée (flex-basis)");
+
+localStorage.removeItem(LIST_WIDTH_KEY);
+holafStorage.state.listWidth = null;
+els.main.style.removeProperty("--st-list-width");
+const origMainRect = els.main.getBoundingClientRect.bind(els.main);
+els.main.getBoundingClientRect = () => ({
+    width: 1600, height: 600, left: 0, top: 0, right: 1600, bottom: 600, x: 0, y: 0,
+});
+const dragSplitter = (from, to) => {
+    els.splitter.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, clientX: from }));
+    window.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, clientX: to }));
+    window.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true, clientX: to }));
+};
+dragSplitter(800, 700);   // glisser à GAUCHE de 100 px → la liste s'élargit
+assert.strictEqual(holafStorage.state.listWidth, 570, "glisser à gauche élargit la liste (+100 px)");
+assert.strictEqual(els.main.style.getPropertyValue("--st-list-width"), "570px",
+    "la largeur est publiée dans la variable CSS de .st-main");
+assert.strictEqual(localStorage.getItem(LIST_WIDTH_KEY), "570", "la largeur est persistée (localStorage)");
+dragSplitter(800, 0);     // élargissement massif → borné à 50 % du panneau
+assert.strictEqual(holafStorage.state.listWidth, 800, "borne haute : 50 % du panneau (800 px sur 1600)");
+assert.strictEqual(localStorage.getItem(LIST_WIDTH_KEY), "800", "la borne haute est persistée");
+dragSplitter(200, 1200);  // rétrécissement massif → borné au minimum
+assert.strictEqual(holafStorage.state.listWidth, LIST_WIDTH_MIN, "borne basse : 220 px");
+assert.strictEqual(localStorage.getItem(LIST_WIDTH_KEY), "220", "la borne basse est persistée");
+assert.strictEqual(loadListWidth(), 220, "la largeur est relue depuis localStorage");
+// Clavier : flèche gauche → +16 px (toujours borné).
+els.splitter.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+assert.strictEqual(holafStorage.state.listWidth, LIST_WIDTH_MIN + 16, "flèche gauche : +16 px");
+els.main.getBoundingClientRect = origMainRect;
+localStorage.removeItem(LIST_WIDTH_KEY);
+holafStorage.state.listWidth = null;
+els.main.style.removeProperty("--st-list-width");
+ok("séparateur : glisser, bornes (220 px .. 50 %) et persistance");
+
+// ── 7.4 Sélection visible des DEUX côtés (treemap ET liste) ─────────────
+const SEL_PATH = "/m/models/checkpoints/sd15.ckpt";
+holafStorage.state.selected.clear();
+holafStorage.state.scan = SCAN;
+holafStorage.state.sort = { key: "size", dir: -1 };
+holafStorage._resetView({ expandTopLevel: true });
+holafStorage.render();
+assert.ok(/\.tm-selring[\s\S]*?stroke-width:\s*3/.test(cssSource),
+    "le liseré de sélection est ÉPAIS (3 px) dans la feuille");
+assert.ok(cssSource.includes(".tm-file.hov"), "le survol a son propre style (.tm-file.hov)");
+assert.ok(cssSource.includes(".st-row.sel"), "la ligne sélectionnée de la liste a son style (.st-row.sel)");
+const tmRect = els.tmwrap.querySelector(`.tm-file[data-key="${SEL_PATH}"]`);
+assert.ok(tmRect, "le rectangle du fichier est présent dans le treemap");
+assert.strictEqual(tmRect.getAttribute("data-selected"), "0", "non sélectionné au départ");
+calls.length = 0;
+tmRect.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+assert.ok(holafStorage.state.selected.has(SEL_PATH), "le clic dans le treemap sélectionne le fichier");
+const selRect = els.tmwrap.querySelector(`.tm-file.tm-sel[data-key="${SEL_PATH}"]`);
+assert.ok(selRect, "le rectangle sélectionné porte la classe .tm-sel DANS LE TREEMAP");
+assert.ok(cssSource.includes(".tm-file.tm-sel"),
+    "la classe de sélection du treemap est distincte du `.sel` des listes déroulantes (hauteur 28 px)");
+assert.strictEqual(selRect.getAttribute("data-selected"), "1", "attribut data-selected=1 sur le rectangle");
+assert.ok(els.tmwrap.querySelector(".tm-selring"), "liseré épais de la couleur d'accent autour de la cellule");
+assert.ok(els.tmwrap.querySelector(".tm-selbadge") && els.tmwrap.querySelector(".tm-selcheck"),
+    "pastille + coche sur la cellule sélectionnée");
+const selRow = Array.from(els.rows.querySelectorAll(".st-row")).find((r) => r.dataset.key === SEL_PATH);
+assert.ok(selRow, "la ligne correspondante est visible dans la liste (parent déplié)");
+assert.ok(selRow.classList.contains("sel"), "la ligne de la liste porte la classe .sel");
+assert.ok(selRow.querySelector(".cb.on"), "la case de la liste est cochée");
+assert.ok(els.actions.textContent.includes("1 sélectionnés"), "le compteur d'actions suit la sélection");
+assert.ok(!els.actions.querySelector('[data-action="delete"]').disabled, "le bouton Supprimer devient actif");
+assert.strictEqual(calls.filter((c) => c.url.includes(API.remove)).length, 0,
+    "le clic dans le treemap n'appelle AUCUNE route destructive (la suppression passe par la modale)");
+const otherRect = els.tmwrap.querySelector('.tm-file[data-key="/m/models/checkpoints/flux1-dev.safetensors"]');
+otherRect.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, clientX: 12, clientY: 12 }));
+assert.ok(otherRect.classList.contains("hov"), "le survol pose une classe .hov distincte de .sel");
+assert.ok(!otherRect.classList.contains("tm-sel"), "un fichier survolé n'est pas sélectionné");
+holafStorage.state.selected.clear();
+holafStorage.state.hoverPath = null;
+holafStorage.render();
+ok("sélection visible des deux côtés (treemap + liste), survol distinct");
+
+// ══════════════════════════════════════════════════════════════════════════
+// 8. États vide / erreur
+// ══════════════════════════════════════════════════════════════════════════
+console.log("8. États vide et erreur");
 
 const EMPTY_SCAN = {
     scanned_at: Math.floor(Date.now() / 1000),
